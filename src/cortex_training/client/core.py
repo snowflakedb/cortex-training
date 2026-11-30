@@ -4359,9 +4359,33 @@ class CortexTrainingClient:
         kept.keep(key, self._open_experiment_artifact_connection())
 
     def create_snowpark_session(self) -> Any:
-        """Create a Snowpark ``Session`` using this client's PAT credentials."""
+        """Create a Snowpark ``Session`` that signs in the way this client does.
+
+        A profile client opens a new connection with its Snowflake connection
+        profile; a PAT client logs in with its PAT. Either way the session uses
+        this client's database and schema.
+        """
         from snowflake.snowpark import Session
 
+        if self._artifact_connection_factory is not None:
+            connection = self._artifact_connection_factory()
+            try:
+                session = Session.builder.configs({"connection": connection}).create()
+                # The profile may name another database or schema than this client uses.
+                if self.database:
+                    session.use_database(self.database)
+                if self.schema:
+                    session.use_schema(self.schema)
+            except Exception:
+                connection.close()
+                raise
+            return session
+        if self._artifact_connection_config is None:
+            raise RuntimeError(
+                "Snowflake experiment tracking needs a client signed in to Snowflake: "
+                "use a Snowflake connection profile (`cortex-training login`) or a PAT, "
+                "not a direct base_url"
+            )
         return Session.builder.configs(self._snowflake_connection_kwargs()).create()
 
     @staticmethod
