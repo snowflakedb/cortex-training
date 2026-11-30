@@ -51,6 +51,36 @@ def home(monkeypatch, tmp_path):
     return snowflake
 
 
+def test_a_profile_with_a_token_file_exports_the_file_s_token(home, tmp_path):
+    token_file = tmp_path / "pat.txt"
+    token_file.write_text("file-tok\n")
+    (home / "connections.toml").write_text(PROFILES + f"""
+[filetok]
+account = "ACME"
+user = "ME"
+authenticator = "PROGRAMMATIC_ACCESS_TOKEN"
+token_file_path = "{token_file}"
+""")
+    code, seen, err = run(["connection=filetok", "--", "true"])
+    assert code == 7, err
+    assert seen["env"]["ARCTIC_CORTEX_PAT"] == "file-tok"
+    assert "file-tok" not in err
+
+
+def test_an_unreadable_token_file_is_an_error_naming_the_file(home, tmp_path):
+    missing = tmp_path / "gone.txt"
+    (home / "connections.toml").write_text(PROFILES + f"""
+[filetok]
+account = "ACME"
+user = "ME"
+authenticator = "PROGRAMMATIC_ACCESS_TOKEN"
+token_file_path = "{missing}"
+""")
+    code, seen, err = run(["connection=filetok", "--", "true"])
+    assert code == 1 and seen == {}
+    assert f"can't read its token_file_path {missing}" in err
+
+
 def run(argv):
     """Call main with a fake runner; return (code, the command and env it would run, stderr)."""
     seen = {}

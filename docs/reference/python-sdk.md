@@ -80,8 +80,10 @@ python -m cortex_training.env connection=NAME -- <command and its arguments>
 The connection must sign in with a programmatic access token (PAT), such as a
 profile with `authenticator = "PROGRAMMATIC_ACCESS_TOKEN"` (as
 `cortex-training login` creates), or `CORTEX_TRAINING_HOST` and
-`CORTEX_TRAINING_PAT`. The host is the form HTTPS calls use: an underscore in
-the account label becomes a dash. The token is only in the command's
+`CORTEX_TRAINING_PAT`. A profile can keep the token in a file instead, with
+`token_file_path`; as with the Snowflake Connector, the file wins over `token`.
+The host is the form HTTPS calls use: an underscore in the account label
+becomes a dash. The token is only in the command's
 environment; it isn't printed, logged, or left in your shell. On macOS and
 Linux the command replaces the wrapper process, so it gets signals such as
 Ctrl-C directly, and the exit code is the command's. It reads only local files.

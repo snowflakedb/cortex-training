@@ -74,6 +74,9 @@ database = "CORTEX_TRAINING_DB"
 schema = "PUBLIC"
 ```
 
+To keep the token out of this file, replace `token` with
+`token_file_path = "/path/to/pat.txt"`, a file holding only the token.
+
 Protect the file, then check the profile and save it as the one to use:
 
 ```bash

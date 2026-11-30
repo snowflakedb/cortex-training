@@ -704,6 +704,9 @@ def test_the_cli_runs_the_new_login(monkeypatch, isolated):
         ({"account": "A", "user": "U", "authenticator": "username_password_mfa", "password": "p"}, "Signs in with a prompt", "approve each sign-in"),
         ({"account": "A", "user": "U", "password": "p"}, "Sign-in unclear", "saved by `snow connection add`"),
         ({"account": "A", "user": "U", "token": "t"}, "Likely won't sign in", "Snowflake will ignore it"),
+        ({"account": "A", "user": "U", "authenticator": "PROGRAMMATIC_ACCESS_TOKEN", "token_file_path": "/t"},
+         "Signs in without prompts", "a programmatic access token (no prompts)"),
+        ({"account": "A", "user": "U", "token_file_path": "/t"}, "Likely won't sign in", "Snowflake will ignore it"),
         ({"account": "A", "user": "U", "authenticator": "oauth"}, "Sign-in unclear", "until it expires"),
     ],
 )
