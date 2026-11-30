@@ -6218,6 +6218,18 @@ class TestExecutionLogDownload:
         assert c._open_experiment_artifact_connection() is connected
         c._artifact_connection_factory.assert_called_once_with()
 
+    def test_snowpark_session_uses_profile_factory(self, monkeypatch):
+        c = _make_client()
+        connected = object()
+        c._artifact_connection_factory = MagicMock(return_value=connected)
+        snowpark = SimpleNamespace(Session=MagicMock())
+        monkeypatch.setitem(sys.modules, "snowflake.snowpark", snowpark)
+
+        session = c.create_snowpark_session()
+
+        snowpark.Session.builder.configs.assert_called_once_with({"connection": connected})
+        assert session is snowpark.Session.builder.configs.return_value.create.return_value
+
     @pytest.mark.parametrize(
         ("host", "account"),
         [

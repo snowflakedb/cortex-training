@@ -4359,9 +4359,17 @@ class CortexTrainingClient:
         kept.keep(key, self._open_experiment_artifact_connection())
 
     def create_snowpark_session(self) -> Any:
-        """Create a Snowpark ``Session`` using this client's PAT credentials."""
+        """Create a Snowpark ``Session`` signed in as this client.
+
+        A profile client opens a new login from its profile, whose current
+        database and schema are the profile's, which may not be this client's.
+        """
         from snowflake.snowpark import Session
 
+        if self._artifact_connection_factory is not None:
+            return Session.builder.configs(
+                {"connection": self._artifact_connection_factory()}
+            ).create()
         return Session.builder.configs(self._snowflake_connection_kwargs()).create()
 
     @staticmethod

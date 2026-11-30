@@ -27,13 +27,21 @@ class SnowflakeExperimentLogger:
     composed via :class:`_CompositeLogger`.
     """
 
-    def __init__(self, session: Any, experiment_name: str, run_name: str) -> None:
+    def __init__(
+        self,
+        session: Any,
+        experiment_name: str,
+        run_name: str,
+        *,
+        database: str | None = None,
+        schema: str | None = None,
+    ) -> None:
         from snowflake.ml.experiment import ExperimentTracking
 
-        self._exp = ExperimentTracking(session=session)
+        self._exp = ExperimentTracking(session=session, database_name=database, schema_name=schema)
         # The server returns a fully qualified experiment name
-        # (``DB.SCHEMA.EXPERIMENT``); ExperimentTracking resolves against the
-        # session's database and schema and only accepts a bare identifier.
+        # (``DB.SCHEMA.EXPERIMENT``); ExperimentTracking resolves against its
+        # database and schema and only accepts a bare identifier.
         self._exp.set_experiment(experiment_name.rpartition(".")[2])
         self._exp.start_run(run_name)
 
@@ -85,6 +93,8 @@ def setup_logging(
         client.create_snowpark_session(),
         run_info["experiment_name"],
         run_info["experiment_run_name"],
+        database=client.database,
+        schema=client.schema,
     )
     sf_logger.log_params(vars(config))
     return _CompositeLogger([ml_logger, sf_logger])
