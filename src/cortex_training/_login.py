@@ -164,7 +164,7 @@ def describe_profile(values: Mapping[str, Any]) -> ProfileHint:
     has_key = any(values.get(key) for key in ("private_key_file", "private_key_path", "private_key"))
     if authenticator == "programmatic_access_token":
         verdict, sign_in = NO_PROMPTS, "a programmatic access token (no prompts)"
-    elif values.get("token") and not authenticator:
+    elif (values.get("token") or values.get("token_file_path")) and not authenticator:
         verdict = WONT_SIGN_IN
         sign_in = 'a token, but Snowflake will ignore it: the profile needs authenticator = "PROGRAMMATIC_ACCESS_TOKEN"'
     elif (authenticator == "snowflake_jwt" or has_key) and _encrypted_key_without_passphrase(values):
