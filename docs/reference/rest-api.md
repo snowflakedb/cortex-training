@@ -1444,6 +1444,19 @@ The check runs before the tensor conversion, so the environment variable above
 does not disable it. String prompts are left for the server tokenizer to
 validate.
 
+Experimental, internal only: a prompt may also be a `ModelInput` from
+`cortex_training.client.model_input`, an ordered list of `EncodedTextChunk`,
+`ImageChunk` (PNG or JPEG bytes) and `VideoChunk` (MP4 bytes) chunks. The client
+sends it only with `CORTEX_TRAINING_ENABLE_MEDIA_INPUT=1` set, as
+`{"chunks": [...]}` with token ids packed like a pre-tokenized prompt and media
+bytes as 1-D `uint8` tensors. The server expands each media chunk into the
+placeholder tokens its processor computes and returns the expanded ids as
+`prompt_token_ids`; it serves media only on jobs that have it turned on, and
+refuses asset-pointer and `dmel` chunks, `expected_tokens` and video `fps` with
+400 `unsupported_prompt_shape`. The length check counts text tokens plus each
+media chunk's `expected_tokens`, so without them it only rejects a prompt whose
+text alone fills the window. `generate-stream` refuses `ModelInput` prompts.
+
 Generate uses the same DSSST1 response options as forward/backward, but unlike
 forward/backward it sends the frame unwrapped when it fits, and only splits it
 into request chunks above 60 MiB. See [section 9.3](#93-request-chunking).

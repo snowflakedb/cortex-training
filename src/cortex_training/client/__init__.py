@@ -27,6 +27,7 @@ from cortex_training.client.core import DEBUG_OPTIONS_ENV
 from cortex_training.client.core import DISABLE_TELEMETRY_ENV
 from cortex_training.client.core import DISABLE_TENSOR_PROMPTS_ENV
 from cortex_training.client.core import ENABLE_SUCCESS_TELEMETRY_ENV
+from cortex_training.client.core import MEDIA_INPUT_ENV
 from cortex_training.client.core import CLI_SURFACE
 from cortex_training.client.core import SDK_SURFACE
 from cortex_training.client.core import SURFACE_ATTRIBUTE
@@ -55,6 +56,7 @@ __all__ = [
     "DISABLE_TELEMETRY_ENV",
     "DISABLE_TENSOR_PROMPTS_ENV",
     "ENABLE_SUCCESS_TELEMETRY_ENV",
+    "MEDIA_INPUT_ENV",
     "CLI_SURFACE",
     "SDK_SURFACE",
     "SURFACE_ATTRIBUTE",
