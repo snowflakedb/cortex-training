@@ -630,6 +630,68 @@ def collate(
     return kwargs, context
 
 
+# Training batch keys per media kind: the encoder input, one grid row per item, the batch row
+# each item belongs to, and the mm_token_type_ids value of the item's placeholder tokens.
+MEDIA_BATCH_KEYS = {
+    "image": ("pixel_values", "image_grid_thw", "image_row_ids", 1),
+    "video": ("pixel_values_videos", "video_grid_thw", "video_row_ids", 2),
+}
+
+
+@dataclass(frozen=True)
+class MediaPrompt:
+    """A generate prompt with one media item, and what the trainer encodes for it.
+
+    ``model_input`` (a :class:`~cortex_training.client.model_input.ModelInput`) goes to
+    generate, which expands the media chunk into the model's placeholder tokens and returns the
+    expanded ids as the result's ``prompt_token_ids``; a trained rollout starts from those ids,
+    not from the client's own tokens. ``media`` holds the item's tensors in the training batch
+    layout, from the model's Hugging Face processor: ``pixel_values`` and ``image_grid_thw`` for
+    an image, ``pixel_values_videos`` and ``video_grid_thw`` for a video. ``token_id`` is the
+    placeholder token the item's embeddings replace.
+    """
+
+    model_input: Any
+    kind: str
+    media: dict[str, torch.Tensor]
+    token_id: int
+
+    def __post_init__(self) -> None:
+        if self.kind not in MEDIA_BATCH_KEYS:
+            raise ValueError(f"media kind must be one of {sorted(MEDIA_BATCH_KEYS)}, got {self.kind!r}")
+        values_key, grid_key, _, _ = MEDIA_BATCH_KEYS[self.kind]
+        missing = {values_key, grid_key} - set(self.media)
+        if missing:
+            raise ValueError(f"{self.kind} media needs {sorted(missing)}")
+
+
+def media_batch_inputs(input_ids: torch.Tensor, prompts: Sequence[MediaPrompt | None]) -> dict[str, torch.Tensor]:
+    """The media keys a collated batch adds: each row's items, in row order, and their token types.
+
+    ``prompts[i]`` is row ``i``'s media prompt, or ``None`` for a text row.
+    """
+    if len(prompts) != input_ids.shape[0]:
+        raise ValueError(f"{len(prompts)} media entries for {input_ids.shape[0]} rows")
+    token_types = torch.zeros_like(input_ids)
+    items: dict[str, list[tuple[int, dict[str, torch.Tensor]]]] = {kind: [] for kind in MEDIA_BATCH_KEYS}
+    for row, prompt in enumerate(prompts):
+        if prompt is None:
+            continue
+        token_types[row][input_ids[row] == prompt.token_id] = MEDIA_BATCH_KEYS[prompt.kind][3]
+        items[prompt.kind].append((row, prompt.media))
+    out: dict[str, torch.Tensor] = {"mm_token_type_ids": token_types}
+    for kind, entries in items.items():
+        if not entries:
+            continue
+        values_key, grid_key, rows_key, _ = MEDIA_BATCH_KEYS[kind]
+        out[values_key] = torch.cat([media[values_key] for _, media in entries])
+        out[grid_key] = torch.cat([media[grid_key] for _, media in entries])
+        out[rows_key] = torch.cat(
+            [torch.full((media[grid_key].shape[0],), row, dtype=torch.long) for row, media in entries]
+        )
+    return out
+
+
 # ─── Training and sampling operations ────────────────────────────────────────
 
 

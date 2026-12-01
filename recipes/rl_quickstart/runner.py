@@ -14,6 +14,7 @@ from typing import Any
 from typing import Protocol
 
 from recipes.logging import setup_logging
+from recipes.utils import MediaPrompt
 from recipes.utils import TrainSequence
 from recipes.utils import bootstrap_router_replay
 from recipes.utils import build_renderer
@@ -25,6 +26,7 @@ from recipes.utils import inference_job_args
 from recipes.utils import log_saved_checkpoints
 from recipes.utils import model_slug
 from recipes.utils import make_client
+from recipes.utils import media_batch_inputs
 from recipes.utils import example_connection_args
 from recipes.utils import router_replay_stop_params
 from recipes.utils import running_job
@@ -83,7 +85,8 @@ class Task(Protocol):
 
     def load(self, *, seed: int): ...
 
-    def build_prompt(self, problem: Any, renderer) -> list[int]: ...
+    # Token ids, or a MediaPrompt for a prompt that holds an image or a video.
+    def build_prompt(self, problem: Any, renderer) -> list[int] | MediaPrompt: ...
 
     def score_response(
         self,
@@ -163,6 +166,21 @@ def processing_block(config: Config, global_batch_size: int) -> dict:
             "global_batch_size": global_batch_size,
         },
     }
+
+
+def generate_prompt(prompt: list[int] | MediaPrompt):
+    """What generate takes for a task's prompt."""
+    return prompt.model_input if isinstance(prompt, MediaPrompt) else prompt
+
+
+def rollout_prompt_tokens(prompt: list[int] | MediaPrompt, result: dict) -> list[int]:
+    """The prompt ids a rollout trains on: the sampler's expansion for a media prompt."""
+    if not isinstance(prompt, MediaPrompt):
+        return prompt
+    expanded = result.get("prompt_token_ids")
+    if not expanded:
+        raise RuntimeError("a media prompt's generate result has no prompt_token_ids to train on")
+    return [int(token) for token in expanded]
 
 
 def should_eval(step: int, total_steps: int, eval_every: int) -> bool:
@@ -313,12 +331,12 @@ def train(config: Config, task: Task) -> None:
                 batch_start : batch_start + config.problems_per_batch
             ]
 
-            prompts_D: list[list[int]] = []
-            prompt_tokens_P: list[list[int]] = []
+            prompts_D: list = []
+            prompts_P: list[list[int] | MediaPrompt] = []
             for problem, _ in batch:
-                prompt_tokens = task.build_prompt(problem, renderer)
-                prompt_tokens_P.append(prompt_tokens)
-                prompts_D.extend([prompt_tokens] * config.group_size)
+                prompt = task.build_prompt(problem, renderer)
+                prompts_P.append(prompt)
+                prompts_D.extend([generate_prompt(prompt)] * config.group_size)
 
             sample_ids_D = [
                 f"rl-{batch_idx}-{rollout_idx}" for rollout_idx in range(len(prompts_D))
@@ -344,11 +362,12 @@ def train(config: Config, task: Task) -> None:
             rewards_P: list[float] = []
             task_metrics_P: dict[str, list[float]] = {}
             datums_D: list[TrainSequence] = []
+            media_D: list[MediaPrompt | None] = []
             trained_sample_ids: list[str] = []
             for problem_idx, (
-                prompt_tokens,
+                prompt,
                 (_, answer),
-            ) in enumerate(zip(prompt_tokens_P, batch)):
+            ) in enumerate(zip(prompts_P, batch)):
                 group_slice = slice(
                     problem_idx * config.group_size,
                     (problem_idx + 1) * config.group_size,
@@ -394,11 +413,12 @@ def train(config: Config, task: Task) -> None:
                         continue
                     datums_D.append(
                         sequence_from_rollout(
-                            prompt_tokens,
+                            rollout_prompt_tokens(prompt, result),
                             sampled_tokens,
                             advantage=advantage,
                         )
                     )
+                    media_D.append(prompt if isinstance(prompt, MediaPrompt) else None)
                     trained_sample_ids.append(sample_id)
 
             train_loss = float("nan")
@@ -414,6 +434,8 @@ def train(config: Config, task: Task) -> None:
                     max_seq_len=max_seq_len,
                     temperature=config.temperature,
                 )
+                if any(media is not None for media in media_D):
+                    kwargs.update(media_batch_inputs(kwargs["input_ids"], media_D))
                 fwd_bwd_result, step_result = forward_backward_step(
                     client,
                     job_id,
