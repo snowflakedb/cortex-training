@@ -19,6 +19,7 @@ from recipes.utils import TrainSequence
 from recipes.utils import bootstrap_router_replay
 from recipes.utils import build_renderer
 from recipes.utils import collate
+from recipes.utils import derive_dp_size
 from recipes.utils import discard_router_replay
 from recipes.utils import build_job
 from recipes.utils import forward_backward_step
@@ -183,6 +184,30 @@ def rollout_prompt_tokens(prompt: list[int] | MediaPrompt, result: dict) -> list
     return [int(token) for token in expanded]
 
 
+def pad_to_data_parallel(datums, media, sample_ids, spare, dp_size: int) -> int:
+    """Pad a step with fewer rows than data-parallel ranks from *spare* rollouts that carry no loss.
+
+    The trainer gives every rank at least one row. A padding row is a rollout of a group dropped for equal
+    rewards, with advantage 0 and an all-zero loss mask, so it adds nothing to the loss or the gradient; it keeps
+    its own sample id for router replay. Appends to *datums*, *media* and *sample_ids* in place and returns how
+    many rows it added. A step still short (too few spare rollouts) goes to the trainer, which refuses it.
+    """
+    added = 0
+    for prompt, result, sample_id in spare:
+        if not datums or len(datums) >= dp_size:
+            break
+        sampled_tokens = [int(token) for token in (result.get("token_ids") or [])]
+        if not sampled_tokens:
+            continue
+        padding = sequence_from_rollout(rollout_prompt_tokens(prompt, result), sampled_tokens, advantage=0.0)
+        padding.loss_mask = [0.0] * len(padding.loss_mask)
+        datums.append(padding)
+        media.append(prompt if isinstance(prompt, MediaPrompt) else None)
+        sample_ids.append(sample_id)
+        added += 1
+    return added
+
+
 def should_eval(step: int, total_steps: int, eval_every: int) -> bool:
     return eval_every > 0 and (step % eval_every == 0 or step == total_steps - 1)
 
@@ -210,6 +235,8 @@ def train(config: Config, task: Task) -> None:
             f"{training_window}; lower the sampling window to at most the training window"
         )
     max_seq_len = int(training_window or sampling_window)
+    # The trainer gives each data-parallel rank at least one row, so a step needs this many.
+    dp_size = derive_dp_size(training_gpus=training.get("n_gpus"), sp_size=training.get("sp_size"))
     lora_rank = int(
         (training.get("peft_config") or sampling.get("peft_config") or {}).get("r") or 0
     )
@@ -364,6 +391,8 @@ def train(config: Config, task: Task) -> None:
             datums_D: list[TrainSequence] = []
             media_D: list[MediaPrompt | None] = []
             trained_sample_ids: list[str] = []
+            # Rollouts of groups whose rewards are all equal: no signal, but rows to pad a short step with.
+            spare_D: list[tuple] = []
             for problem_idx, (
                 prompt,
                 (_, answer),
@@ -399,6 +428,7 @@ def train(config: Config, task: Task) -> None:
                 if config.remove_constant_reward_groups and all(
                     advantage == 0.0 for advantage in advantages_G
                 ):
+                    spare_D.extend((prompt, result, sample_id) for result, sample_id in zip(group, group_sample_ids))
                     continue
 
                 for result, advantage, sample_id in zip(
@@ -421,6 +451,8 @@ def train(config: Config, task: Task) -> None:
                     media_D.append(prompt if isinstance(prompt, MediaPrompt) else None)
                     trained_sample_ids.append(sample_id)
 
+            trained_rows = len(datums_D)
+            padding_rows = pad_to_data_parallel(datums_D, media_D, trained_sample_ids, spare_D, dp_size)
             train_loss = float("nan")
             if not datums_D:
                 logger.warning(
@@ -444,7 +476,7 @@ def train(config: Config, task: Task) -> None:
                     learning_rate=learning_rate,
                     processing=processing_block(
                         config,
-                        global_batch_size=len(datums_D),
+                        global_batch_size=trained_rows,
                     ),
                     rr_sample_ids=(trained_sample_ids if router_replay else None),
                     router_replay_sampling_job_id=sampling_job_id,
@@ -480,7 +512,8 @@ def train(config: Config, task: Task) -> None:
                         statistics.pstdev(rewards_P) if len(rewards_P) > 1 else 0.0
                     ),
                     "rollouts/total": len(results_D),
-                    "rollouts/trained": len(datums_D),
+                    "rollouts/trained": trained_rows,
+                    "rollouts/padding": padding_rows,
                     "train/avg_loss": train_loss,
                     "time/total": time.time() - t_start,
                 }

@@ -97,6 +97,30 @@ class TestRunnerMediaPrompts:
         with pytest.raises(RuntimeError, match="prompt_token_ids"):
             runner.rollout_prompt_tokens(_video_prompt(), {"token_ids": [7]})
 
+    def test_a_short_step_is_padded_from_spare_rollouts_that_carry_no_loss(self, runner):
+        prompt = _video_prompt()
+        datums = [sequence_from_rollout([1, PLACEHOLDER], [7, 8], advantage=0.5)]
+        media, sample_ids = [prompt], ["kept"]
+        spare = [
+            (prompt, {"prompt_token_ids": [1, PLACEHOLDER], "token_ids": [9]}, "spare-0"),
+            (prompt, {"prompt_token_ids": [1, PLACEHOLDER], "token_ids": []}, "spare-empty"),
+            (prompt, {"prompt_token_ids": [1, PLACEHOLDER], "token_ids": [9, 9]}, "spare-1"),
+            (prompt, {"prompt_token_ids": [1, PLACEHOLDER], "token_ids": [9]}, "spare-2"),
+        ]
+
+        assert runner.pad_to_data_parallel(datums, media, sample_ids, spare, dp_size=3) == 2
+
+        assert sample_ids == ["kept", "spare-0", "spare-1"]
+        assert [d.advantage for d in datums] == [0.5, 0.0, 0.0]
+        assert all(weight == 0.0 for d in datums[1:] for weight in d.loss_mask)
+        assert datums[2].input_ids == [1, PLACEHOLDER, 9, 9] and media == [prompt] * 3
+
+    def test_an_empty_or_full_step_gets_no_padding(self, runner):
+        spare = [(_video_prompt(), {"prompt_token_ids": [1, PLACEHOLDER], "token_ids": [9]}, "spare")]
+        assert runner.pad_to_data_parallel([], [], [], spare, dp_size=8) == 0
+        full = [sequence_from_rollout([1], [2], advantage=1.0)] * 2
+        assert runner.pad_to_data_parallel(list(full), [None] * 2, ["a", "b"], spare, dp_size=2) == 0
+
     def test_token_prompts_pass_through(self, runner):
         assert runner.generate_prompt([1, 2]) == [1, 2]
         assert runner.rollout_prompt_tokens([1, 2], {"prompt_token_ids": [9]}) == [1, 2]
