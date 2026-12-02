@@ -1279,20 +1279,11 @@ weight sync.
 #### DP size compatibility
 
 If the target sub-job has a different `n_gpus` than the checkpoint's source
-sub-job (changing DP size), the target sub-job **must** have been created with
-both of these settings:
-
-- `training_config.load_optimizer_states: false`.
-- `training_config.load_module_only: true`. The SDK sends it through
-  `extra_training` (see [section 8.2](#82-trainingconfig)).
-
-The ZeRO optimizer states are DP-sharded and cannot be resized, so with
-`load_module_only: true` the server loads model weights only and skips them. The
-fp32 master weights are rebuilt from the bf16 weights, and the optimizer and LR
-scheduler start fresh. A DP-size change therefore does not keep the fp32 master
-weights. Both settings are **creation-time** settings and cannot be changed at
-runtime. If the DP size differs and `load_module_only` is not set, the resume
-fails with an error.
+sub-job (changing DP size), its `training_config` **must** have been created with
+`universal_checkpoint_resize: true` (see [section 8.2](#82-trainingconfig)). The
+load then restores the checkpoint as a resume at the same DP size would. This is
+a **creation-time** setting; it cannot be changed at runtime. Without it, the
+load fails.
 
 ### 6.5 Create-time checkpoint initialization
 
@@ -1336,9 +1327,11 @@ the checkpoint has been saved.
 
 For training initialization from a Cortex Training `resumable` checkpoint, set
 `training_config.load_optimizer_states=false` (see
-[section 8.2](#82-trainingconfig)) to keep the saved fp32 master weights and
-start the optimizer and LR scheduler fresh. This works only at the same DP size.
-To change DP size, also set `training_config.load_module_only=true`; see
+[section 8.2](#82-trainingconfig)) to keep the saved weights and fp32 master
+weights with a fresh optimizer.
+
+When the new job changes data-parallel size, set
+`training_config.universal_checkpoint_resize=true`; see
 [DP size compatibility](#dp-size-compatibility).
 
 ### 6.6 Generate - `POST /{job_id}/generate`
@@ -2010,19 +2003,30 @@ Optional typed fields:
 
 `load_optimizer_states` controls checkpoint resume behavior for this training
 sub-job. When `false`, resuming a `resumable` checkpoint (via
-`source_checkpoint_info` or the runtime `/load` endpoint) keeps the saved fp32
-master weights and starts the Adam moments and LR scheduler fresh. This works
-only at the same DP size as the checkpoint; a `true`/default resume against a
-different DP/world size fails fast with an actionable error. `None` (omitted)
-uses the server default (`true`).
+`source_checkpoint_info` or the runtime `/load` endpoint) keeps the saved model
+weights and fp32 master weights and starts the optimizer and LR scheduler fresh.
+`None` (omitted) uses the server default (`true`).
 
-`load_module_only` is not a typed field. Pass it in `extra_training`, which is
-merged into `training_config`. When `true`, resume loads model weights only and
-skips the ZeRO optimizer shards, which is what allows a different DP size. The
-fp32 master weights are rebuilt from the bf16 weights. It must be paired with
-`load_optimizer_states=false`; `load_module_only=true` with `load_optimizer_states`
-true or omitted is rejected. Both settings are fixed at creation time, including
-for resumes through the runtime `/load` endpoint.
+Two more `extra_training` keys control resumes. Neither is a typed field;
+`extra_training` is merged into `training_config`. Both are creation-time
+settings that apply to `source_checkpoint_info` and to the runtime `/load`
+endpoint:
+
+- `universal_checkpoint_resize`: lets a resume run at a DP size other than the
+  checkpoint's; without it, such a resume fails fast. When the DP sizes differ,
+  the server converts the checkpoint to a DeepSpeed universal checkpoint and
+  loads that, restoring it as a resume at the same DP size would. When the DP
+  sizes match, the checkpoint loads as usual. Each node needs local disk for the
+  whole checkpoint plus its converted copy, about 12 bytes per parameter, and the
+  conversion adds time to the load. ZeRO stages 1 and 2 only; `ep_size` must
+  match the checkpoint's. An expert-parallel checkpoint must have been saved by
+  a server with this feature, and its expert weights must be trainable
+  `experts.w1/w2/w3`. A model with frozen parameters resizes only as LoRA whose
+  frozen base is the job's source model. Default `false`.
+- `load_module_only`: loads only the model weights and rebuilds the fp32 master
+  weights from the bf16 weights. Requires `load_optimizer_states=false`, and
+  cannot be combined with `universal_checkpoint_resize`. Not a way to change DP
+  size; use `universal_checkpoint_resize`. Default `false`.
 
 `extra_training` is merged as open passthrough data, without overriding typed
 keys. `ds_config.zero_optimization.stage` must be 0, 1, or 2: ZeRO-3 is not
