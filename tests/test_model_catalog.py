@@ -371,9 +371,15 @@ def test_inference_job_args_picks_the_models_own_standard_tier():
 
 
 def test_every_file_names_its_hardware():
-    assert {
-        _body(model_id, key)["hardware"] for model_id, files in EXPECTED_FILES.items() for key in files
-    } == {"H200"}
+    mismatched = [
+        (model_id, key)
+        for model_id, files in EXPECTED_FILES.items()
+        for key in files
+        if _body(model_id, key)["hardware"] != key.split("/")[1].split("-")[0].upper()
+    ]
+    assert mismatched == []
+    hardware = {key.split("/")[1].split("-")[0] for files in EXPECTED_FILES.values() for key in files}
+    assert hardware == {"h200", "b300"}
 
 
 def test_qwen3_8b_files_carry_the_example_defaults():
