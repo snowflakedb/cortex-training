@@ -1763,6 +1763,18 @@ comes from a server version that predates this behavior. If you set the opt-out
 and the result still shows `clear_cache: true`, check the key's spelling and
 that it is set under `vllm_config`.
 
+On server versions that include this behavior, a weight sync that times out
+(after 30 minutes per sampling target), is cancelled with `cancel_request`, or
+fails on either side stops the sub-jobs still in the transfer, usually both the
+training and the sampling sub-job, because a side left in the transfer cannot
+continue without the other. A sync the sampling sub-job refuses before the
+transfer starts stops neither. When a sub-job is stopped, the job fails with
+`failure.code` `runtime_sub_job_failed` and a message saying that a weight sync
+between the training and sampling sub-jobs did not complete. A sub-job that had
+already failed for its own reason, such as running out of GPU memory, reports
+that reason instead. Create a new job, resuming from your last checkpoint if you
+have one.
+
 ### 7.3 LoRA adapter sync
 
 LoRA synchronization uses the same `weight-sync` operation, but it requires
