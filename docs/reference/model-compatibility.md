@@ -45,15 +45,16 @@ The examples that tokenize prompts pick a chat renderer from tinker-cookbook
 - Conversational SFT and the inference `generate`/`evaluate` commands default
   to thinking off, and accept `enable_thinking=` and `renderer_name=`. DARE
   defaults to thinking on.
-- Math GRPO takes no renderer arguments and uses tinker-cookbook's top
-  recommendation for the model, which is thinking on for hybrid Qwen3 models.
+- Math GRPO accepts `renderer_name=`. Without it, it uses tinker-cookbook's
+  top recommendation for the model, which is thinking on for hybrid Qwen3
+  models.
 - Distillation takes no renderer arguments: it renders each conversation with
   the model's own chat template from its tokenizer, thinking off, so it also
   runs models that tinker-cookbook has no renderer for.
 
 tinker-cookbook lists no renderer for Qwen3-0.6B, Qwen3-1.7B, Qwen3.5-2B,
 the Gemma and MedGemma models, or GLM 5.3 Flash BF16, so
-pass `renderer_name=` for those; Math GRPO can't run them. Pick a
+pass `renderer_name=` for those. Pick a
 renderer from tinker-cookbook's
 [renderer list](https://tinker-docs.thinkingmachines.ai/tutorials/core-concepts/rendering/#available-renderers)
 whose chat template matches the model's own (its `tokenizer_config.json` on
