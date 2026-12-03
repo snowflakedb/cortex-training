@@ -1342,7 +1342,7 @@ class TrainingConfig(BaseModel):
     n_gpus: int = PydanticField(gt=0, description="Number of GPUs (data-parallel size).")
     gradient_clipping: float | None = PydanticField(default=None, description="Optional gradient clipping threshold.")
     multiplex_job_id: str | None = PydanticField(default=None, description="Optional multiplex job identifier.")
-    load_optimizer_states: bool | None = PydanticField(default=None, description="Whether to load optimizer states from checkpoints. False keeps the saved fp32 master weights and starts the optimizer and LR scheduler fresh. To load at a different DP size, pass extra_training={'universal_checkpoint_resize': True}.")
+    load_optimizer_states: bool | None = PydanticField(default=None, description="Whether to load optimizer states from checkpoints. False keeps the saved fp32 master weights and starts the optimizer and LR scheduler fresh (ZeRO stage 1 or 2; with stage 0 also pass extra_training={'load_module_only': True}). To load at a different DP size, pass extra_training={'universal_checkpoint_resize': True}.")
 
     model_config = ConfigDict(extra="allow", validate_assignment=True)
 
@@ -1517,8 +1517,10 @@ class SubJobConfig(BaseModel):
             multiplex_job_id: Optional multiplex job identifier.
             load_optimizer_states: Whether to load optimizer states from
                 checkpoints. ``False`` keeps the saved fp32 master weights and
-                starts the optimizer and LR scheduler fresh. When ``None``, uses
-                server default (True). To load at a different DP size
+                starts the optimizer and LR scheduler fresh (ZeRO stage 1 or 2;
+                with stage 0 also pass
+                ``extra_training={"load_module_only": True}``). When ``None``,
+                uses server default (True). To load at a different DP size
                 (``n_gpus``), pass
                 ``extra_training={"universal_checkpoint_resize": True}``.
                 **This is a creation-time setting and cannot be changed later.**

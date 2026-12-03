@@ -1328,7 +1328,8 @@ the checkpoint has been saved.
 For training initialization from a Cortex Training `resumable` checkpoint, set
 `training_config.load_optimizer_states=false` (see
 [section 8.2](#82-trainingconfig)) to keep the saved weights and fp32 master
-weights with a fresh optimizer.
+weights with a fresh optimizer. This needs ZeRO stage 1 or 2; section 8.2
+covers stage 0.
 
 When the new job changes data-parallel size, set
 `training_config.universal_checkpoint_resize=true`; see
@@ -2006,6 +2007,12 @@ sub-job. When `false`, resuming a `resumable` checkpoint (via
 `source_checkpoint_info` or the runtime `/load` endpoint) keeps the saved model
 weights and fp32 master weights and starts the optimizer and LR scheduler fresh.
 `None` (omitted) uses the server default (`true`).
+
+Keeping the master weights requires ZeRO stage 1 or 2. ZeRO stage 0
+(`ds_config.zero_optimization.stage: 0`) is not supported yet: the server does
+not restore the masters there, so the first step reverts the weights to the
+values the job started with. For a stage-0 job, also set `load_module_only: true`.
+A fix is planned.
 
 Two more `extra_training` keys control resumes. Neither is a typed field;
 `extra_training` is merged into `training_config`. Both are creation-time
