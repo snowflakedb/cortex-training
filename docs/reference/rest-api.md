@@ -1351,6 +1351,11 @@ lost. Both settings are **creation-time** settings and cannot be changed at
 runtime. If the DP size differs and `load_module_only` is not set, the resume
 fails with an error.
 
+The DP size here is the GPU count, `n_gpus`. With sequence parallelism
+(`sp_size > 1`) the server still compares `n_gpus` with the checkpoint's, so a
+resume that changes `n_gpus` needs `load_module_only` even when
+`n_gpus / sp_size` stays the same.
+
 ### 6.5 Create-time checkpoint initialization
 
 Create-time initialization is not `resume_from_checkpoint` in the typed
