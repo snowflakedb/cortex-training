@@ -1373,8 +1373,8 @@ class TrainingConfig(BaseModel):
             whose GPUs this sub-job shares.
         load_optimizer_states: Whether to load optimizer states when you resume from a
             checkpoint. `False` keeps the saved master weights and starts the optimizer and
-            learning-rate scheduler fresh. That works only at the checkpoint's number of GPUs.
-            To change the number of GPUs, also set `load_module_only=True` on this object,
+            learning-rate scheduler fresh. That works only at the checkpoint's number of GPUs and with ZeRO stage 1 or 2.
+            To change the number of GPUs, or with ZeRO stage 0, also set `load_module_only=True` on this object,
             which loads the model weights only and rebuilds the master weights from them.
     """
 
@@ -1384,7 +1384,7 @@ class TrainingConfig(BaseModel):
     n_gpus: int = PydanticField(gt=0, description="Number of GPUs (data-parallel size).")
     gradient_clipping: float | None = PydanticField(default=None, description="Optional gradient clipping threshold.")
     multiplex_job_id: str | None = PydanticField(default=None, description="Optional multiplex job identifier.")
-    load_optimizer_states: bool | None = PydanticField(default=None, description="Whether to load optimizer states from checkpoints. False keeps the saved master weights and starts the optimizer and LR scheduler fresh; it only works at the same DP size. To change DP size, also set load_module_only=True.")
+    load_optimizer_states: bool | None = PydanticField(default=None, description="Whether to load optimizer states from checkpoints. False keeps the saved master weights and starts the optimizer and LR scheduler fresh; it only works at the same DP size and with ZeRO stage 1 or 2. To change DP size, or with ZeRO stage 0, also set load_module_only=True.")
 
     model_config = ConfigDict(extra="allow", validate_assignment=True)
 
@@ -1594,7 +1594,7 @@ class SubJobConfig(BaseModel):
             load_optimizer_states: Whether to load optimizer states when you resume from a
                 checkpoint. `False` keeps the saved master weights and starts the optimizer and
                 learning-rate scheduler fresh. That works only at the checkpoint's number of GPUs
-                (`n_gpus`). To change `n_gpus`, also pass
+                (`n_gpus`) and with ZeRO stage 1 or 2. To change `n_gpus`, or with ZeRO stage 0, also pass
                 `extra_training={"load_module_only": True}`, which loads the model weights only and
                 rebuilds the master weights from them. If you omit it, the service default is
                 `True`. You can set it only when you create the job.
