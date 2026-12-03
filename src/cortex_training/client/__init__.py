@@ -28,6 +28,7 @@ from cortex_training.client.core import DISABLE_TELEMETRY_ENV
 from cortex_training.client.core import DISABLE_TENSOR_PROMPTS_ENV
 from cortex_training.client.core import ENABLE_SUCCESS_TELEMETRY_ENV
 from cortex_training.client.core import MEDIA_INPUT_ENV
+from cortex_training.client.core import MEDIA_PROCESSING_KEYS
 from cortex_training.client.core import CLI_SURFACE
 from cortex_training.client.core import SDK_SURFACE
 from cortex_training.client.core import SURFACE_ATTRIBUTE
@@ -49,6 +50,8 @@ from cortex_training.client.core import TrainingConfig
 from cortex_training.client.core import build_forward_backward_kwargs
 from cortex_training.client.core import build_forward_backward_payload
 from cortex_training.client.core import create_job_body_from_job
+from cortex_training.client.core import encoded_media_items
+from cortex_training.client.core import media_processing_from_job
 from cortex_training.client.core import serialize_forward_backward_args
 
 __all__ = [
@@ -57,6 +60,7 @@ __all__ = [
     "DISABLE_TENSOR_PROMPTS_ENV",
     "ENABLE_SUCCESS_TELEMETRY_ENV",
     "MEDIA_INPUT_ENV",
+    "MEDIA_PROCESSING_KEYS",
     "CLI_SURFACE",
     "SDK_SURFACE",
     "SURFACE_ATTRIBUTE",
@@ -80,5 +84,7 @@ __all__ = [
     "build_forward_backward_kwargs",
     "build_forward_backward_payload",
     "create_job_body_from_job",
+    "encoded_media_items",
+    "media_processing_from_job",
     "serialize_forward_backward_args",
 ]

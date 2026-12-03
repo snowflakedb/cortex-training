@@ -1456,6 +1456,8 @@ refuses asset-pointer and `dmel` chunks, `expected_tokens` and video `fps` with
 400 `unsupported_prompt_shape`. The length check counts text tokens plus each
 media chunk's `expected_tokens`, so without them it only rejects a prompt whose
 text alone fills the window. `generate-stream` refuses `ModelInput` prompts.
+To train on a media prompt's rollout, see
+[section 10.6](#106-media-in-training-batches).
 
 Generate uses the same DSSST1 response options as forward/backward, but unlike
 forward/backward it sends the frame unwrapped when it fits, and only splits it
@@ -3198,6 +3200,40 @@ without this loss fails the request with an error containing
 The result's `metrics["weighted_cross_entropy_objective_sum"]` is
 `L_surrogate`, not `L`; read it rather than `avg_loss`, whose scale depends on
 how the server combines its ranks' losses.
+
+### 10.6 Media in training batches
+
+Experimental, internal only. A forward/backward batch may carry images and
+videos in its `kwargs`, each kind one of two ways:
+
+- **Encoded, preprocessed by the server:** `image_bytes` (PNG or JPEG) or
+  `video_bytes` (MP4), a list with one 1-D `uint8` tensor per item
+  (`cortex_training.client.encoded_media_items` builds it from bytes or
+  `ImageChunk` / `VideoChunk`s). Beside `kwargs`, the frame sets
+  `media_processing`: the sampling job's media engine settings
+  (`media_io_kwargs`, `mm_processor_kwargs`, `hf_overrides`,
+  `video_pruning_rate`, `trust_remote_code`, only those it sets; `{}` for a
+  job that sets none). The training job runs vLLM's processor on the items
+  with those settings, as the sampler does, so training sees the frames and
+  pixels the sampler saw. `media_processing_from_job(job)` reads the settings
+  from a job record or the create-job body that made it (`extra_engine_kwargs`
+  over top-level `vllm_config` keys, as the engine applies them), and
+  `CortexTrainingClient.sampling_media_processing(job_id)` from the job.
+  `serialize_forward_backward_args(..., media_processing=...)` adds it to the
+  frame, with `CORTEX_TRAINING_ENABLE_MEDIA_INPUT=1` set.
+- **Tensors, preprocessed by the client:** `pixel_values` and `image_grid_thw`
+  for images, `pixel_values_videos` and `video_grid_thw` for videos, in the
+  model's layout.
+
+Either way the batch also carries the kind's `image_row_ids` or
+`video_row_ids` (the row of each item, items in row order) and
+`mm_token_type_ids` (`[B, S]`, 1 at image tokens and 2 at video tokens), and
+each item's placeholder tokens in `input_ids` must number what its grid
+describes. With encoded media they must be the sampler's own expansion of the
+item: train on the `prompt_token_ids` generate returned for it
+([section 6.6](#66-generate---post-job_idgenerate)). A kind comes one way or the
+other in a batch, not both. The server takes media only on jobs that have it
+turned on.
 
 ---
 
