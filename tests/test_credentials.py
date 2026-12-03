@@ -8,6 +8,7 @@ import logging
 import os
 import pickle
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -28,10 +29,13 @@ class FakeConnector:
         self.server_url = server_url
         self.logins = []
         self.fail = None
+        # Seconds each sign-in takes, so concurrent refreshes overlap as real ones do.
+        self.delay = 0.0
 
     def __call__(self, connection_name=None, **_kwargs):
         if self.fail is not None:
             raise self.fail
+        time.sleep(self.delay)
         self.logins.append(connection_name)
         token = f"SESSION-TOKEN-{len(self.logins)}"
         return SimpleNamespace(
@@ -107,8 +111,17 @@ def test_concurrent_refreshes_of_one_expired_token_sign_in_once(connector):
     _profiles(KEY_PROFILE)
     with credentials.credential_provider("train") as creds:
         old = creds.headers()
+        # Each sign-in is slow and every thread starts its refresh at once, so without
+        # the lock they would all sign in again.
+        connector.delay = 0.05
+        start = threading.Barrier(8)
         results = []
-        threads = [threading.Thread(target=lambda: results.append(creds.refresh(old))) for _ in range(8)]
+
+        def refresh():
+            start.wait()
+            results.append(creds.refresh(old))
+
+        threads = [threading.Thread(target=refresh) for _ in range(8)]
         for thread in threads:
             thread.start()
         for thread in threads:
