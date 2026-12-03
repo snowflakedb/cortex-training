@@ -493,6 +493,13 @@ def test_a_token_file_that_is_missing_or_empty_is_named_in_the_error(env, tmp_pa
         profile_pat("file-prof")
 
 
+def test_a_non_pat_profile_with_a_token_file_has_no_pat(env, tmp_path):
+    # Points at a missing file, so the test fails if the file is opened before the authenticator check.
+    _add_profile("oauth-prof", account="ACME", user="ME", authenticator="OAUTH",
+                 token_file_path=str(tmp_path / "missing.txt"))
+    assert utils.resolve_example_connection(connection="oauth-prof").pat is None
+
+
 def test_a_profile_that_signs_in_another_way_has_no_pat(env):
     _add_profile("key-prof", account="ACME", user="ME", authenticator="SNOWFLAKE_JWT", private_key_file="/keys/me.p8")
     assert utils.resolve_example_connection(connection="key-prof").pat is None
