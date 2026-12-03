@@ -20,6 +20,12 @@
           "freq": 1
         },
         "ep_size": 8,
+        "model_options": {
+          "lm_head": {
+            "token_chunk_size": 8192,
+            "cross_entropy": false
+          }
+        },
         "optimizer": {
           "name": "AdamW",
           "lr": 0.0001,
