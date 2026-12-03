@@ -12,6 +12,8 @@
     "num_experts": 128
   },
   "last_validated": {
+    "long/b300-inference-full": null,
+    "long/b300-training-full": null,
     "long/h200-inference-full": null,
     "long/h200-training-full": "2026-12-03",
     "standard/b300-inference-full": "2026-12-02",

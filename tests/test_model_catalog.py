@@ -43,10 +43,12 @@ _FULL_STANDARD_LONG = [
     "long/h200-inference-full",
     "long/h200-training-full",
 ]
-_B300_FULL_STANDARD = [
-    "standard/b300-inference-full",
-    "standard/b300-training-full",
-]
+
+
+def _b300(files: list[str]) -> list[str]:
+    return [key.replace("/h200-", "/b300-") for key in files]
+
+
 EXPECTED_FILES = {
     "thinkingmachines/Inkling-2-Small-MXFP8": [
         "standard/h200-inference-full",
@@ -56,18 +58,22 @@ EXPECTED_FILES = {
         "long/h200-inference-lora",
         "long/h200-training-lora",
     ],
-    "Qwen/Qwen3-0.6B": _TRAINABLE_STANDARD,
-    "Qwen/Qwen3-1.7B": _TRAINABLE_STANDARD,
-    "Qwen/Qwen3-4B-Instruct-2507": _FULL_STANDARD_LONG,
-    "Qwen/Qwen3-8B": _TRAINABLE_STANDARD,
+    "Qwen/Qwen3-0.6B": _TRAINABLE_STANDARD + _b300(_TRAINABLE_STANDARD),
+    "Qwen/Qwen3-1.7B": _TRAINABLE_STANDARD + _b300(_TRAINABLE_STANDARD),
+    "Qwen/Qwen3-4B-Instruct-2507": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
+    "Qwen/Qwen3-8B": _TRAINABLE_STANDARD + _b300(_TRAINABLE_STANDARD),
     "Qwen/Qwen3.5-2B": _TRAINABLE_LONG + _TRAINABLE_STANDARD,
-    "Qwen/Qwen3.5-4B": _TRAINABLE_LONG + _TRAINABLE_STANDARD,
-    "Qwen/Qwen3.5-9B": _TRAINABLE_STANDARD + ["long/h200-inference-full", "long/h200-training-full"],
-    "Qwen/Qwen3.6-35B-A3B": _TRAINABLE_LONG + _TRAINABLE_STANDARD,
-    "Qwen/Qwen3.8-27B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _B300_FULL_STANDARD,
+    "Qwen/Qwen3.5-4B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _b300(_TRAINABLE_LONG + _TRAINABLE_STANDARD),
+    "Qwen/Qwen3.5-9B": _TRAINABLE_STANDARD
+    + ["long/h200-inference-full", "long/h200-training-full"]
+    + _b300(_TRAINABLE_STANDARD + ["long/h200-inference-full", "long/h200-training-full"]),
+    "Qwen/Qwen3.6-35B-A3B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _b300(_FULL_STANDARD_LONG),
+    "Qwen/Qwen3.8-27B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _b300(_TRAINABLE_LONG + _TRAINABLE_STANDARD),
     "Qwen/Qwen3-30B-A3B": [
         "standard/h200-inference-full",
         "standard/h200-training-full",
+        "standard/b300-inference-full",
+        "standard/b300-training-full",
     ],
     "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
         "standard/h200-inference-lora",
@@ -82,8 +88,8 @@ EXPECTED_FILES = {
     "google/gemma-4-31B-it": _FULL_STANDARD_LONG,
     "google/medgemma-4b-it": _FULL_STANDARD_LONG,
     "google/medgemma-1.5-4b-it": _FULL_STANDARD_LONG,
-    "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16": _FULL_STANDARD_LONG,
-    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": _FULL_STANDARD_LONG + _B300_FULL_STANDARD,
+    "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
     "zai-org/GLM-5.3": ["standard/h200-inference-full", "long/h200-inference-full"],
     "zai-org/GLM-5.3-Flash": [
         "standard/h200-inference-full",
@@ -125,10 +131,10 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 22,
-        "files": 109,
-        "training": 52,
-        "inference": 57,
-        "rl": 50,
+        "files": 157,
+        "training": 76,
+        "inference": 81,
+        "rl": 74,
         "distillation": 1,
     }
 
@@ -472,7 +478,10 @@ def test_lora_inference_files_match_their_training_adapter():
 def test_qwen_inference_uses_single_gpu_tensor_parallelism(model_id):
     for key in EXPECTED_FILES[model_id]:
         # Qwen3.5-9B's 262,144-token long tier serves on eight GPUs instead.
-        if "inference" in key and (model_id, key) != ("Qwen/Qwen3.5-9B", "long/h200-inference-full"):
+        if "inference" in key and (model_id, key) not in {
+            ("Qwen/Qwen3.5-9B", "long/h200-inference-full"),
+            ("Qwen/Qwen3.5-9B", "long/b300-inference-full"),
+        }:
             assert _config(_body(model_id, key))["vllm_config"]["tensor_parallel_size"] == 1
 
 
