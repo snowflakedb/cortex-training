@@ -22,7 +22,9 @@ model-catalog/
 - `<slug>` is the last part of the model ID, in lowercase:
   `Qwen/Qwen3.6-35B-A3B` → `qwen3.6-35b-a3b`.
 - `<hw>` is `h200`, `b200` or `b300`, and matches the file's `hardware` field.
-  All files are H200 today.
+  Most files are H200. `Qwen/Qwen3.8-27B` and
+  `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` also have B300 files for
+  standard context and full weights.
 - `<kind>` is `training` (one training sub-job) or `inference` (one sampling
   sub-job).
 - `<mode>` is `lora` (the file has a `peft_config`) or `full`.

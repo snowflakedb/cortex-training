@@ -14,6 +14,8 @@
   "last_validated": {
     "long/h200-inference-full": null,
     "long/h200-training-full": "2026-10-14",
+    "standard/b300-inference-full": null,
+    "standard/b300-training-full": null,
     "standard/h200-inference-full": null,
     "standard/h200-training-full": null
   }

@@ -43,6 +43,10 @@ _FULL_STANDARD_LONG = [
     "long/h200-inference-full",
     "long/h200-training-full",
 ]
+_B300_FULL_STANDARD = [
+    "standard/b300-inference-full",
+    "standard/b300-training-full",
+]
 EXPECTED_FILES = {
     "thinkingmachines/Inkling-2-Small-MXFP8": [
         "standard/h200-inference-full",
@@ -60,7 +64,7 @@ EXPECTED_FILES = {
     "Qwen/Qwen3.5-4B": _TRAINABLE_LONG + _TRAINABLE_STANDARD,
     "Qwen/Qwen3.5-9B": _TRAINABLE_STANDARD + ["long/h200-inference-full", "long/h200-training-full"],
     "Qwen/Qwen3.6-35B-A3B": _TRAINABLE_LONG + _TRAINABLE_STANDARD,
-    "Qwen/Qwen3.8-27B": _TRAINABLE_LONG + _TRAINABLE_STANDARD,
+    "Qwen/Qwen3.8-27B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _B300_FULL_STANDARD,
     "Qwen/Qwen3-30B-A3B": [
         "standard/h200-inference-full",
         "standard/h200-training-full",
@@ -79,7 +83,7 @@ EXPECTED_FILES = {
     "google/medgemma-4b-it": _FULL_STANDARD_LONG,
     "google/medgemma-1.5-4b-it": _FULL_STANDARD_LONG,
     "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16": _FULL_STANDARD_LONG,
-    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": _FULL_STANDARD_LONG,
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": _FULL_STANDARD_LONG + _B300_FULL_STANDARD,
     "zai-org/GLM-5.3": ["standard/h200-inference-full", "long/h200-inference-full"],
     "zai-org/GLM-5.3-Flash": [
         "standard/h200-inference-full",
@@ -121,10 +125,10 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 22,
-        "files": 105,
-        "training": 50,
-        "inference": 55,
-        "rl": 48,
+        "files": 109,
+        "training": 52,
+        "inference": 57,
+        "rl": 50,
         "distillation": 1,
     }
 
@@ -220,6 +224,8 @@ def test_validation_dates_match_completed_live_smokes():
         ("Qwen/Qwen3.6-35B-A3B", "standard/h200-training-lora"): "2026-11-05",
         ("Qwen/Qwen3.8-27B", "long/h200-training-full"): "2026-09-02",
         ("Qwen/Qwen3.8-27B", "long/h200-training-lora"): "2026-09-02",
+        ("Qwen/Qwen3.8-27B", "standard/b300-inference-full"): "2026-12-02",
+        ("Qwen/Qwen3.8-27B", "standard/b300-training-full"): "2026-12-02",
         ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "long/h200-training-full"): "2026-10-23",
         ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "long/h200-training-lora"): "2026-10-26",
         ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "standard/h200-training-full"): "2026-10-23",
