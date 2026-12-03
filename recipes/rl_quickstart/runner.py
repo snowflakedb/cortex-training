@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from typing import Protocol
 
+from cortex_training.client import media_processing_from_job
 from recipes.logging import setup_logging
 from recipes.utils import MediaPrompt
 from recipes.utils import TrainSequence
@@ -22,6 +23,7 @@ from recipes.utils import collate
 from recipes.utils import derive_dp_size
 from recipes.utils import discard_router_replay
 from recipes.utils import build_job
+from recipes.utils import encoded_media_batch
 from recipes.utils import forward_backward_step
 from recipes.utils import inference_job_args
 from recipes.utils import log_saved_checkpoints
@@ -468,6 +470,9 @@ def train(config: Config, task: Task) -> None:
                 )
                 if any(media is not None for media in media_D):
                     kwargs.update(media_batch_inputs(kwargs["input_ids"], media_D))
+                # Encoded media is preprocessed on the training job with the media settings the job body
+                # gave the sampler, so training sees what the sampler saw.
+                media_processing = media_processing_from_job(body) if encoded_media_batch(kwargs) else None
                 fwd_bwd_result, step_result = forward_backward_step(
                     client,
                     job_id,
@@ -480,6 +485,7 @@ def train(config: Config, task: Task) -> None:
                     ),
                     rr_sample_ids=(trained_sample_ids if router_replay else None),
                     router_replay_sampling_job_id=sampling_job_id,
+                    media_processing=media_processing,
                 )
                 train_loss = float(fwd_bwd_result["avg_loss"])
                 metrics.update(fwd_bwd_result.get("metrics") or {})

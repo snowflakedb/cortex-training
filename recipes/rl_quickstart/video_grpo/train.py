@@ -27,8 +27,12 @@ class Config:
     n_train: int = 512
     # Held-out clips rendered and evaluated.
     n_test: int | None = 64
-    # Each row carries its own clip (about 50 MB of bf16 pixels for Super VL's 4,096 video tokens), so batches
-    # stay small; 16 rows still give every one of 8 data-parallel ranks a row.
+    # Where the training batch's clips are preprocessed: "server" sends each MP4 for the training job to decode
+    # and process with the sampling job's media settings, as the sampler did; "client" sends the pixels this
+    # client makes with the model's Hugging Face processor.
+    media_preprocessing: str = "server"
+    # Each row carries its own clip (with client preprocessing, about 50 MB of bf16 pixels for Super VL's
+    # 4,096 video tokens), so batches stay small; 16 rows still give every one of 8 data-parallel ranks a row.
     problems_per_batch: int = 4
     group_size: int = 4
     max_tokens: int = 16
@@ -58,7 +62,13 @@ class Config:
 
 def main(config: Config) -> None:
     n_test = 64 if config.n_test is None else config.n_test
-    train(config, VideoQATask(model=config.model, n_train=config.n_train, n_test=n_test))
+    task = VideoQATask(
+        model=config.model,
+        n_train=config.n_train,
+        n_test=n_test,
+        media_preprocessing=config.media_preprocessing,
+    )
+    train(config, task)
 
 
 if __name__ == "__main__":

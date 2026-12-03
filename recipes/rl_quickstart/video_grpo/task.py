@@ -9,11 +9,14 @@ answer is one word, so a reward is an exact match and needs no grader.
 
 A prompt goes to the sampler as text, video and text ``ModelInput`` chunks: the sampler decodes the MP4,
 picks its frames and expands them into the model's video tokens, and returns the expanded ids, which the
-trained rollout starts from. The trainer gets the same clip from the client: decoded with PyAV at the frame
-indices vLLM's video loader picks (32, evenly spaced), run through the model's Hugging Face processor, and
-laid out as the training batch takes it. That layout is Nemotron-H Omni's (Nemotron 3.5 Super VL): frames
-paired into tubelets, each cut into row-major ``(2C, 16, 16)`` patches, with ``video_grid_thw`` rows of
-``[tubelets, H/16, W/16]``, and the video's embeddings in its image-token positions.
+trained rollout starts from. By default (``media_preprocessing="server"``) the training batch carries the
+MP4 itself, and the training job decodes and processes it with vLLM and the sampling job's media settings,
+as the sampler did. With ``media_preprocessing="client"`` the client prepares the clip instead: decoded with
+PyAV at the frame indices vLLM's video loader picks (32, evenly spaced), run through the model's Hugging
+Face processor, and laid out as the training batch takes it. That layout is Nemotron-H Omni's (Nemotron 3.5
+Super VL): frames paired into tubelets, each cut into row-major ``(2C, 16, 16)`` patches, with
+``video_grid_thw`` rows of ``[tubelets, H/16, W/16]``, and the video's embeddings in its image-token
+positions.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from cortex_training.client import MEDIA_INPUT_ENV
 from cortex_training.client.model_input import EncodedTextChunk
 from cortex_training.client.model_input import ModelInput
 from cortex_training.client.model_input import VideoChunk
+from recipes.utils import MEDIA_PREPROCESSING
 from recipes.utils import MediaPrompt
 
 logger = logging.getLogger(__name__)
@@ -189,6 +193,9 @@ class VideoQATask:
     model: str
     n_train: int = 512
     n_test: int = 64
+    # "server" sends the MP4 for the training job to preprocess as the sampler did; "client" sends the
+    # tensors this task makes with the model's Hugging Face processor.
+    media_preprocessing: str = "server"
     name: str = "synthetic video QA"
     evaluation_name: str = "synthetic video QA (held out)"
 
@@ -196,6 +203,10 @@ class VideoQATask:
         if os.environ.get(MEDIA_INPUT_ENV, "").strip().lower() not in {"1", "true", "yes", "on"}:
             raise RuntimeError(
                 f"video prompts are an internal-only client capability; set {MEDIA_INPUT_ENV}=1 to run this example"
+            )
+        if self.media_preprocessing not in MEDIA_PREPROCESSING:
+            raise ValueError(
+                f"media_preprocessing must be one of {list(MEDIA_PREPROCESSING)}, got {self.media_preprocessing!r}"
             )
 
     @cached_property
@@ -233,6 +244,9 @@ class VideoQATask:
         import torch
 
         del renderer
+        token_id = int(self.processor.image_token_id)
+        if self.media_preprocessing == "server":
+            return MediaPrompt(model_input=self.model_input(problem), kind="video", token_id=token_id)
         encoded = self.processor(text=[self._chat_text(problem)], videos=[sampled_frames(problem.mp4)], return_tensors="pt")
         values = encoded["pixel_values_videos"]
         if values.ndim != 5:
@@ -250,7 +264,7 @@ class VideoQATask:
             "pixel_values_videos": rows.reshape(t * h * w, channels * patch * patch).to(torch.bfloat16),
             "video_grid_thw": torch.tensor([[t, h, w]]),
         }
-        return MediaPrompt(self.model_input(problem), "video", media, int(self.processor.image_token_id))
+        return MediaPrompt(model_input=self.model_input(problem), kind="video", token_id=token_id, media=media)
 
     def score_response(
         self,
