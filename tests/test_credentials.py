@@ -247,3 +247,110 @@ def test_the_client_s_check_is_the_same_rule(status, body):
             return body
 
     assert core._is_session_auth_expired_response(Response()) is credentials.is_auth_expired(status, body)
+
+
+# ─── Key-pair JWTs for endpoints that take an API key ───────────────────────
+
+
+def _key_pair_profile(tmp_path, name="kp", *, passphrase=None, ec=False):
+    """A profile with a freshly generated key; returns its public key."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec as ec_keys
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = ec_keys.generate_private_key(ec_keys.SECP256R1()) if ec else rsa.generate_private_key(65537, 2048)
+    encryption = (serialization.BestAvailableEncryption(passphrase.encode()) if passphrase
+                  else serialization.NoEncryption())
+    path = tmp_path / f"{name}.p8"
+    path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, encryption))
+    pwd = f'private_key_file_pwd = "{passphrase}"\n' if passphrase else ""
+    _profiles(
+        f'[{name}]\naccount = "myorg-my_acct"\nuser = "me"\nauthenticator = "SNOWFLAKE_JWT"\n'
+        f'private_key_file = "{path}"\n{pwd}'
+        + KEY_PROFILE + PAT_PROFILE
+    )
+    return key.public_key()
+
+
+def _claims(token, public_key):
+    import jwt
+
+    return jwt.decode(token, public_key, algorithms=["RS256", "ES256"], options={"verify_aud": False})
+
+
+@pytest.mark.parametrize("ec", [False, True])
+def test_a_key_pair_profile_makes_a_signed_jwt_with_the_connector_s_claims(connector, tmp_path, ec):
+    import base64
+    import hashlib
+    import time as clock
+
+    from cryptography.hazmat.primitives import serialization
+
+    public_key = _key_pair_profile(tmp_path, ec=ec)
+    with credentials.credential_provider("kp") as creds:
+        before = int(clock.time())
+        token = creds.endpoint_jwt()
+    claims = _claims(token, public_key)  # verifies the signature
+    der = public_key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    fingerprint = "SHA256:" + base64.b64encode(hashlib.sha256(der).digest()).decode()
+    assert claims["iss"] == f"MYORG-MY_ACCT.ME.{fingerprint}"
+    assert claims["sub"] == "MYORG-MY_ACCT.ME"
+    assert claims["exp"] - claims["iat"] == 3600
+    assert before - 5 <= claims["iat"] <= before + 5
+
+
+def test_the_lifetime_is_bounded_and_can_be_shorter(connector, tmp_path):
+    public_key = _key_pair_profile(tmp_path)
+    with credentials.credential_provider("kp") as creds:
+        claims = _claims(creds.endpoint_jwt(lifetime=600), public_key)
+        assert claims["exp"] - claims["iat"] == 600
+        for bad in (0, 3601, -1, 60.5, True):
+            with pytest.raises(ValueError, match="from 1 to 3600"):
+                creds.endpoint_jwt(lifetime=bad)
+
+
+def test_an_environment_override_can_t_make_it_longer(connector, tmp_path, monkeypatch):
+    _key_pair_profile(tmp_path)
+    monkeypatch.setenv("JWT_LIFETIME_IN_SECONDS", "86400")
+    with credentials.credential_provider("kp") as creds:
+        with pytest.raises(ValueError, match="JWT_LIFETIME_IN_SECONDS"):
+            creds.endpoint_jwt()
+
+
+def test_an_encrypted_key_uses_its_passphrase(connector, tmp_path):
+    public_key = _key_pair_profile(tmp_path, passphrase="KEY-PASSPHRASE")
+    with credentials.credential_provider("kp") as creds:
+        assert _claims(creds.endpoint_jwt(), public_key)["sub"] == "MYORG-MY_ACCT.ME"
+
+
+def test_a_key_that_can_t_be_read_names_the_file_not_the_secret(connector, tmp_path):
+    _key_pair_profile(tmp_path, passphrase="KEY-PASSPHRASE")
+    text = (Path(os.environ["SNOWFLAKE_HOME"]) / "connections.toml").read_text()
+    (Path(os.environ["SNOWFLAKE_HOME"]) / "connections.toml").write_text(text.replace("KEY-PASSPHRASE", "WRONG-PASS"))
+    with credentials.credential_provider("kp") as creds:
+        with pytest.raises(ValueError, match=r"can't read its private key file .*kp\.p8") as failure:
+            creds.endpoint_jwt()
+    assert "WRONG-PASS" not in str(failure.value) and "PRIVATE KEY" not in str(failure.value)
+
+
+def test_other_profiles_and_the_ci_variables_need_a_key_pair_profile(connector, tmp_path, monkeypatch):
+    _key_pair_profile(tmp_path)
+    with credentials.credential_provider("patprof") as creds:
+        with pytest.raises(ValueError, match="needs a key-pair profile"):
+            creds.endpoint_jwt()
+    (Path(os.environ["SNOWFLAKE_HOME"]) / "connections.toml").unlink()
+    monkeypatch.setenv("CORTEX_TRAINING_HOST", "acme.snowflakecomputing.com")
+    monkeypatch.setenv("CORTEX_TRAINING_PAT", SECRET_PAT)
+    with credentials.credential_provider() as ci:
+        with pytest.raises(ValueError, match="needs a key-pair profile"):
+            ci.endpoint_jwt()
+
+
+def test_no_jwt_in_repr_or_logs(connector, tmp_path, caplog):
+    _key_pair_profile(tmp_path)
+    with caplog.at_level(logging.DEBUG):
+        with credentials.credential_provider("kp") as creds:
+            token = creds.endpoint_jwt()
+            text = repr(creds) + str(creds)
+    assert token not in text and token not in caplog.text
+    assert token.split(".")[2] not in caplog.text  # nor its signature
