@@ -247,3 +247,43 @@ def test_the_client_s_check_is_the_same_rule(status, body):
             return body
 
     assert core._is_session_auth_expired_response(Response()) is credentials.is_auth_expired(status, body)
+
+
+# ─── selected_profile: which profile, without signing in ────────────────────
+
+
+def _save_choice(profile):
+    path = Path(os.environ["SNOWFLAKE_HOME"]) / "cortex-training" / "config.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'{{"profile": "{profile}"}}')
+
+
+def test_selected_profile_follows_the_picker_without_signing_in(connector, monkeypatch):
+    _profiles(KEY_PROFILE + PAT_PROFILE + '[default]\naccount = "ACME"\nuser = "ME"\n')
+    assert credentials.selected_profile() == "default"          # the Snowflake default
+    _save_choice("patprof")
+    assert credentials.selected_profile() == "patprof"          # the one login saved
+    assert credentials.selected_profile("train") == "train"     # passed in wins
+    monkeypatch.setenv("SNOWFLAKE_DEFAULT_CONNECTION_NAME", "train")
+    assert credentials.selected_profile() == "patprof"          # a saved choice beats the default
+    assert connector.logins == []
+
+
+def test_selected_profile_is_none_when_no_profile_exists(connector, monkeypatch):
+    assert credentials.selected_profile() is None
+    monkeypatch.setenv("CORTEX_TRAINING_HOST", "acme.snowflakecomputing.com")
+    monkeypatch.setenv("CORTEX_TRAINING_PAT", SECRET_PAT)
+    assert credentials.selected_profile() is None  # CI: the variables are used instead
+
+
+def test_selected_profile_raises_for_a_profile_set_up_wrong(connector, monkeypatch):
+    _profiles(KEY_PROFILE)
+    with pytest.raises(ValueError, match="'nope' \\(passed in\\) does not exist; known profiles: train"):
+        credentials.selected_profile("nope")
+    _save_choice("gone")
+    with pytest.raises(ValueError, match="'gone' \\(saved in .*config.json\\) does not exist"):
+        credentials.selected_profile()
+    (Path(os.environ["SNOWFLAKE_HOME"]) / "cortex-training" / "config.json").unlink()
+    monkeypatch.setenv("SNOWFLAKE_DEFAULT_CONNECTION_NAME", "missing")
+    with pytest.raises(ValueError, match="default profile 'missing'.*does not exist"):
+        credentials.selected_profile()

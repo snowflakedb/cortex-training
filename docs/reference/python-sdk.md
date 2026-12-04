@@ -127,6 +127,11 @@ The provider has `host` (the form HTTPS calls use), `base_url`, `database`,
   can't be pickled: call `credential_provider()` in each process.
 - Its `repr()` names the profile and host, never a token, and it logs no token.
   `close()` (or leaving the `with` block) ends the session.
+- `selected_profile(connection=None)` returns the name of the profile
+  `credential_provider()` would sign in with, without signing in: `connection`,
+  else the profile `cortex-training login` saved, else the Snowflake default
+  profile. It's `None` when no profile exists (CI). It reads only local files,
+  and raises a `ValueError` for a profile that doesn't exist.
 
 ## Client metrics
 

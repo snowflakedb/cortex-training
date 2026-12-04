@@ -48,7 +48,7 @@ from cortex_training.client.auth import credentials_rejected_hint
 from cortex_training.client.auth import rest_host
 from cortex_training.client.errors import is_auth_expired
 
-__all__ = ["CredentialProvider", "PatRejectedError", "credential_provider", "is_auth_expired"]
+__all__ = ["CredentialProvider", "PatRejectedError", "credential_provider", "is_auth_expired", "selected_profile"]
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +203,28 @@ class CredentialProvider:
         )
 
     __str__ = __repr__
+
+
+def selected_profile(connection: str | None = None) -> str | None:
+    """The Snowflake connection profile :func:`credential_provider` would sign in with, without signing in.
+
+    That's ``connection``, else the profile ``cortex-training login`` saved,
+    else the Snowflake default profile. Reads only local files.
+
+    Args:
+        connection: A profile name to check, or None to use the saved or default one.
+
+    Returns:
+        The profile's name, or None when no profile exists (as in CI, where
+        ``CORTEX_TRAINING_HOST`` and ``CORTEX_TRAINING_PAT`` are used instead).
+
+    Raises:
+        ValueError: The profile named, saved, or set as the default doesn't
+            exist, or a profile file or config.json can't be read.
+    """
+    from cortex_training import _picker
+
+    return _picker.choose_profile(connection)[0]
 
 
 def credential_provider(
