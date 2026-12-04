@@ -22,9 +22,8 @@ class Config:
     connection: str | None = None
     job_id: str | None = None
 
-    # The job comes from model-catalog/models/; job_config= replaces it with a file. Qwen3.8 Flash-Next, which the
-    # catalog does not list, takes this example's FLASH_NEXT_JOB unless job_config is set. Also runs on
-    # nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16, from the catalog.
+    # Qwen3.8 Flash-Next, which the model catalog does not list, takes this example's FLASH_NEXT_JOB; job_config=
+    # replaces it with a file. Another model's job comes from model-catalog/models/.
     model: str = FLASH_NEXT
     context: str = "standard"
     hardware: str = "h200"

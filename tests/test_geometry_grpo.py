@@ -73,7 +73,7 @@ def test_the_flash_next_job_trains_without_sequence_parallelism_in_one_window():
         ({"job_config": "mine.json"}, "mine.json", geometry_train.FLASH_NEXT_RENDERER),
         ({"renderer_name": "qwen3_5"}, geometry_train.FLASH_NEXT_JOB, "qwen3_5"),
         ({"job_id": "job-1"}, None, geometry_train.FLASH_NEXT_RENDERER),
-        ({"model": "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16"}, None, None),
+        ({"model": "Qwen/Qwen3-VL-8B-Instruct"}, None, None),
     ],
 )
 def test_flash_next_runs_take_the_examples_job_and_renderer(monkeypatch, overrides, job_config, renderer_name):

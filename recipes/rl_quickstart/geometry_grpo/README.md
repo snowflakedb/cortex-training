@@ -25,14 +25,6 @@ Under sequence parallelism, the trainer refuses an image whose tokens straddle a
 fits one window. Pass `job_config=` to use another job file. The renderer defaults to `qwen3_5_disable_thinking`,
 Qwen3.5's chat format, which tinker-cookbook does not list for Flash-Next.
 
-For Nemotron 3.5 Super VL, from its catalog files (8 training GPUs with EP8, 4 sampling GPUs with TP4):
-
-```bash
-CORTEX_TRAINING_ENABLE_MEDIA_INPUT=1 CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS=1 \
-  python -m recipes.rl_quickstart.geometry_grpo.train debug_image_tag=IMAGE_TAG \
-  model=nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16
-```
-
 Options are those of [Math GRPO](../README.md#options), plus:
 - `n_train` and `n_test`: the number of training and test-split problems;
 - `media_preprocessing`: where the training batch's diagrams are preprocessed, `server` (the default) or `client`.
@@ -54,12 +46,6 @@ problems with 8 samples each, up to 1,024 response tokens.
 
 ## Results
 
-On a dev image of the media stack, 30 steps with an eval every 5 steps on 128 test problems:
-
-| Model | Test accuracy, step 0 → 29 | Boxed answers, step 0 → 29 |
-|---|---|---|
-| Qwen3.8 Flash-Next (this example's job file) | 0.680 → 0.805 | 0.727 → 0.945 |
-| Nemotron 3.5 Super VL (catalog files) | 0.227 → 0.281 | 0.320 → 0.359 |
-
-Super VL boxes only about a third of its answers in 1,024 tokens with thinking off, so its accuracy is held down by
-the format. A longer `max_tokens` is the first thing to try there.
+On a dev image of the media stack, Qwen3.8 Flash-Next with this example's job file, 30 steps with an eval every 5
+steps on 128 test problems: test accuracy went from 0.680 to 0.805, and the share of answers in `\boxed{}` form from
+0.727 to 0.945.
