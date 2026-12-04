@@ -70,6 +70,43 @@ The validator checks:
 - every training and inference pair builds a valid RL job, and the default
   distillation student and teacher jobs build.
 
+## H200 SFT throughput files
+
+These training files are measured H200 SFT throughput finals: for each file, the
+job with the most tokens per GPU found on stock DeepSpeed (no DeepSpeed fork
+field) and without GDRCopy, on the fewest nodes it fits. Every full-weight file
+keeps FP32 master weights and FP32 Adam moments. Standard files keep their
+tier's `max_seq_len`; long files, full and LoRA, train at 262,144 tokens.
+
+| Model | Files |
+|---|---|
+| `Qwen/Qwen3.8-27B` | `standard/h200-training-full`, `long/h200-training-full`, `long/h200-training-lora` |
+
+The files use 8 GPUs. The Qwen3.8-27B full files train on one node with
+`shard_dense`: each trainable weight is sharded across the node's eight GPUs
+and gathered when its layer runs, so a GPU holds an eighth of the weights
+instead of all of them (ZeRO-2 shards only the optimizer state and gradients).
+The room goes to a 64K sequence per GPU in the standard file (its checkpointed
+activations offloaded to host memory), and the long full file trains 256K rows
+on eight GPUs where it used 32. Both keep the attention kernel's outputs through
+activation checkpointing (`checkpoint_keep_attention`) and the Hugging Face
+route's Liger kernels (long file).
+
+They need server changes that are not yet in a released image, the stacked
+branches:
+
+- Arctic-Platform `jaelee/v3/min/q27-3-keep-attention` (on main `fdc2cf30`)
+- dss-platform `jaelee/v3/min/q27-3-dss-non-finite-check` (on main `809404d`)
+
+An image without these branches drops or rejects `shard_dense` and
+`checkpoint_keep_attention`. The Qwen3.8-27B files were measured with
+`flash-qla` installed. Every `last_validated` entry for the files that changed
+is `null`: the live smoke test below has not run on them.
+
+Each file is its measured job body with only these changes: `hardware` added,
+`step_peak_memory_log` (a diagnostic) removed, and `model_provider` written as
+`arctic` (the client sends `prime_rl`).
+
 ## Smoke testing
 
 Print the smoke-test plan for a catalog file without submitting it: a JSON
