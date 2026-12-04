@@ -126,7 +126,7 @@ def test_another_profile_by_name(home):
 def test_without_a_command_it_shows_how_to_use_it(home, argv):
     code, seen, err = run(argv)
     assert code == 2 and seen == {}
-    assert "usage: python -m cortex_training.env [connection=NAME] [pat=yes|no] -- COMMAND" in err
+    assert "usage: python -m cortex_training.env [connection=NAME] [pat=yes|no] [openai_key=jwt] -- COMMAND" in err
 
 
 def test_a_profile_without_a_pat_passes_only_its_name(home):
@@ -245,3 +245,70 @@ def test_the_exit_code_is_the_commands(home):
         capture_output=True, text=True, env=os.environ.copy(), check=False,
     )
     assert result.returncode == 3
+
+
+# ─── openai_key=jwt: an OpenAI-compatible client's key ──────────────────────
+
+
+def _key_pair(home, tmp_path):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(65537, 2048)
+    path = tmp_path / "kp.p8"
+    path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                       serialization.NoEncryption()))
+    (home / "connections.toml").write_text(PROFILES + f"""
+[kp]
+account = "ACME"
+user = "ME"
+authenticator = "SNOWFLAKE_JWT"
+private_key_file = "{path}"
+""")
+    return key.public_key()
+
+
+def test_openai_key_jwt_gives_the_command_a_one_hour_key_pair_jwt(home, tmp_path):
+    import jwt
+
+    public_key = _key_pair(home, tmp_path)
+    code, seen, err = run(["connection=kp", "openai_key=jwt", "--", "true"])
+    assert code == 7, err
+    token = seen["env"]["OPENAI_API_KEY"]
+    claims = jwt.decode(token, public_key, algorithms=["RS256"])
+    assert claims["sub"] == "ACME.ME" and claims["exp"] - claims["iat"] == 3600
+    assert seen["env"]["ARCTIC_CORTEX_CONNECTION"] == "kp" and "ARCTIC_CORTEX_PAT" not in seen["env"]
+    assert "OPENAI_API_KEY is a key-pair JWT, valid for an hour." in err
+    assert token not in err and token.split(".")[2] not in err
+
+
+def test_openai_key_jwt_replaces_an_inherited_key(home, tmp_path, monkeypatch):
+    _key_pair(home, tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "stale-key")
+    code, seen, _ = run(["connection=kp", "openai_key=jwt", "--", "true"])
+    assert code == 7 and seen["env"]["OPENAI_API_KEY"] != "stale-key"
+
+
+def test_without_openai_key_an_inherited_key_is_left_alone(home, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "my-own-key")
+    code, seen, _ = run(["connection=keyfile", "--", "true"])
+    assert code == 7 and seen["env"]["OPENAI_API_KEY"] == "my-own-key"
+
+
+def test_openai_key_jwt_needs_a_key_pair_profile(home, monkeypatch):
+    code, seen, err = run(["connection=train", "openai_key=jwt", "--", "true"])  # a PAT profile
+    assert code == 1 and seen == {}
+    assert "error: openai_key=jwt: profile 'train' needs a key-pair profile" in err and "tok-123" not in err
+    (home / "connections.toml").write_text("")
+    (home / "cortex-training" / "config.json").unlink()
+    monkeypatch.setenv("CORTEX_TRAINING_HOST", "ci_acct.snowflakecomputing.com")
+    monkeypatch.setenv("CORTEX_TRAINING_PAT", "ci-tok")
+    code, seen, err = run(["openai_key=jwt", "--", "true"])
+    assert code == 1 and seen == {}
+    assert "openai_key=jwt needs a key-pair profile" in err and "ci-tok" not in err
+
+
+@pytest.mark.parametrize("arg", ["openai_key=pat", "openai_key=", "openai_key"])
+def test_openai_key_takes_only_jwt(home, arg):
+    code, seen, err = run([arg, "--", "true"])
+    assert code == 2 and seen == {} and f"unknown argument {arg!r}" in err

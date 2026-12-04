@@ -25,6 +25,7 @@ the command it starts::
     python -m cortex_training.env -- bash run_qwen3_0.6b_gsm8k_grpo_cortex.sh
     python -m cortex_training.env connection=NAME -- <command and its arguments>
     python -m cortex_training.env pat=no -- <command>   # the profile name only, no token
+    python -m cortex_training.env openai_key=jwt -- harbor run ...   # OPENAI_API_KEY: a key-pair JWT
 
 For now, a profile's PAT is passed too (``pat=yes``, the default), with a
 warning, for launchers that only read ``ARCTIC_CORTEX_PAT``; that will stop in a
@@ -33,6 +34,11 @@ future release. With no profile (CI), ``CORTEX_TRAINING_HOST`` and
 that command's environment: it isn't printed, logged, or left in your shell.
 On POSIX the command replaces this process, so it gets signals such as Ctrl-C
 directly. It reads only local files.
+
+``openai_key=jwt`` also sets ``OPENAI_API_KEY`` to a fresh key-pair JWT, valid
+for an hour, for an OpenAI-compatible client in the command (such as Harbor's
+agent or LLM judge) calling a Cortex endpoint. It needs a profile that signs in
+with a key pair.
 """
 
 from __future__ import annotations
@@ -46,12 +52,15 @@ from collections.abc import Sequence
 from typing import TextIO
 
 from cortex_training.connection import launcher_target
+from cortex_training.credentials import MAX_JWT_LIFETIME
+from cortex_training.credentials import _key_pair_jwt
 
 USAGE = (
-    "usage: python -m cortex_training.env [connection=NAME] [pat=yes|no] -- COMMAND [ARG ...]\n"
+    "usage: python -m cortex_training.env [connection=NAME] [pat=yes|no] [openai_key=jwt] -- COMMAND [ARG ...]\n"
     "Runs COMMAND with ARCTIC_CORTEX_HOST, _DATABASE, _SCHEMA and _CONNECTION set from the profile\n"
     "Cortex Training uses (or connection=NAME), and _PAT for a profile that signs in with one\n"
-    "(pat=no leaves it out). The PAT is never printed.\n"
+    "(pat=no leaves it out). openai_key=jwt also sets OPENAI_API_KEY to a one-hour key-pair JWT.\n"
+    "No token is ever printed.\n"
 )
 
 # Every variable this sets: inherited values are removed first, so none leaks into the command.
@@ -82,13 +91,15 @@ def main(
         return 2
     split = args.index("--")
     options, command = args[:split], args[split + 1 :]
-    connection, pass_pat = None, True
+    connection, pass_pat, openai_jwt = None, True, False
     for arg in options:
         name, _, value = arg.partition("=")
         if name == "connection" and value:
             connection = value
         elif name == "pat" and value in ("yes", "no"):
             pass_pat = value == "yes"
+        elif name == "openai_key" and value == "jwt":
+            openai_jwt = True
         else:
             stderr.write(f"error: unknown argument {arg!r}\n{USAGE}")
             return 2
@@ -112,11 +123,22 @@ def main(
     passes_pat = target.pat is not None and (target.profile is None or pass_pat)
     if passes_pat:
         env["ARCTIC_CORTEX_PAT"] = target.pat
+    if openai_jwt:
+        if target.profile is None:
+            stderr.write(f"error: openai_key=jwt needs a key-pair profile; {target.source} signs in with a PAT\n")
+            return 1
+        try:
+            env["OPENAI_API_KEY"] = _key_pair_jwt(target.profile, MAX_JWT_LIFETIME)
+        except ValueError as exc:
+            stderr.write(f"error: openai_key=jwt: {exc}\n")
+            return 1
     if target.profile is None:
         stderr.write(f"Running {command[0]} with ARCTIC_CORTEX_* from {target.source}.\n")
     else:
         needs = "" if passes_pat else " (needs an Arctic Platform launcher that reads ARCTIC_CORTEX_CONNECTION)"
         stderr.write(f"Running {command[0]} with connection {target.profile!r} from {target.source}{needs}.\n")
+        if openai_jwt:
+            stderr.write("OPENAI_API_KEY is a key-pair JWT, valid for an hour.\n")
         if passes_pat:
             stderr.write(
                 "warning: passing your PAT to the launcher (ARCTIC_CORTEX_PAT) is deprecated and will stop in a "

@@ -92,6 +92,12 @@ python -m cortex_training.env pat=no -- <command>
   the file wins over `token`.
 - **No profile (CI):** `CORTEX_TRAINING_HOST` and `CORTEX_TRAINING_PAT` become
   the host and `ARCTIC_CORTEX_PAT`, with no warning.
+- **`openai_key=jwt`** also sets `OPENAI_API_KEY` to a fresh key-pair JWT,
+  valid for an hour (see `endpoint_jwt()` below), for an OpenAI-compatible
+  client in the command, such as Harbor's agent or LLM judge calling a Cortex
+  endpoint: `python -m cortex_training.env openai_key=jwt -- harbor run ...`.
+  It needs a profile that signs in with a key pair; other profiles and CI stop
+  with an error.
 
 Any `ARCTIC_CORTEX_*` values already in your shell are left out, so the command
 sees only these. The host is the form HTTPS calls use: an underscore in the
