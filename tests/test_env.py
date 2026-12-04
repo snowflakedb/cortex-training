@@ -64,6 +64,7 @@ token_file_path = "{token_file}"
     code, seen, err = run(["connection=filetok", "--", "true"])
     assert code == 7, err
     assert seen["env"]["ARCTIC_CORTEX_PAT"] == "file-tok"
+    assert seen["env"]["ARCTIC_CORTEX_CONNECTION"] == "filetok"
     assert "file-tok" not in err
 
 
@@ -98,14 +99,18 @@ def test_the_command_runs_with_the_saved_profile_and_the_hyphen_host(home):
     code, seen, err = run(["--", "bash", "launch.sh", "--steps", "10"])
     assert code == 7  # the command's own exit code
     assert seen["command"] == ["bash", "launch.sh", "--steps", "10"]
-    assert {k: v for k, v in seen["env"].items() if k.startswith("ARCTIC_CORTEX_")} == {
+    assert _arctic(seen) == {
         "ARCTIC_CORTEX_HOST": "my-acct.us-west-2.snowflakecomputing.com",
         "ARCTIC_CORTEX_DATABASE": "TRAIN_DB",
         "ARCTIC_CORTEX_SCHEMA": "RUNS",
-        "ARCTIC_CORTEX_PAT": "tok-123",
+        "ARCTIC_CORTEX_CONNECTION": "train",
+        "ARCTIC_CORTEX_PAT": "tok-123",  # release 1: still passed, with a warning
     }
     assert seen["env"]["SNOWFLAKE_HOME"] == os.environ["SNOWFLAKE_HOME"]  # the rest of the environment is kept
-    assert "Running bash with ARCTIC_CORTEX_* from connection profile 'train' (saved by cortex-training login)." in err
+    assert "Running bash with connection 'train' from connection profile 'train' (saved by cortex-training login).\n" in err
+    assert "warning: passing your PAT to the launcher (ARCTIC_CORTEX_PAT) is deprecated" in err
+    assert "add pat=no to stop passing it now" in err
+    assert "the launcher then signs in with connection 'train' and no token is passed" in err
     assert "tok-123" not in err
 
 
@@ -121,14 +126,60 @@ def test_another_profile_by_name(home):
 def test_without_a_command_it_shows_how_to_use_it(home, argv):
     code, seen, err = run(argv)
     assert code == 2 and seen == {}
-    assert "usage: python -m cortex_training.env [connection=NAME] -- COMMAND" in err
+    assert "usage: python -m cortex_training.env [connection=NAME] [pat=yes|no] -- COMMAND" in err
 
 
-def test_a_profile_without_a_pat_says_how_to_get_one(home):
+def test_a_profile_without_a_pat_passes_only_its_name(home):
+    # A key-pair (or SSO) profile: the launcher signs in with it, and no token is passed.
     code, seen, err = run(["connection=keyfile", "--", "true"])
+    assert code == 7, err
+    assert _arctic(seen) == {
+        "ARCTIC_CORTEX_HOST": "ACME.snowflakecomputing.com",
+        "ARCTIC_CORTEX_DATABASE": "CORTEX_TRAINING_DB",
+        "ARCTIC_CORTEX_SCHEMA": "PUBLIC",
+        "ARCTIC_CORTEX_CONNECTION": "keyfile",
+    }
+    assert err.endswith(
+        "Running true with connection 'keyfile' from connection profile 'keyfile' "
+        "(needs an Arctic Platform launcher that reads ARCTIC_CORTEX_CONNECTION).\n"
+    )
+    assert "warning" not in err
+
+
+def test_pat_no_passes_a_pat_profile_s_name_only(home):
+    code, seen, err = run(["pat=no", "--", "true"])
+    assert code == 7, err
+    assert seen["env"]["ARCTIC_CORTEX_CONNECTION"] == "train" and "ARCTIC_CORTEX_PAT" not in seen["env"]
+    assert "(needs an Arctic Platform launcher that reads ARCTIC_CORTEX_CONNECTION)" in err
+    assert "warning" not in err and "tok-123" not in err
+
+
+@pytest.mark.parametrize("arg", ["pat=maybe", "pat=", "pat"])
+def test_pat_takes_only_yes_or_no(home, arg):
+    code, seen, err = run([arg, "--", "true"])
+    assert code == 2 and seen == {} and f"unknown argument {arg!r}" in err
+
+
+def test_inherited_arctic_variables_never_reach_the_command(home, monkeypatch):
+    for name in ("HOST", "DATABASE", "SCHEMA", "PAT", "CONNECTION", "BASE_URL"):
+        monkeypatch.setenv(f"ARCTIC_CORTEX_{name}", f"stale-{name.lower()}")
+    code, seen, _ = run(["connection=keyfile", "--", "true"])
+    assert code == 7
+    assert "ARCTIC_CORTEX_PAT" not in seen["env"] and "ARCTIC_CORTEX_BASE_URL" not in seen["env"]
+    assert not any(value.startswith("stale-") for value in _arctic(seen).values())
+
+
+def test_a_base_url_connection_is_an_error(home, monkeypatch):
+    monkeypatch.setenv("CORTEX_TRAINING_BASE_URL", "http://localhost:8084")
+    monkeypatch.setenv("CORTEX_TRAINING_DATABASE", "DB")
+    (home / "cortex-training" / "config.json").unlink()
+    code, seen, err = run(["--", "true"])
     assert code == 1 and seen == {}
-    assert "connection profile 'keyfile' doesn't sign in with a programmatic access token (PAT)" in err
-    assert "`cortex-training login` creates one" in err
+    assert "a base_url connection (a local or mock server) has no Snowflake account to export" in err
+
+
+def _arctic(seen):
+    return {k: v for k, v in seen["env"].items() if k.startswith("ARCTIC_CORTEX_")}
 
 
 def test_ci_variables_are_used_when_no_profile_exists(home, monkeypatch):
@@ -140,6 +191,11 @@ def test_ci_variables_are_used_when_no_profile_exists(home, monkeypatch):
     assert code == 7, err
     assert seen["env"]["ARCTIC_CORTEX_HOST"] == "ci-acct.snowflakecomputing.com"
     assert seen["env"]["ARCTIC_CORTEX_PAT"] == "ci-tok"
+    assert "ARCTIC_CORTEX_CONNECTION" not in seen["env"]
+    # CI's PAT is the only way to sign in: no deprecation warning, and pat=no doesn't drop it.
+    assert "warning" not in err and "ci-tok" not in err
+    code, seen, err = run(["pat=no", "--", "true"])
+    assert seen["env"]["ARCTIC_CORTEX_PAT"] == "ci-tok" and "warning" not in err
 
 
 def test_an_old_json_config_still_works_with_its_warning(home, monkeypatch, tmp_path):
@@ -173,6 +229,14 @@ def test_the_child_gets_the_pat_and_the_wrapper_prints_none_of_it(home):
     assert result.returncode == 0, result.stderr
     assert result.stdout == "it's-quoted\n"
     assert "it's-quoted" not in result.stderr
+    # With pat=no the child gets no token, and nothing prints one.
+    child = f"{sys.executable} -c 'import os; print(os.environ.get(\"ARCTIC_CORTEX_PAT\"))'"
+    result = subprocess.run(
+        [sys.executable, "-m", "cortex_training.env", "connection=other", "pat=no", "--", "sh", "-c", child],
+        capture_output=True, text=True, env=os.environ.copy(), check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "None\n" and "it's-quoted" not in result.stderr
 
 
 def test_the_exit_code_is_the_commands(home):

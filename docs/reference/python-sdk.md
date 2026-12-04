@@ -68,25 +68,37 @@ emits a `FutureWarning` and will be removed in a future release. Use
 
 Some tools, such as the Arctic Platform launcher used by the OpenHands, SkyRL,
 Harbor and prime-rl recipes, don't use this client. They read
-`ARCTIC_CORTEX_HOST`, `ARCTIC_CORTEX_DATABASE`, `ARCTIC_CORTEX_SCHEMA` and
-`ARCTIC_CORTEX_PAT` from the environment. `cortex_training.env` runs such a
-command with them set, from the same connection `from_configs()` picks:
+`ARCTIC_CORTEX_HOST`, `ARCTIC_CORTEX_DATABASE` and `ARCTIC_CORTEX_SCHEMA` from
+the environment, and sign in with the profile named in
+`ARCTIC_CORTEX_CONNECTION`, or with the PAT in `ARCTIC_CORTEX_PAT`.
+`cortex_training.env` runs such a command with them set, from the same
+connection `from_configs()` picks:
 
 ```bash
 python -m cortex_training.env -- bash run_qwen3_0.6b_gsm8k_grpo_cortex.sh
 python -m cortex_training.env connection=NAME -- <command and its arguments>
+python -m cortex_training.env pat=no -- <command>
 ```
 
-The connection must sign in with a programmatic access token (PAT), such as a
-profile with `authenticator = "PROGRAMMATIC_ACCESS_TOKEN"` (as
-`cortex-training login` creates), or `CORTEX_TRAINING_HOST` and
-`CORTEX_TRAINING_PAT`. A profile can keep the token in a file instead, with
-`token_file_path`; as with the Snowflake Connector, the file wins over `token`.
-The host is the form HTTPS calls use: an underscore in the account label
-becomes a dash. The token is only in the command's
-environment; it isn't printed, logged, or left in your shell. On macOS and
-Linux the command replaces the wrapper process, so it gets signals such as
-Ctrl-C directly, and the exit code is the command's. It reads only local files.
+- **A profile:** `ARCTIC_CORTEX_CONNECTION` is its name, whatever way it signs
+  in. A profile that signs in with a programmatic access token (PAT), such as
+  one with `authenticator = "PROGRAMMATIC_ACCESS_TOKEN"` (as `cortex-training
+  login` creates), also gets `ARCTIC_CORTEX_PAT`, for launchers that only read
+  that. It prints a warning: passing the PAT is deprecated, and will stop in a
+  future release. `pat=no` stops passing it now. A profile with no PAT (a key
+  pair, SSO) needs an Arctic Platform launcher that reads
+  `ARCTIC_CORTEX_CONNECTION`, and the line it prints says so. A profile can keep
+  its token in a file, with `token_file_path`; as with the Snowflake Connector,
+  the file wins over `token`.
+- **No profile (CI):** `CORTEX_TRAINING_HOST` and `CORTEX_TRAINING_PAT` become
+  the host and `ARCTIC_CORTEX_PAT`, with no warning.
+
+Any `ARCTIC_CORTEX_*` values already in your shell are left out, so the command
+sees only these. The host is the form HTTPS calls use: an underscore in the
+account label becomes a dash. A token is only in the command's environment; it
+isn't printed, logged, or left in your shell. On macOS and Linux the command
+replaces the wrapper process, so it gets signals such as Ctrl-C directly, and
+the exit code is the command's. It reads only local files.
 
 ## Client metrics
 

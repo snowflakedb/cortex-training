@@ -230,6 +230,51 @@ def pat_credentials(
     with a PAT (for example, a profile with a key file or browser sign-in), saying
     how to get one that does.
     """
+    target = launcher_target(connection, default_database=default_database)
+    if not target.pat:
+        raise ValueError(
+            f"{target.source} doesn't sign in with a programmatic access token (PAT), and this needs one. "
+            "Use a profile with authenticator = \"PROGRAMMATIC_ACCESS_TOKEN\" (`cortex-training login` "
+            "creates one), or pass connection=NAME for one."
+        )
+    return PatCredentials(
+        host=target.host,
+        pat=target.pat,
+        database=target.database,
+        schema=target.schema,
+        source=target.source,
+        notes=target.notes,
+    )
+
+
+@dataclass(frozen=True)
+class LauncherTarget:
+    """What a launcher that signs in by itself needs: where to call, and the profile or PAT to sign in with."""
+
+    # The host as HTTPS calls use it: an underscore account label becomes a dash (see rest_host).
+    host: str
+    database: str
+    schema: str
+    # Human-readable origin, e.g. ``connection profile 'training'``.
+    source: str
+    # The resolved profile name; None when no profile is used (the CI variables, or an older form).
+    profile: str | None
+    # The PAT the connection signs in with, or None when it signs in another way. Secret: never log it.
+    pat: str | None = field(default=None, repr=False)
+    # Deprecation notes for an old connection form, for the caller to show.
+    notes: tuple[str, ...] = ()
+
+
+def launcher_target(
+    connection: str | None = None,
+    *,
+    default_database: str | None = None,
+) -> LauncherTarget:
+    """Resolve a connection like :func:`pat_credentials`, but without requiring a PAT.
+
+    Reads only local files. Raises ValueError for a base_url connection (a local
+    or mock server), and for one with no host or account to connect to.
+    """
     from cortex_training import _picker
     from cortex_training.client.auth import rest_host
 
@@ -237,7 +282,8 @@ def pat_credentials(
         None, connection, default_database=default_database or _picker.DEFAULT_DATABASE, strict_config=False, overrides=None
     )
     if args.base_url:
-        raise ValueError("a base_url connection (a local or mock server) has no PAT to export")
+        raise ValueError("a base_url connection (a local or mock server) has no Snowflake account to export")
+    profile = None
     if args.use_connection_profile:
         resolution = args.resolution = _cli._picker_choice(args)
         if resolution.profile is None:
@@ -245,28 +291,24 @@ def pat_credentials(
         else:
             from cortex_training import _profiles
 
-            values = _profiles.read_profiles().get(resolution.profile) or {}
-            pat = profile_pat(resolution.profile)
+            profile = resolution.profile
+            values = _profiles.read_profiles().get(profile) or {}
+            pat = profile_pat(profile)
             account = values.get("account")
             host = values.get("host") or (f"{account}.snowflakecomputing.com" if account else None)
         database, schema = resolution.database, resolution.schema
     else:
         host, pat, database, schema = args.host, args.pat, args.database, args.schema or "PUBLIC"
     source = _source_label(args)
-    if not pat:
-        raise ValueError(
-            f"{source} doesn't sign in with a programmatic access token (PAT), and this needs one. "
-            "Use a profile with authenticator = \"PROGRAMMATIC_ACCESS_TOKEN\" (`cortex-training login` "
-            "creates one), or pass connection=NAME for one."
-        )
     if not host:
         raise ValueError(f"{source} has no host or account to connect to")
-    return PatCredentials(
+    return LauncherTarget(
         host=rest_host(_cli._normalize_host(str(host))),
-        pat=pat,
         database=database,
         schema=schema,
         source=source,
+        profile=profile,
+        pat=pat or None,
         notes=tuple(args._deprecations),
     )
 
