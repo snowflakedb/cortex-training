@@ -67,7 +67,7 @@ EXPECTED_FILES = {
     "Qwen/Qwen3.5-9B": _TRAINABLE_STANDARD
     + ["long/h200-inference-full", "long/h200-training-full"]
     + _b300(_TRAINABLE_STANDARD + ["long/h200-inference-full", "long/h200-training-full"]),
-    "Qwen/Qwen3.6-35B-A3B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _b300(_FULL_STANDARD_LONG),
+    "Qwen/Qwen3.6-35B-A3B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _b300(_TRAINABLE_LONG + _TRAINABLE_STANDARD),
     "Qwen/Qwen3.8-27B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _b300(_TRAINABLE_LONG + _TRAINABLE_STANDARD),
     "Qwen/Qwen3-30B-A3B": [
         "standard/h200-inference-full",
@@ -131,10 +131,10 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 22,
-        "files": 165,
-        "training": 80,
-        "inference": 85,
-        "rl": 78,
+        "files": 169,
+        "training": 82,
+        "inference": 87,
+        "rl": 80,
         "distillation": 1,
     }
 
@@ -228,6 +228,8 @@ def test_validation_dates_match_completed_live_smokes():
         ("Qwen/Qwen3.5-9B", "long/h200-training-full"): "2026-10-14",
         ("Qwen/Qwen3.6-35B-A3B", "standard/h200-training-full"): "2026-12-03",
         ("Qwen/Qwen3.6-35B-A3B", "standard/h200-training-lora"): "2026-11-05",
+        ("Qwen/Qwen3.6-35B-A3B", "standard/b300-training-lora"): "2026-12-04",
+        ("Qwen/Qwen3.6-35B-A3B", "long/b300-training-lora"): "2026-12-04",
         ("Qwen/Qwen3.8-27B", "long/h200-training-full"): "2026-09-02",
         ("Qwen/Qwen3.8-27B", "long/h200-training-lora"): "2026-09-02",
         ("Qwen/Qwen3.8-27B", "standard/b300-inference-full"): "2026-12-02",
