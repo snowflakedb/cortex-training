@@ -101,6 +101,7 @@ from cortex_training.client import _account_jobs
 from cortex_training.client import custom_loss
 from cortex_training.client import errors as _errors
 from cortex_training.client.errors import bounded_server_message as _bounded_server_message
+from cortex_training.client.errors import is_auth_expired as _is_auth_expired
 from cortex_training.client.errors import iter_error_dicts as _iter_error_dicts
 from cortex_training.client.errors import redact_secrets as _redact_secrets
 from cortex_training.client.errors import response_snowflake_request_id as _response_snowflake_request_id
@@ -397,7 +398,6 @@ _ENDED_JOB_STATES = frozenset(
 # A job this client created is retried on "not found" for this long, to ride
 # out the service's read-after-create window.
 _RECENTLY_CREATED_SECONDS = 120.0
-_SESSION_EXPIRED_CODES = frozenset({"390111", "390112", "390114"})
 # Final request states, in the short form _normalize_request_status() returns.
 _SUCCEEDED_REQUEST_STATES = frozenset({"completed", "done", "succeeded"})
 _FAILED_REQUEST_STATES = frozenset({"failed", "cancelled", "canceled"})
@@ -678,22 +678,12 @@ def _is_transient_unless_job_not_found(exc: BaseException) -> bool:
 
 
 def _is_session_auth_expired_response(response: requests.Response) -> bool:
-    """Return whether the API explicitly rejected an expired session token."""
-    structured_code_seen = False
+    """Return whether the API explicitly rejected an expired session token (see errors.is_auth_expired)."""
     try:
         body = response.json()
     except Exception:
         body = None
-    for candidate in _iter_error_dicts(body):
-        code = candidate.get("code") or candidate.get("error_code")
-        if code is None:
-            continue
-        structured_code_seen = True
-        if str(code) in _SESSION_EXPIRED_CODES:
-            return True
-    # A bare 401 is an authentication rejection, but a structured non-expiry
-    # code must not be turned into a reconnect loop.
-    return response.status_code == 401 and not structured_code_seen
+    return _is_auth_expired(response.status_code, body)
 
 
 def _format_artifact_bytes(nbytes: int) -> str:
