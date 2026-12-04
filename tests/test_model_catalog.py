@@ -84,10 +84,10 @@ EXPECTED_FILES = {
         "long/h200-training-lora",
     ],
     "openai/gpt-oss-120b": ["long/h200-inference-full"],
-    "google/gemma-3-4b-it": _FULL_STANDARD_LONG,
+    "google/gemma-3-4b-it": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
     "google/gemma-4-31B-it": _FULL_STANDARD_LONG,
-    "google/medgemma-4b-it": _FULL_STANDARD_LONG,
-    "google/medgemma-1.5-4b-it": _FULL_STANDARD_LONG,
+    "google/medgemma-4b-it": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
+    "google/medgemma-1.5-4b-it": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
     "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
     "zai-org/GLM-5.3": ["standard/h200-inference-full", "long/h200-inference-full"],
@@ -131,10 +131,10 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 22,
-        "files": 165,
-        "training": 80,
-        "inference": 85,
-        "rl": 78,
+        "files": 177,
+        "training": 86,
+        "inference": 91,
+        "rl": 84,
         "distillation": 1,
     }
 
@@ -265,6 +265,18 @@ def test_validation_dates_match_completed_live_smokes():
         ("Qwen/Qwen3.5-2B", "long/b300-training-lora"): "2026-12-04",
         ("Qwen/Qwen3.5-2B", "long/b300-inference-full"): "2026-12-04",
         ("Qwen/Qwen3.5-2B", "long/b300-inference-lora"): "2026-12-04",
+        ("google/gemma-3-4b-it", "standard/b300-training-full"): "2026-12-04",
+        ("google/gemma-3-4b-it", "standard/b300-inference-full"): "2026-12-04",
+        ("google/gemma-3-4b-it", "long/b300-training-full"): "2026-12-04",
+        ("google/gemma-3-4b-it", "long/b300-inference-full"): "2026-12-04",
+        ("google/medgemma-1.5-4b-it", "standard/b300-training-full"): "2026-12-04",
+        ("google/medgemma-1.5-4b-it", "standard/b300-inference-full"): "2026-12-04",
+        ("google/medgemma-1.5-4b-it", "long/b300-training-full"): "2026-12-04",
+        ("google/medgemma-1.5-4b-it", "long/b300-inference-full"): "2026-12-04",
+        ("google/medgemma-4b-it", "standard/b300-training-full"): "2026-12-04",
+        ("google/medgemma-4b-it", "standard/b300-inference-full"): "2026-12-04",
+        ("google/medgemma-4b-it", "long/b300-training-full"): "2026-12-04",
+        ("google/medgemma-4b-it", "long/b300-inference-full"): "2026-12-04",
     }
 
 
@@ -427,6 +439,13 @@ def test_gemma4_31b_training_uses_sdpa():
     for key in ("standard/h200-training-full", "long/h200-training-full"):
         training = _config(_body("google/gemma-4-31B-it", key))
         assert training["attn_implementation"] == "sdpa"
+
+
+@pytest.mark.parametrize("model_id", ["google/gemma-3-4b-it", "google/medgemma-4b-it", "google/medgemma-1.5-4b-it"])
+def test_gemma3_b300_training_uses_sdpa(model_id):
+    # FlashAttention 4 on B300 does not support sliding-window layers at head_dim 256.
+    for key in ("standard/b300-training-full", "long/b300-training-full"):
+        assert _config(_body(model_id, key))["attn_implementation"] == "sdpa"
 
 
 @pytest.mark.parametrize(
