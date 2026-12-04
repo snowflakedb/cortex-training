@@ -139,6 +139,8 @@ from cortex_training.model_deployment import JOB_FIELD_SUBMITTED_BY
 from cortex_training.model_deployment import JOB_REASON_CANCELLED_BY_CLIENT
 from cortex_training.model_deployment import JOB_STATUS_TO_DEPLOYMENT_STATUS
 from cortex_training.model_deployment import MODEL_DEPLOYMENT_CLASS
+from cortex_training.model_deployment import MODEL_DEPLOYMENT_CLASSES
+from cortex_training.model_deployment import PRODUCTION_DEPLOYMENT_CLASS
 from cortex_training.model_deployment import MODEL_DEPLOYMENT_ID_PREFIX
 from cortex_training.model_deployment import ModelDeploymentSpec
 from cortex_training.model_deployment import OUT_BASE_URL
@@ -170,6 +172,8 @@ from cortex_training.model_deployment import SOURCE_MODEL
 from cortex_training.model_deployment import SOURCE_TYPE
 from cortex_training.model_deployment import SOURCE_TYPE_BASE_MODEL
 from cortex_training.model_deployment import SOURCE_TYPE_CHECKPOINT
+from cortex_training.model_deployment import SOURCE_TYPE_REGISTRY_MODEL
+from cortex_training.model_deployment import WIRE_MODEL_REGISTRY
 from cortex_training.model_deployment import SPEC_DEPLOYMENT
 from cortex_training.model_deployment import SPEC_INFERENCE
 from cortex_training.model_deployment import SPEC_SOURCE
@@ -1875,7 +1879,7 @@ def create_job_body_from_job(job: Mapping[str, Any], *, experiment_name: str | N
 
 
 def _model_deployment_sub_job(job: Any) -> dict[str, Any] | None:
-    """Return a job's sub-job if the job is an ``EVALUATION`` deployment, else ``None``."""
+    """Return a job's sub-job if the job is an ``EVALUATION`` or ``PRODUCTION`` deployment, else ``None``."""
     if not isinstance(job, dict):
         return None
     sub_jobs = job.get("sub_jobs")
@@ -1889,7 +1893,7 @@ def _model_deployment_sub_job(job: Any) -> dict[str, Any] | None:
     inference_config = sub_job.get(WIRE_INFERENCE_CONFIG)
     if not isinstance(inference_config, dict):
         return None
-    if inference_config.get(WIRE_DEPLOYMENT_CLASS) != MODEL_DEPLOYMENT_CLASS:
+    if inference_config.get(WIRE_DEPLOYMENT_CLASS) not in MODEL_DEPLOYMENT_CLASSES:
         return None
     return sub_job
 
@@ -1928,29 +1932,34 @@ def _model_deployment_metadata(
         raise ValueError("the requested resource is not a model deployment")
     inference_config = sub_job[WIRE_INFERENCE_CONFIG]
     vllm_config = inference_config.get(WIRE_VLLM_CONFIG)
-    if not isinstance(vllm_config, dict):
-        raise ValueError(
-            f"invalid marked deployment: {WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG} is required"
-        )
 
     # Every count the server stored for the deployment must be a positive whole
     # number. The error location is built from the key so the two cannot drift
     # apart.
-    vllm_location = f"{WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG}"
-    replicas, total_gpus, max_seq_len, gpus_per_replica, max_model_len = (
-        _deployment_int(container.get(key), location=f"{location}.{key}")
-        for container, location, key in (
-            (inference_config, WIRE_INFERENCE_CONFIG, WIRE_NUM_REPLICAS),
-            (inference_config, WIRE_INFERENCE_CONFIG, WIRE_N_GPUS),
-            (inference_config, WIRE_INFERENCE_CONFIG, WIRE_MAX_SEQ_LEN),
-            (vllm_config, vllm_location, WIRE_TENSOR_PARALLEL_SIZE),
-            (vllm_config, vllm_location, WIRE_MAX_MODEL_LEN),
-        )
+    replicas, total_gpus, max_seq_len = (
+        _deployment_int(inference_config.get(key), location=f"{WIRE_INFERENCE_CONFIG}.{key}")
+        for key in (WIRE_NUM_REPLICAS, WIRE_N_GPUS, WIRE_MAX_SEQ_LEN)
     )
+    if isinstance(vllm_config, dict):
+        vllm_location = f"{WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG}"
+        gpus_per_replica, max_model_len = (
+            _deployment_int(vllm_config.get(key), location=f"{vllm_location}.{key}")
+            for key in (WIRE_TENSOR_PARALLEL_SIZE, WIRE_MAX_MODEL_LEN)
+        )
+        if max_model_len != max_seq_len:
+            raise ValueError("invalid marked deployment: inconsistent sequence lengths")
+    elif vllm_config is None:
+        # A deployments-route deployment stores no engine settings, so GPUs per
+        # replica come from the totals.
+        if total_gpus % replicas:
+            raise ValueError("invalid marked deployment: inconsistent replica GPU totals")
+        gpus_per_replica = total_gpus // replicas
+    else:
+        raise ValueError(
+            f"invalid marked deployment: {WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG} must be an object"
+        )
     if total_gpus != replicas * gpus_per_replica:
         raise ValueError("invalid marked deployment: inconsistent replica GPU totals")
-    if max_model_len != max_seq_len:
-        raise ValueError("invalid marked deployment: inconsistent sequence lengths")
 
     # The server already admitted this deployment, so admission rules (supported
     # models, GPU minimums and shapes) are not re-checked here: a model or shape
@@ -1961,6 +1970,12 @@ def _model_deployment_metadata(
     checkpoint = sub_job.get(WIRE_SOURCE_CHECKPOINT_INFO)
     if checkpoint is None:
         model_source = {SOURCE_TYPE: SOURCE_TYPE_BASE_MODEL, SOURCE_MODEL: model_name}
+    elif isinstance(checkpoint, dict) and checkpoint.get(WIRE_MODEL_REGISTRY) is not None:
+        # The server keeps the version's folders, not its name.
+        model_source = {SOURCE_TYPE: SOURCE_TYPE_REGISTRY_MODEL, SOURCE_MODEL: model_name}
+    elif isinstance(checkpoint, dict) and checkpoint.get("is_external") is True:
+        # Weights imported from a stage: the stage path is not echoed back.
+        model_source = {SOURCE_TYPE: "external", SOURCE_MODEL: model_name}
     elif isinstance(checkpoint, dict):
         # A checkpoint source needs both IDs as non-empty strings.
         for key in (WIRE_SOURCE_JOB_ID, WIRE_CHECKPOINT_ID):
@@ -4065,27 +4080,39 @@ class CortexTrainingClient:
         return job
 
     def create_model_deployment(
-        self, spec: ModelDeploymentSpec | Mapping[str, Any]
+        self,
+        spec: ModelDeploymentSpec | Mapping[str, Any],
+        *,
+        register: bool = False,
+        model: str | None = None,
+        version: str | None = None,
     ) -> dict[str, Any]:
         """Create a model deployment and return its metadata.
 
-        The metadata includes the `deployment` ID and the endpoint's `base_url`. The deployment
-        starts in `PENDING`. Call `wait_for_model_deployment` to wait until it's `READY`. A
-        checkpoint source must be a completed `weights-only` checkpoint.
+        The deployment starts in PENDING. Call wait_for_model_deployment to wait
+        until it's READY. A PRODUCTION checkpoint source is registered first;
+        an EVALUATION checkpoint source is served directly unless register is true.
 
         Args:
-            spec: A `ModelDeploymentSpec`, or a dictionary with the same `deployment`, `source`,
-                and `inference` fields as `ModelDeploymentSpec.from_dict` accepts.
+            spec: A ModelDeploymentSpec, or a dictionary with deployment, source,
+                and inference fields as ModelDeploymentSpec.from_dict accepts.
+            register: Register an EVALUATION checkpoint source before deploying
+                it. PRODUCTION checkpoint sources are always registered first.
+            model: The model to register the checkpoint into, as name,
+                schema.name, or database.schema.name. Defaults to JOB_<job>.
+            version: The version name for checkpoint registration. Defaults to
+                CP_<checkpoint>.
 
         Returns:
-            The deployment's metadata, such as its `deployment` ID, `status`, `model_source`,
-                `replicas`, `gpus_per_replica`, and `base_url`.
+            The deployment's metadata, including deployment, status, model_source,
+            replicas, gpus_per_replica, and base_url.
 
         Raises:
-            ValueError: If the spec isn't valid, or a checkpoint source's job has no training
-                sub-job with a model name.
-            RuntimeError: If a request fails. The message keeps the service's error code and
-                message.
+            ValueError: If the spec isn't valid, register is used with a source
+                other than a checkpoint, or the source job has no model name.
+            RuntimeError: If registration or deployment creation fails.
+            TimeoutError: If registration exceeds poll_timeout. Registration
+                keeps running.
         """  # noqa: DOC501 - raised through _sanitized_model_deployment_request_error, which returns it
         raw_spec = (
             spec.to_public_spec()
@@ -4095,7 +4122,42 @@ class CortexTrainingClient:
         spec = ModelDeploymentSpec.from_dict(
             dict(raw_spec) if isinstance(raw_spec, Mapping) else raw_spec
         )
+        if spec.source_type == SOURCE_TYPE_CHECKPOINT and (
+            register or spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS
+        ):
+            registered_model, registered_version = self.register_checkpoint_for_deployment(
+                spec.source_job_id, spec.checkpoint_id, model=model, version=version
+            )
+            spec = replace(
+                spec,
+                source_type=SOURCE_TYPE_REGISTRY_MODEL,
+                registry_model=registered_model,
+                registry_version=registered_version,
+                source_job_id=None,
+                checkpoint_id=None,
+            )
+        elif register:
+            raise ValueError("register needs a spec whose source.type is 'checkpoint'")
         try:
+            if spec.source_type == SOURCE_TYPE_REGISTRY_MODEL:
+                # Only the deployments route serves a registered version; send the
+                # name fully qualified.
+                spec = replace(
+                    spec,
+                    registry_model=_registry.qualify_model_name(
+                        spec.registry_model, self.database, self.schema
+                    ),
+                )
+                response = self._send(
+                    "POST",
+                    f"{self._prefix}/deployments",
+                    json=spec._to_deployments_body(),
+                    retry_on=_is_connect_error,
+                ).json()
+                deployment_id = _deployment_id_from_job_id(response.get(JOB_FIELD_JOB_ID))
+                return _pending_model_deployment_metadata(
+                    spec, deployment_id, self.model_deployment_base_url
+                )
             if spec.source_type == SOURCE_TYPE_CHECKPOINT:
                 spec = replace(
                     spec, model_name=self._checkpoint_source_model_name(spec.source_job_id)
@@ -4599,6 +4661,52 @@ class CortexTrainingClient:
                 return row.get("name")
         return None
 
+    def register_checkpoint_for_deployment(
+        self,
+        job_id: str,
+        checkpoint_id: str,
+        *,
+        model: str | None = None,
+        version: str | None = None,
+    ) -> tuple[str, str]:
+        """Register a checkpoint and return the model and version to deploy.
+
+        Args:
+            job_id: The training job that owns the checkpoint.
+            checkpoint_id: A completed weights-only checkpoint from the job.
+            model: The target model, as name, schema.name, or database.schema.name.
+                Defaults to JOB_<job>, with hyphens removed and letters uppercased.
+            version: The target version name. Defaults to CP_<checkpoint>, with
+                hyphens removed and letters uppercased.
+
+        Returns:
+            A pair containing the fully qualified model name and the registered
+            version name. A version already registered from the checkpoint is reused.
+
+        Raises:
+            RuntimeError: If registration fails, is canceled, or its version
+                can't be found after registration finishes.
+            TimeoutError: If registration exceeds poll_timeout. Registration
+                keeps running.
+        """
+        result = self.register_checkpoint(job_id, checkpoint_id, model=model, version=version)
+        if result.get(_registry.OUT_OPERATION):
+            result = self.wait_for_registration(result[_registry.OUT_OPERATION])
+            if result[_registry.OUT_STATUS] != _registry.OPERATION_SUCCEEDED:
+                message = f"registering checkpoint {checkpoint_id} {result[_registry.OUT_STATUS].lower()}"
+                if result.get(_registry.OUT_ERROR):
+                    message += f": {result[_registry.OUT_ERROR]}"
+                raise RuntimeError(message)
+        target = _registry.qualify_model_name(
+            model or _registry.default_model_name(job_id), self.database, self.schema
+        )
+        found = self.find_registered_version(target, job_id, checkpoint_id)
+        if found is None:
+            raise RuntimeError(
+                f"checkpoint {checkpoint_id} was registered, but its version of {target} was not found"
+            )
+        return target, found
+
     @staticmethod
     def _normalize_job_status(status) -> str:
         """Normalize full enum names (``JOB_STATE_RUNNING``) to short form (``running``).
@@ -4928,6 +5036,14 @@ class CortexTrainingClient:
                 return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: True}
             raise
         status = _model_deployment_status(job)
+        sub_job = _model_deployment_sub_job(job) or {}
+        if (sub_job.get(WIRE_INFERENCE_CONFIG) or {}).get(
+            WIRE_DEPLOYMENT_CLASS
+        ) == PRODUCTION_DEPLOYMENT_CLASS:
+            # Only the deployments route ends a PRODUCTION deployment. Send it
+            # whatever the status: a failed or ended one still blocks its model's drop.
+            self._send("DELETE", f"{self._prefix}/deployments/{deployment_id}")
+            return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: True}
         if status in {DEPLOYMENT_STATUS_FAILED, DEPLOYMENT_STATUS_TERMINATED}:
             return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: False, OUT_STATUS: status}
         if status not in {DEPLOYMENT_STATUS_DROPPING, DEPLOYMENT_STATUS_DROPPED}:

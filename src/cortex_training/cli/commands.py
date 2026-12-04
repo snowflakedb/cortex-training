@@ -373,8 +373,14 @@ For a checkpoint, use:
   "source": {"type": "checkpoint", "job_id": "TRAINING_JOB_UUID",
              "checkpoint_id": "CHECKPOINT_ID"}
 
-Only EVALUATION is supported today. gpu_type is H200, B200, or B300; gpus_per_replica is 1, 2, 4, or 8; and
-min_replicas * gpus_per_replica must be at most 8 or a multiple of 8. Use
+For a registered Model Registry version, use:
+  "source": {"type": "registry_model", "model": "DB.SCHEMA.MODEL", "version": "V1"}
+
+class is EVALUATION or PRODUCTION. A PRODUCTION deployment needs a checkpoint or
+registry_model source, may set "name", and uses gpus_per_replica 1; a
+checkpoint source is registered first (JOB_<job>/CP_<checkpoint>, or --model /
+--version). gpu_type is H200, B200, or B300; gpus_per_replica is 1, 2, 4, or 8;
+and min_replicas * gpus_per_replica must be at most 8 or a multiple of 8. Use
 --dry-run to check a spec without creating anything.
 """
 
@@ -982,7 +988,7 @@ def build_parser(
 
     deployment_create = deployment_commands.add_parser(
         "create",
-        help="Create an evaluation deployment from a base model or checkpoint.",
+        help="Create a deployment from a base model, checkpoint, or registered version.",
         description=(
             "Create an evaluation deployment. Checkpoint sources must name a "
             "completed Cortex Training weights-only checkpoint."
@@ -1014,6 +1020,27 @@ def build_parser(
         "--dry-run",
         action="store_true",
         help="Validate the spec and print it as it would be sent; create nothing.",
+    )
+    deployment_create.add_argument(
+        "--register",
+        action="store_true",
+        help=(
+            "For an EVALUATION deployment with a checkpoint source: first register "
+            "the checkpoint as a model version, wait for it, then deploy that "
+            "version. A PRODUCTION deployment with a checkpoint source always does."
+        ),
+    )
+    deployment_create.add_argument(
+        "--model",
+        help=(
+            "Model the checkpoint is registered into, [[database.]schema.]name "
+            "(default JOB_<job>). Only when the checkpoint is registered."
+        ),
+    )
+    deployment_create.add_argument(
+        "--version",
+        dest="model_version",
+        help="Version name for the registered checkpoint (default CP_<checkpoint>).",
     )
     _add_model_deployment_timeout_arg(deployment_create)
 
@@ -2631,7 +2658,16 @@ def _cmd_model_deployment_create(
         spec = ModelDeploymentSpec.from_dict(raw_spec)
         _print_json(spec.to_public_spec(), stdout, compact=args.compact)
         return 0
-    output = client.create_model_deployment(raw_spec)
+    registration = {
+        key: value
+        for key, value in (
+            ("register", args.register),
+            ("model", args.model),
+            ("version", args.model_version),
+        )
+        if value
+    }
+    output = client.create_model_deployment(raw_spec, **registration)
     if args.wait:
         deployment_id = output[OUT_DEPLOYMENT]
         try:
