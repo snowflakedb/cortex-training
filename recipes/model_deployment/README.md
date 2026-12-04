@@ -28,12 +28,13 @@ uv pip install -e .
 uv pip install chz
 ```
 
-The chat call sends a programmatic access token (PAT) as a Bearer token, so
-this example needs a profile that signs in with one
-(`authenticator = "PROGRAMMATIC_ACCESS_TOKEN"`), as `cortex-training login`
-creates. It uses the profile `login` saved; pass `connection=NAME` for another.
-With a profile that signs in another way (a key file, a browser), it stops
-before it creates a deployment and says so.
+The chat call signs in with your profile's Snowflake session, whatever way the
+profile signs in (a programmatic access token (PAT), a key pair, SSO), and signs
+in again once if the session expires. It uses the profile `login` saved; pass
+`connection=NAME` for another. With no profile, `CORTEX_TRAINING_HOST` and
+`CORTEX_TRAINING_PAT` send the PAT itself, and an older `config=FILE` still
+sends the PAT in that file. If it can't sign in, it stops before it creates a
+deployment.
 Inference is not yet available on all accounts: until it is enabled for yours,
 chat calls return HTTP 403.
 

@@ -12,6 +12,8 @@ from recipes.model_deployment import streaming
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE_DIR = REPO_ROOT / "recipes/model_deployment"
 DEPLOYMENT_ID = "sf-ct-00000000-0000-4000-8000-000000000000"
+PAT_AUTH = streaming.pat_headers("PAT")
+SESSION_AUTH = {"Authorization": 'Snowflake Token="SESSION-1"'}
 BASE_URL = "https://ACCOUNT.snowflakecomputing.com/api/v2/databases/DB/schemas/PUBLIC/cortex-training/inference/v1"
 
 
@@ -53,13 +55,15 @@ class FakeResponse:
 
 
 class FakeSession:
-    def __init__(self, response):
-        self.response = response
+    """Answers each post with the next response (the last one repeats)."""
+
+    def __init__(self, *responses):
+        self.responses = list(responses)
         self.calls = []
 
     def post(self, url, **kwargs):
         self.calls.append((url, kwargs))
-        return self.response
+        return self.responses[min(len(self.calls), len(self.responses)) - 1]
 
 
 @pytest.mark.parametrize("name", ["base-model.json", "checkpoint.json"])
@@ -99,7 +103,7 @@ def test_stream_chat_does_not_report_a_truncated_stream_as_a_reply():
     with pytest.raises(streaming.DeploymentCallError, match="without"):
         streaming.stream_chat(
             BASE_URL,
-            "PAT",
+            PAT_AUTH,
             model=DEPLOYMENT_ID,
             messages=streaming.chat_messages("Hi"),
             max_completion_tokens=16,
@@ -115,7 +119,7 @@ def test_complete_chat_raises_on_an_error_body():
     with pytest.raises(streaming.DeploymentCallError, match="overloaded"):
         streaming.complete_chat(
             BASE_URL,
-            "PAT",
+            PAT_AUTH,
             model=DEPLOYMENT_ID,
             messages=streaming.chat_messages("Hi"),
             max_completion_tokens=16,
@@ -140,7 +144,7 @@ def test_stream_chat_sends_stream_request_and_collects_deltas():
 
     result = streaming.stream_chat(
         BASE_URL + "/",
-        "PAT",
+        PAT_AUTH,
         model=DEPLOYMENT_ID,
         messages=streaming.chat_messages("Hi", system="Be brief."),
         max_completion_tokens=16,
@@ -180,7 +184,7 @@ def test_complete_chat_reads_message_content():
 
     result = streaming.complete_chat(
         BASE_URL,
-        "PAT",
+        PAT_AUTH,
         model=DEPLOYMENT_ID,
         messages=streaming.chat_messages("Hi"),
         max_completion_tokens=16,
@@ -210,7 +214,7 @@ def test_http_errors_raise_with_status(status, message):
     with pytest.raises(streaming.DeploymentCallError, match=message):
         streaming.stream_chat(
             BASE_URL,
-            "PAT",
+            PAT_AUTH,
             model=DEPLOYMENT_ID,
             messages=streaming.chat_messages("Hi"),
             max_completion_tokens=16,
@@ -267,6 +271,27 @@ def deploy(monkeypatch, tmp_path):
 
     monkeypatch.setattr(module, "resolve_example_connection", fake_resolve)
 
+    class FakeProvider:
+        closed = False
+
+        def headers(self):
+            return SESSION_AUTH
+
+        def refresh(self, sent):
+            return {"Authorization": 'Snowflake Token="SESSION-2"'}
+
+        def close(self):
+            FakeProvider.closed = True
+
+    def fake_provider(connection=None, *, database=None, schema=None):
+        state["provider_args"] = (connection, database, schema)
+        if state.get("sign_in_error"):
+            raise state["sign_in_error"]
+        state["provider"] = FakeProvider()
+        return state["provider"]
+
+    monkeypatch.setattr(module, "credential_provider", fake_provider)
+
     def fake_stream_chat(base_url, pat, **kwargs):
         state["calls"].append((base_url, pat, kwargs))
         kwargs["on_delta"]("Hello")
@@ -285,8 +310,10 @@ def test_deploy_creates_streams_and_drops(deploy, capsys):
     client = deploy["client"]
     assert client.created == [json.loads((EXAMPLE_DIR / "configs/base-model.json").read_text())]
     assert client.dropped == [DEPLOYMENT_ID]
-    base_url, pat, kwargs = deploy["calls"][0]
-    assert (base_url, pat, kwargs["model"]) == (BASE_URL, "PAT", DEPLOYMENT_ID)
+    base_url, auth, kwargs = deploy["calls"][0]
+    # An old JSON config sends its PAT itself, with no refresh, as before.
+    assert (base_url, auth, kwargs["model"], kwargs["refresh"]) == (BASE_URL, PAT_AUTH, DEPLOYMENT_ID, None)
+    assert "provider_args" not in deploy
     assert capsys.readouterr().out == "Hello\n"
 
 
@@ -337,18 +364,117 @@ def test_deploy_is_an_entrypoint():
     assert "chz.nested_entrypoint(main)" in source
 
 
-def test_deploy_without_pat_fails_before_creating_a_deployment(deploy):
+def test_an_old_json_config_without_a_pat_fails_before_creating_a_deployment(deploy):
     deploy["pat"] = None
-    with pytest.raises(ValueError, match="calls the inference endpoint with a programmatic access token"):
+    with pytest.raises(ValueError, match="model_deployment needs a PAT in"):
         deploy["main"](deploy["config"]())
     assert deploy["client"].created == []
     assert deploy["calls"] == []
 
 
-def test_deploy_profile_without_pat_names_the_profile(deploy):
-    deploy["pat"] = None
+def test_a_profile_chats_with_its_session_and_closes_it(deploy):
     module = deploy["module"]
-    config = module.Config(connection="training")
-    with pytest.raises(ValueError, match="connection profile 'training'"):
-        deploy["main"](config)
-    assert deploy["client"].created == []
+    deploy["pat"] = None  # a key-pair or SSO profile has no PAT; that's fine now
+    deploy["main"](module.Config(connection="training"))
+    assert deploy["provider_args"] == ("training", "DB", "PUBLIC")
+    _, auth, kwargs = deploy["calls"][0]
+    assert auth == SESSION_AUTH and kwargs["refresh"] == deploy["provider"].refresh
+    assert deploy["provider"].closed
+    assert deploy["client"].dropped == [DEPLOYMENT_ID]
+
+
+def test_a_profile_that_cant_sign_in_creates_no_deployment(deploy):
+    module = deploy["module"]
+    deploy["sign_in_error"] = RuntimeError("could not open Snowflake connection 'training'")
+    with pytest.raises(RuntimeError, match="could not open"):
+        deploy["main"](module.Config(connection="training"))
+    assert deploy["client"].created == [] and deploy["calls"] == []
+
+
+# ─── An expired token is refreshed once ─────────────────────────────────────
+
+
+def _refresher(calls):
+    def refresh(sent):
+        calls.append(dict(sent))
+        return {"Authorization": f'Snowflake Token="SESSION-{len(calls) + 1}"'}
+
+    return refresh
+
+
+EXPIRED = {"code": "390112", "message": "Your session has expired. Please login again."}
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_an_expired_answer_is_refreshed_and_retried_once(stream):
+    if stream:
+        first = FakeResponse(status_code=401, text=json.dumps(EXPIRED))
+        good = FakeResponse(lines=sse(delta("Hi", "stop")))
+    else:
+        first = FakeResponse(status_code=401, body=EXPIRED, text=json.dumps(EXPIRED))
+        good = FakeResponse(body={"choices": [{"message": {"content": "Hi"}, "finish_reason": "stop"}]})
+    session = FakeSession(first, good)
+    refreshed = []
+    call = streaming.stream_chat if stream else streaming.complete_chat
+    result = call(BASE_URL, SESSION_AUTH, model=DEPLOYMENT_ID, messages=streaming.chat_messages("Hi"),
+                  max_completion_tokens=16, temperature=0.0, session=session, refresh=_refresher(refreshed))
+    assert result.text == "Hi"
+    assert refreshed == [SESSION_AUTH]
+    assert [kwargs["headers"]["Authorization"] for _, kwargs in session.calls] == [
+        'Snowflake Token="SESSION-1"', 'Snowflake Token="SESSION-2"',
+    ]
+
+
+def test_a_200_with_an_expired_code_is_refreshed_too():
+    session = FakeSession(FakeResponse(body={"error": EXPIRED, **EXPIRED}),
+                          FakeResponse(body={"choices": [{"message": {"content": "Hi"}}]}))
+    refreshed = []
+    result = streaming.complete_chat(BASE_URL, SESSION_AUTH, model=DEPLOYMENT_ID, messages=streaming.chat_messages("Hi"),
+                                     max_completion_tokens=16, temperature=0.0, session=session,
+                                     refresh=_refresher(refreshed))
+    assert result.text == "Hi" and len(refreshed) == 1
+
+
+def test_a_stream_whose_first_chunk_says_expired_is_retried():
+    session = FakeSession(FakeResponse(lines=sse({"error": EXPIRED})), FakeResponse(lines=sse(delta("Hi"))))
+    refreshed = []
+    seen = []
+    result = streaming.stream_chat(BASE_URL, SESSION_AUTH, model=DEPLOYMENT_ID, messages=streaming.chat_messages("Hi"),
+                                   max_completion_tokens=16, temperature=0.0, on_delta=seen.append, session=session,
+                                   refresh=_refresher(refreshed))
+    assert result.text == "Hi" and seen == ["Hi"] and len(refreshed) == 1
+
+
+def test_an_expired_code_after_the_first_chunk_is_not_retried():
+    session = FakeSession(FakeResponse(lines=sse(delta("par"), {"error": EXPIRED})))
+    refreshed = []
+    seen = []
+    with pytest.raises(streaming.DeploymentCallError, match="Your session has expired"):
+        streaming.stream_chat(BASE_URL, SESSION_AUTH, model=DEPLOYMENT_ID, messages=streaming.chat_messages("Hi"),
+                              max_completion_tokens=16, temperature=0.0, on_delta=seen.append, session=session,
+                              refresh=_refresher(refreshed))
+    assert refreshed == [] and seen == ["par"] and len(session.calls) == 1
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_an_answer_that_stays_expired_is_not_retried_again(stream):
+    session = FakeSession(FakeResponse(status_code=401, body=EXPIRED, text=json.dumps(EXPIRED)))
+    refreshed = []
+    call = streaming.stream_chat if stream else streaming.complete_chat
+    with pytest.raises(streaming.DeploymentCallError, match="HTTP 401"):
+        call(BASE_URL, SESSION_AUTH, model=DEPLOYMENT_ID, messages=streaming.chat_messages("Hi"),
+             max_completion_tokens=16, temperature=0.0, session=session, refresh=_refresher(refreshed))
+    assert len(refreshed) == 1 and len(session.calls) == 2
+
+
+def test_without_refresh_an_expired_answer_is_an_error():
+    # An old JSON config's PAT can't be refreshed: the 401 is raised, as before.
+    session = FakeSession(FakeResponse(status_code=401, text=json.dumps(EXPIRED)))
+    with pytest.raises(streaming.DeploymentCallError, match="HTTP 401"):
+        streaming.complete_chat(BASE_URL, PAT_AUTH, model=DEPLOYMENT_ID, messages=streaming.chat_messages("Hi"),
+                                max_completion_tokens=16, temperature=0.0, session=session)
+    assert len(session.calls) == 1
+
+
+def test_deployment_headers_add_only_the_content_type():
+    assert streaming.deployment_headers(SESSION_AUTH) == {**SESSION_AUTH, "Content-Type": "application/json"}
