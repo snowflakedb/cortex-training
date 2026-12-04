@@ -79,9 +79,28 @@ base_url = ready["base_url"]
 
 ## 3. Stream a chat completion
 
-Authenticate with a Snowflake programmatic access token (PAT), the documented
-method for calling a deployment, and pass the deployment ID as `model`. The
-examples below read it from `PAT`:
+Pass the deployment ID as `model`. A deployment accepts your profile's
+Snowflake session token, which `cortex_training.credentials` provides for any
+profile (a PAT, a key pair, SSO), and signs in again when it expires:
+
+```python
+import requests
+from cortex_training.credentials import credential_provider, is_auth_expired
+
+with credential_provider() as creds:   # or credential_provider("NAME")
+    url = f"{base_url}/chat/completions"
+    body = {"model": "sf-ct-DEPLOYMENT_UUID", "max_completion_tokens": 256,
+            "messages": [{"role": "user", "content": "Write a haiku about snow."}]}
+    sent = creds.headers()             # Authorization: Snowflake Token="..."
+    response = requests.post(url, headers=sent, json=body)
+    if is_auth_expired(response.status_code, response.content):
+        response = requests.post(url, headers=creds.refresh(sent), json=body)
+```
+
+The session token goes in `Authorization: Snowflake Token="..."`: sent as a
+Bearer token, it's rejected. A Snowflake programmatic access token (PAT) can
+also be sent as a Bearer token, as in the examples below, which read it from
+`PAT`:
 
 ```python
 import os

@@ -30,8 +30,10 @@ from pathlib import Path
 from typing import Any
 
 import chz
+from cortex_training.credentials import credential_provider
 from recipes.model_deployment.streaming import chat_messages
 from recipes.model_deployment.streaming import complete_chat
+from recipes.model_deployment.streaming import pat_headers
 from recipes.model_deployment.streaming import stream_chat
 from recipes.utils import resolve_example_connection
 
@@ -82,18 +84,27 @@ def _write_delta(text: str) -> None:
 def main(config: Config) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     overrides = {"poll_timeout": config.timeout} if config.timeout is not None else {}
-    # The chat call sends a PAT, not a session token: a profile that signs in with one
-    # (as `cortex-training login` creates) provides it, like an old JSON config did.
     resolved = resolve_example_connection(config.config, config.connection, **overrides)
-    # Check before create_model_deployment: a run that cannot authenticate its
-    # chat call must not start a deployment that holds GPUs.
-    if not resolved.pat:
-        raise ValueError(
-            "model_deployment calls the inference endpoint with a programmatic access token (PAT), "
-            f"and {resolved.source} doesn't sign in with one. Use a profile with "
-            'authenticator = "PROGRAMMATIC_ACCESS_TOKEN" (`cortex-training login` creates one), '
-            "or pass connection=NAME for one."
-        )
+    # The chat call's credentials, ready before create_model_deployment: a run that
+    # cannot authenticate its chat call must not start a deployment that holds GPUs.
+    if config.config:
+        # An old JSON config holds a PAT, sent as is, as before.
+        if not resolved.pat:
+            raise ValueError(f"model_deployment needs a PAT in {config.config}")
+        creds, auth, refresh = None, pat_headers(resolved.pat), None
+    else:
+        # A profile signs in with its session (a PAT, a key pair, SSO); with no profile,
+        # CORTEX_TRAINING_HOST + CORTEX_TRAINING_PAT send the PAT.
+        creds = credential_provider(config.connection, database=resolved.database, schema=resolved.schema)
+        auth, refresh = creds.headers(), creds.refresh
+    try:
+        _deploy_and_chat(config, resolved, auth, refresh)
+    finally:
+        if creds is not None:
+            creds.close()
+
+
+def _deploy_and_chat(config: Config, resolved: Any, auth: Any, refresh: Any) -> None:
     client = resolved.client
 
     created = config.deployment is None
@@ -114,7 +125,8 @@ def main(config: Config) -> None:
         kwargs: dict[str, Any] = {"on_delta": _write_delta} if config.stream else {}
         result = call(
             base_url,
-            resolved.pat,
+            auth,
+            refresh=refresh,
             model=deployment_id,
             messages=chat_messages(config.prompt, config.system),
             max_completion_tokens=config.max_completion_tokens,
