@@ -4,9 +4,9 @@ The [model catalog](../../model-catalog/README.md) is the source of truth for
 which models Cortex Training supports: a model supports a combination of
 context, GPU type, training or inference, and LoRA or full weights when the
 catalog has a job file for it. The table lists H200 support. Every Qwen and
-Nemotron model also has B300 files that match its H200 files, except
-`Qwen/Qwen3.6-35B-A3B`, which has no B300 LoRA files; pick them with
-`hardware=b300`. Treat GPU
+Nemotron model, Gemma 3 4B and both MedGemma models also have B300 files that
+match their H200 files, except `Qwen/Qwen3.6-35B-A3B`, which has no B300 LoRA
+files; pick them with `hardware=b300`. Treat GPU
 counts and optimization values as starting points that might need adjustment
 for a specific workload.
 
@@ -65,6 +65,11 @@ whose chat template matches the model's own (its `tokenizer_config.json` on
 Hugging Face); a mismatched template trains and samples on the wrong format.
 Qwen3.5-2B's template defaults to thinking off, unlike Qwen3.5-4B's, so
 `renderer_name=qwen3_5_disable_thinking` matches it.
+No tinker-cookbook renderer matches the Gemma 3 and MedGemma chat template
+(`<start_of_turn>` turns): `renderer_name=role_colon` runs the examples, but
+trains and samples on a generic `User:`/`Assistant:` format. Their Hugging Face
+repositories are gated, so loading the tokenizer needs a Hugging Face token
+with access.
 Qwen3-4B-Instruct, GLM 5.3, GLM 5.3 Flash and gpt-oss have only thinking
 renderers, so with a thinking-off default pass `enable_thinking=true` or
 `renderer_name=`. No tinker-cookbook renderer matches Inkling 2 Small's
@@ -86,7 +91,10 @@ prompts with its own tokenizer.
 
 - **Gemma 4 31B:** both training tiers use SDPA. Full-attention layers have head
   dimension 512, which FlashAttention 3 rejects. Gemma 3 and MedGemma keep
-  FlashAttention 3; every one of their layers is 256.
+  FlashAttention 3 on H200; every one of their layers is 256.
+- **Gemma 3 4B and MedGemma on B300:** training uses SDPA instead of
+  FlashAttention 4, which does not yet support sliding-window attention at head
+  dimension 256. Sampling is unchanged from H200.
 - **DeepSeek V4.1-Flash:** full-parameter and attention LoRA train from the
   official checkpoint. LoRA inference records routes on every layer
   (`swa_bounded_replay` off). The sampler names the attention projections
