@@ -3,7 +3,10 @@
 The [model catalog](../../model-catalog/README.md) is the source of truth for
 which models Cortex Training supports: a model supports a combination of
 context, GPU type, training or inference, and LoRA or full weights when the
-catalog has a job file for it. Every file today is for H200 GPUs. Treat GPU
+catalog has a job file for it. The table lists H200 support. Every Qwen and
+Nemotron model also has B300 files that match its H200 files, except
+`Qwen/Qwen3.5-2B`, which has none, and `Qwen/Qwen3.6-35B-A3B`, which has no B300
+LoRA files; pick them with `hardware=b300`. Treat GPU
 counts and optimization values as starting points that might need adjustment
 for a specific workload.
 
@@ -45,15 +48,16 @@ The examples that tokenize prompts pick a chat renderer from tinker-cookbook
 - Conversational SFT and the inference `generate`/`evaluate` commands default
   to thinking off, and accept `enable_thinking=` and `renderer_name=`. DARE
   defaults to thinking on.
-- Math GRPO takes no renderer arguments and uses tinker-cookbook's top
-  recommendation for the model, which is thinking on for hybrid Qwen3 models.
+- Math GRPO accepts `renderer_name=`. Without it, it uses tinker-cookbook's
+  top recommendation for the model, which is thinking on for hybrid Qwen3
+  models.
 - Distillation takes no renderer arguments: it renders each conversation with
   the model's own chat template from its tokenizer, thinking off, so it also
   runs models that tinker-cookbook has no renderer for.
 
 tinker-cookbook lists no renderer for Qwen3-0.6B, Qwen3-1.7B, Qwen3.5-2B,
 the Gemma and MedGemma models, or GLM 5.3 Flash BF16, so
-pass `renderer_name=` for those; Math GRPO can't run them. Pick a
+pass `renderer_name=` for those. Pick a
 renderer from tinker-cookbook's
 [renderer list](https://tinker-docs.thinkingmachines.ai/tutorials/core-concepts/rendering/#available-renderers)
 whose chat template matches the model's own (its `tokenizer_config.json` on

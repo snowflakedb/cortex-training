@@ -80,11 +80,53 @@ python -m cortex_training.env connection=NAME -- <command and its arguments>
 The connection must sign in with a programmatic access token (PAT), such as a
 profile with `authenticator = "PROGRAMMATIC_ACCESS_TOKEN"` (as
 `cortex-training login` creates), or `CORTEX_TRAINING_HOST` and
-`CORTEX_TRAINING_PAT`. The host is the form HTTPS calls use: an underscore in
-the account label becomes a dash. The token is only in the command's
+`CORTEX_TRAINING_PAT`. A profile can keep the token in a file instead, with
+`token_file_path`; as with the Snowflake Connector, the file wins over `token`.
+The host is the form HTTPS calls use: an underscore in the account label
+becomes a dash. The token is only in the command's
 environment; it isn't printed, logged, or left in your shell. On macOS and
 Linux the command replaces the wrapper process, so it gets signals such as
 Ctrl-C directly, and the exit code is the command's. It reads only local files.
+
+### Auth headers for your own HTTP client
+
+A tool that sends its own requests to the Cortex Training REST API can get its
+auth headers from `cortex_training.credentials`, instead of a fixed PAT:
+
+```python
+from cortex_training.credentials import credential_provider, is_auth_expired
+
+with credential_provider() as creds:              # or credential_provider("NAME")
+    url = f"{creds.base_url}/api/v2/databases/{creds.database}/schemas/{creds.schema}/cortex-training/..."
+    sent = creds.headers()
+    response = session.get(url, headers=sent)
+    if is_auth_expired(response.status_code, response.content):
+        response = session.get(url, headers=creds.refresh(sent))
+```
+
+`credential_provider(connection=None, *, database=None, schema=None)` picks the
+connection as `from_configs()` does. A profile signs
+in once, through the Snowflake Connector, whatever way it signs in (a PAT, a key
+pair, SSO, a password), and `headers()` returns its session token. Only
+`CORTEX_TRAINING_HOST` and `CORTEX_TRAINING_PAT`, used when no profile exists
+(CI), send the PAT itself.
+
+The provider has `host` (the form HTTPS calls use), `base_url`, `database`,
+`schema`, `profile`, and `kind`: `"session"` or `"pat"`.
+
+- `is_auth_expired(status, body)` says whether an answer rejected the token as
+  expired, by the same rule the client uses: an expired-session error code, or a
+  401 with no error code. `body` is the parsed JSON, its text or bytes, or None.
+- `refresh(sent_headers)` takes the headers the rejected request sent, and
+  returns new ones. If another thread already refreshed since then, it doesn't
+  sign in again. Retry a request once. For CI's PAT it raises
+  `PatRejectedError`, since a PAT can't be refreshed.
+- `headers()` and `refresh()` can block on a sign-in. From asyncio code, await
+  `aheaders()` and `arefresh(sent_headers)`, which run them in a worker thread.
+- A provider is thread-safe, and a forked child signs in again on first use. It
+  can't be pickled: call `credential_provider()` in each process.
+- Its `repr()` names the profile and host, never a token, and it logs no token.
+  `close()` (or leaving the `with` block) ends the session.
 
 ## Client metrics
 

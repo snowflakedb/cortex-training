@@ -80,6 +80,7 @@ class Config(Protocol):
     eval_max_tokens: int | None
     weight_sync_format: str | None
     weight_sync_bucket_size: int | None
+    renderer_name: str | None
 
 
 class Task(Protocol):
@@ -253,7 +254,7 @@ def train(config: Config, task: Task) -> None:
     seed = training_sub.get("seed", sampling_sub.get("seed", 42))
     seed = 42 if seed is None else int(seed)
 
-    tokenizer, renderer, renderer_name = build_renderer(model_name)
+    tokenizer, renderer, renderer_name = build_renderer(model_name, config.renderer_name)
     pad_token_id = tokenizer.pad_token_id or tokenizer.eos_token_id
     logger.info("Using renderer: %s", renderer_name)
 
@@ -550,6 +551,7 @@ def train(config: Config, task: Task) -> None:
             max_tokens=config.eval_max_tokens or config.max_tokens,
             top_p=config.top_p,
             max_examples=config.n_test,
+            renderer_name=config.renderer_name,
         )
 
     ml_logger.close()

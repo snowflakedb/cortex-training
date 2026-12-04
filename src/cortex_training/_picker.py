@@ -62,7 +62,9 @@ DATABASE_ENV = "CORTEX_TRAINING_DATABASE"
 SCHEMA_ENV = "CORTEX_TRAINING_SCHEMA"
 
 # Keys that belong in a Snowflake profile, not in config.json.
-_PROFILE_KEYS = ("host", "pat", "base_url", "account", "user", "password", "token", "database", "schema")
+_PROFILE_KEYS = (
+    "host", "pat", "base_url", "account", "user", "password", "token", "token_file_path", "database", "schema",
+)
 
 # An account host such as ACCOUNT.snowflakecomputing.com, with an optional port.
 _HOST = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+(:[0-9]{1,5})?")

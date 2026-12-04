@@ -469,6 +469,37 @@ def test_a_pat_profile_gives_recipes_its_token(env):
     assert "profile-tok" not in repr(resolved)
 
 
+def test_a_pat_profile_with_a_token_file_gives_its_stripped_contents(env, tmp_path):
+    # As the Connector does, token_file_path wins over token.
+    token_file = tmp_path / "pat.txt"
+    token_file.write_text("file-tok\n")
+    _add_profile("file-prof", account="ACME", user="ME", authenticator="PROGRAMMATIC_ACCESS_TOKEN",
+                 token="inline-tok", token_file_path=str(token_file))
+    resolved = utils.resolve_example_connection(connection="file-prof")
+    assert resolved.pat == "file-tok"
+    assert "file-tok" not in repr(resolved)
+
+
+@pytest.mark.parametrize("contents", [None, "  \n"])
+def test_a_token_file_that_is_missing_or_empty_is_named_in_the_error(env, tmp_path, contents):
+    token_file = tmp_path / "pat.txt"
+    if contents is not None:
+        token_file.write_text(contents)
+    _add_profile("file-prof", account="ACME", user="ME", authenticator="PROGRAMMATIC_ACCESS_TOKEN",
+                 token_file_path=str(token_file))
+    from cortex_training.connection import profile_pat
+
+    with pytest.raises(ValueError, match=f"profile 'file-prof': .*token_file_path {token_file}"):
+        profile_pat("file-prof")
+
+
+def test_a_non_pat_profile_with_a_token_file_has_no_pat(env, tmp_path):
+    # Points at a missing file, so the test fails if the file is opened before the authenticator check.
+    _add_profile("oauth-prof", account="ACME", user="ME", authenticator="OAUTH",
+                 token_file_path=str(tmp_path / "missing.txt"))
+    assert utils.resolve_example_connection(connection="oauth-prof").pat is None
+
+
 def test_a_profile_that_signs_in_another_way_has_no_pat(env):
     _add_profile("key-prof", account="ACME", user="ME", authenticator="SNOWFLAKE_JWT", private_key_file="/keys/me.p8")
     assert utils.resolve_example_connection(connection="key-prof").pat is None

@@ -19,6 +19,8 @@ class Config:
     hardware: str = "h200"
     lora: bool = True
     job_config: str | None = None
+    # None uses tinker-cookbook's top recommended renderer for the model.
+    renderer_name: str | None = None
     # None keeps the job's value.
     lr: float | None = None
     train_batch_size: int | None = None
