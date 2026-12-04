@@ -4079,3 +4079,42 @@ These are current gaps, not supported API behavior:
    completions ([section 14.8](#148-calling-a-deployment)). Use
    `list_model_deployments` or `cortex-training model-deployment list` to find
    deployments.
+
+## 16. Registered model versions
+
+`POST /{job_id}/checkpoints/{checkpoint_id}:register` registers a saved
+`weights-only` checkpoint as a Snowflake Model Registry version of type
+`CORTEX_TRAINING`. The body is `{model?, version?, comment?}`; `model` is
+`[[db.]schema.]name`. Without `model` and `version` the server uses
+`JOB_<job id>` and `CP_<checkpoint id>`, with the hyphens removed and the IDs
+upper-cased.
+
+The copy runs as an asynchronous SQL statement in the caller's session and
+role. The call answers:
+
+| Status | Meaning |
+|---|---|
+| 202 | started; `job_id` is the statement's query ID (the *operation*), and `Location` is its result URL |
+| 200 | this checkpoint already made that version; nothing runs |
+| 4xx | refused before anything ran (bad name, version taken, missing privilege, incomplete checkpoint) |
+
+`CortexTrainingClient.register_checkpoint` does not retry a sent call: a second
+call while the first still runs starts a second registration.
+`wait_for_registration` and `get_registration` read the operation's status
+with the Snowflake Connector's `get_query_status` (the SQL API cannot return a
+finished `CREATE MODEL`'s result), and `cancel_registration` calls
+`POST /api/v2/statements/{operation}/cancel`. A failed or cancelled
+registration leaves no model or version.
+
+`list_registered_versions` runs `SHOW MODELS` (keeping `model_type =
+CORTEX_TRAINING`) and `SHOW VERSIONS`, whose `metadata` holds `source_job`,
+`source_checkpoint`, and `registration_query_id`, and reads `kind` and
+`base_model` from each version's `model/model.yaml`.
+`drop_registered_model` first reads `SHOW MODEL DEPLOYMENTS IN SCHEMA` and
+drops nothing while a named deployment still serves the model or version,
+unless `force`; it then runs `DROP MODEL` or `ALTER MODEL ... DROP VERSION`.
+The server itself refuses both while a named deployment uses the model
+(`402156`, "Model is being used by MODEL DEPLOYMENT"), and refuses dropping a
+model's only version (`092958`) or its default version (`092922`).
+A cancelled registration's statement ends with error `000604`, which the
+client reports as `CANCELLED`.
