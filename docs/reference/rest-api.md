@@ -3850,8 +3850,10 @@ Client-side checks (all others are left to the server):
 | Field | Rule |
 |---|---|
 | every object | no unknown keys; an error names both unknown and missing keys, so a typo such as `min_replica` is reported as such |
-| `deployment.class` | exactly `"EVALUATION"`; only `EVALUATION` is supported today |
-| `source.type` | `base_model` or `checkpoint`; every source field a non-empty string |
+| `deployment.class` | `"EVALUATION"` or `"PRODUCTION"`; `PRODUCTION` needs a `checkpoint` or `registry_model` source and `gpus_per_replica` 1 |
+| `deployment.name` | optional, `PRODUCTION` only; a non-empty string |
+| `source.type` | `base_model`, `checkpoint`, or `registry_model`; every source field a non-empty string |
+| `registry_model` source | `model` and `version` required; `gpus_per_replica` must be `1` |
 | counts | positive integers (`true`/`false` and fractions rejected) |
 | `deployment.gpu_type` | `H200`, `B200`, or `B300`, case-insensitive |
 | `gpus_per_replica` | 1, 2, 4, or 8 |
@@ -3869,6 +3871,25 @@ The spec becomes a `POST /` body with `idle_timeout_seconds: 0`, top-level
 `inference_config.vllm_config.{tensor_parallel_size, max_model_len}`, and
 `source_checkpoint_info: {source_job_id, checkpoint_id}` for a checkpoint
 source. `n_gpus` is `min_replicas * gpus_per_replica`.
+
+A `registry_model` source, `{"type": "registry_model", "model": "[[db.]schema.]name", "version": "V1"}`,
+serves a registered Model Registry version ([section 16](#16-registered-model-versions)).
+It is sent to `POST /deployments` instead, as
+`{"deployment": {class, min_replicas, gpu_type}, "source": {"type": "registry_model",
+"registry_model": {"name", "version"}}, "inference": {"max_seq_len"}}`; the server reads the
+version's base model and folders, and chooses the GPUs per replica. Read back, such a
+deployment shows `{"type": "registry_model", "model": <base model>}`: the job keeps the
+version's folders, not its name.
+
+A `PRODUCTION` deployment always goes to `POST /deployments` with a
+`registry_model` source. With a `checkpoint` source the client first calls
+`:register` ([section 16](#16-registered-model-versions)), waits for it, and
+finds the new version by its `source_job` / `source_checkpoint` metadata; the
+server does not register implicitly. `drop` ends a `PRODUCTION` deployment
+with `DELETE /deployments/sf-ct-<UUID>`, since job cancel refuses it. It sends
+the DELETE whatever the status: a failed or ended `PRODUCTION` deployment keeps
+its MODEL DEPLOYMENT record until then, and the server refuses to drop a model
+a record names.
 
 ### 14.3 Statuses
 
