@@ -2620,12 +2620,20 @@ def build_forward_backward_kwargs(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def encoded_media_items(items) -> list:
-    """A training batch's ``image_bytes`` or ``video_bytes`` leaf: one 1-D ``uint8`` tensor per encoded item.
+    """Build a training batch's `image_bytes` or `video_bytes` leaf from encoded media items.
 
-    *items* are ``bytes``-like, or :class:`~cortex_training.client.model_input.ImageChunk` /
-    :class:`~cortex_training.client.model_input.VideoChunk` (their ``data``), in item order. The
-    training job decodes and preprocesses them as the sampling job does, with the batch's
-    ``media_processing`` (see :func:`media_processing_from_job`).
+    The training job decodes and preprocesses the items as the sampling job does, with the
+    batch's `media_processing` (see `media_processing_from_job`).
+
+    Args:
+        items: The encoded items in item order: `bytes`-like values, or `ImageChunk` /
+            `VideoChunk` objects (their `data`).
+
+    Returns:
+        One 1-D `uint8` tensor per item.
+
+    Raises:
+        TypeError: If an item is neither bytes-like nor an image or video chunk.
     """
     leaf = []
     for index, item in enumerate(items):
@@ -2637,14 +2645,22 @@ def encoded_media_items(items) -> list:
 
 
 def media_processing_from_job(job: Mapping[str, Any], sub_job_id: str | None = None) -> dict[str, Any]:
-    """A job's sampling sub-job's media settings, for a training batch's ``media_processing``.
+    """Get a job's sampling sub-job media settings, for a training batch's `media_processing`.
 
-    *job* is a job record (:meth:`CortexTrainingClient.get_job`, ``sub_jobs``) or the
-    create-job body that made it (``sub_job_configs``). Reads the sampling sub-job's
-    ``inference_config.vllm_config``, ``extra_engine_kwargs`` over top-level keys as the
-    engine applies them, for :data:`MEDIA_PROCESSING_KEYS`. ``{}`` when it sets none, which
-    leaves vLLM's defaults to the training job too. Pass ``sub_job_id`` (a record's) when the
-    job has several sampling sub-jobs.
+    Reads the sampling sub-job's `inference_config.vllm_config`, with `extra_engine_kwargs`
+    over top-level keys as the engine applies them, for `MEDIA_PROCESSING_KEYS`.
+
+    Args:
+        job: A job record (`CortexTrainingClient.get_job`, with `sub_jobs`) or the create-job
+            body that made it (with `sub_job_configs`).
+        sub_job_id: The sampling sub-job's ID, needed when the job has several.
+
+    Returns:
+        The media settings, or `{}` when the sub-job sets none, which leaves vLLM's defaults
+        to the training job too.
+
+    Raises:
+        ValueError: If the job doesn't have exactly one matching sampling sub-job.
     """
     sub_jobs = job.get("sub_jobs") or job.get("sub_job_configs") or []
     sampling = [
@@ -2794,13 +2810,15 @@ def _bytes_as_uint8_tensor(data: bytes):
 
 
 def _encode_model_input(prompt: ModelInput, *, pack_tokens: bool) -> dict:
-    """One :class:`ModelInput` as the frame's ``{"chunks": [...]}`` prompt shape.
+    """Encode one `ModelInput` in the frame's `{"chunks": [...]}` prompt shape.
 
-    Each chunk becomes a dict with its ``type`` and fields, ``None`` fields
-    left out. Media bytes always go to the tensor section as 1-D ``uint8``: the
-    header is JSON, which would need base64 and a third more bytes. Token ids
-    follow the same rule as a plain pre-tokenized prompt (wire-dtype tensors
-    unless tensor prompts are disabled).
+    Each chunk becomes a dict with its `type` and fields, `None` fields left out. Media bytes
+    always go to the tensor section as 1-D `uint8`: the header is JSON, which would need base64
+    and a third more bytes. Token ids follow the same rule as a plain pre-tokenized prompt
+    (wire-dtype tensors unless tensor prompts are disabled).
+
+    Returns:
+        The prompt as a `{"chunks": [...]}` dict.
     """
     chunks = []
     for chunk in prompt.chunks:
@@ -2815,11 +2833,14 @@ def _encode_model_input(prompt: ModelInput, *, pack_tokens: bool) -> dict:
 
 
 def _model_input_min_length(prompt: ModelInput) -> tuple[int, bool]:
-    """Positions ``prompt`` occupies, and whether that count is exact.
+    """Count the positions `prompt` occupies.
 
-    A media chunk without ``expected_tokens`` has no client-side length, so it
-    counts as zero and the result is only a lower bound. A lower bound can
-    still reject: if it already fills the window, the full prompt does too.
+    A media chunk without `expected_tokens` has no client-side length, so it counts as zero
+    and the result is only a lower bound. A lower bound can still reject: if it already fills
+    the window, the full prompt does too.
+
+    Returns:
+        The count, and whether it's exact.
     """
     total = 0
     exact = True
@@ -7419,6 +7440,9 @@ class CortexTrainingClient:
 
         Returns:
             The encoded frame.
+
+        Raises:
+            ValueError: If a prompt is a `ModelInput` and media input isn't enabled.
         """
         if _has_model_input(prompts) and not _media_input_enabled():
             raise ValueError(
