@@ -5,17 +5,22 @@ Follow the steps in order.
 
 ## Step 1: Create a Snowflake Account
 
-If you already have a Snowflake account with Cortex Training enabled, skip to
-[Step 3](#step-3-authenticate).
+Cortex Training is in public preview and available in all commercial Amazon Web
+Services (AWS) regions. Snowflake accounts with a capacity contract have access
+by default. If your account has a capacity contract, skip
+to [Step 3](#step-3-authenticate).
 
-Create a free trial account at [signup.snowflake.com](https://signup.snowflake.com).
-Fill in your details and verify your email. No credit card is required. The
-cloud provider and region are assigned automatically.
+To try Cortex Training, create a free trial account at
+[signup.snowflake.com](https://signup.snowflake.com). Fill in your details and
+verify your email. No credit card is required. The cloud provider and region
+are assigned automatically, so check in the next step that the region is a
+commercial AWS region. Trial accounts need enablement, which is covered in the
+next step.
 
-## Step 2: Request Cortex Training Enablement
+## Step 2: Request Enablement on Trial Accounts
 
-After creating your account, contact the Snowflake team to enable Cortex
-Training and reserve GPU capacity. You will need to provide:
+Trial accounts must contact the Snowflake team to enable Cortex Training and
+reserve GPU capacity. You will need to provide:
 
 1. **Account locator** — find it in Snowsight by running:
    ```sql
@@ -30,7 +35,8 @@ Training and reserve GPU capacity. You will need to provide:
    ```
    Or from the Snowsight URL: the `ORG` part.
 
-3. **Region** — confirm which cloud region your account is in:
+3. **Region** — confirm which cloud region your account is in. It must be a
+   commercial AWS region:
    ```sql
    SELECT CURRENT_REGION();
    ```
@@ -43,8 +49,16 @@ Share these three values with the Snowflake team. They will:
 You cannot proceed until this is complete. Once the team confirms enablement,
 continue to the next step.
 
+## Step 3: Authenticate
+
+Generate a Programmatic Access Token (PAT): follow
+[Create a PAT](authentication.md#step-1-create-a-pat) in the authentication
+guide. After installing the client in the next step, `cortex-training login`
+uses it to set up your connection and database.
+
 ### Grant access to other roles
 
+Run this on every account, including accounts with a capacity contract.
 Creating a job requires the `USE CORTEX TRAINING` privilege on the account.
 `ACCOUNTADMIN` has it. To let another role create jobs, an `ACCOUNTADMIN` runs:
 
@@ -66,12 +80,6 @@ GRANT USE CORTEX TRAINING ON ACCOUNT TO ROLE PUBLIC;
 Roles also need privileges on the database and schema you use, and
 `CREATE EXPERIMENT` on that schema unless you pass an existing experiment. See
 [Access control](../reference/rest-api.md#37-access-control) for every operation.
-
-## Step 3: Authenticate
-
-Generate a Programmatic Access Token (PAT) and configure your client connection.
-Follow the [authentication guide](authentication.md) to complete this step.
-You verify the connection after installing the client in the next step.
 
 ## Step 4: Install the Client and Example Dependencies
 
@@ -96,6 +104,18 @@ raw API examples do not:
 uv pip install 'tinker-cookbook[math-rl] @ git+https://github.com/thinking-machines-lab/tinker-cookbook.git@nightly'
 ```
 
+Set up your connection and database:
+
+```bash
+cortex-training login
+```
+
+It asks for the account, user, role and PAT, checks that the profile connects
+to Cortex Training, and saves it as the one to use. It also checks the
+profile's database and schema: if either is missing, it shows the `CREATE`
+statement and runs it only if you say yes. See the
+[authentication guide](authentication.md) for other ways to connect.
+
 Verify your connection and GPU capacity:
 
 ```bash
@@ -103,8 +123,8 @@ cortex-training capacity
 ```
 
 You should see your reserved GPU capacity listed. If you see zero capacity or
-an error, confirm with the Snowflake team that enablement and GPU reservation
-are complete.
+an error, confirm that your account has a capacity contract or, for a trial
+account, that the Snowflake team has finished enablement and GPU reservation.
 
 ## Step 5: Run Your First Training Job
 

@@ -98,7 +98,9 @@ def test_a_missing_combination_names_the_files_that_exist():
 
     assert str(raised.value) == (
         "Qwen/Qwen3.5-9B has no long/h200-training-lora.json in the model catalog; its files "
-        "are: long/h200-inference-full.json, long/h200-training-full.json, standard/h200-inference-full.json, "
+        "are: long/b300-inference-full.json, long/b300-training-full.json, long/h200-inference-full.json, "
+        "long/h200-training-full.json, standard/b300-inference-full.json, standard/b300-inference-lora.json, "
+        "standard/b300-training-full.json, standard/b300-training-lora.json, standard/h200-inference-full.json, "
         "standard/h200-inference-lora.json, standard/h200-training-full.json, standard/h200-training-lora.json"
     )
 
