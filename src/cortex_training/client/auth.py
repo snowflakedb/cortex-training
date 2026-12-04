@@ -32,8 +32,9 @@ from typing import Any
 from urllib.parse import urlsplit
 from urllib.parse import urlunsplit
 
-# Told of each Connector login: why it ran (startup, refresh, artifact or fork),
-# how long it took in milliseconds, and the Connector's error if it failed.
+# Told of each Connector login: why it ran (startup, renew, refresh, artifact or
+# fork), how long it took in milliseconds, and the Connector's error if it failed.
+# A renew keeps the session and only asks for a new token; it is reported the same way.
 ConnectListener = Callable[[str, float, "BaseException | None"], None]
 # Logins kept for a listener that isn't set yet (telemetry is set up after the
 # startup login), so a client without telemetry keeps no more than these.
@@ -289,6 +290,11 @@ class SnowflakeProfileAuth:
             self._invalidated_token = None
             return current
 
+        renewed = self._renew_locked(current)
+        if renewed is not None:
+            self._invalidated_token = None
+            return renewed
+
         replacement = self._open_connection("refresh")
         try:
             replacement_token = self._read_token(replacement)
@@ -308,8 +314,38 @@ class SnowflakeProfileAuth:
             pass
         return replacement_token
 
+    def _renew_locked(self, current: str) -> str | None:
+        """Renew the current session's token in place; None when it can't be renewed.
+
+        The Connector's session holds a master token (valid for hours, and reset
+        by each renewal) that buys a new session token without signing in again,
+        so an SSO profile doesn't open a browser every hour. This calls
+        ``rest._renew_session()``, a private Connector method (the Connector uses
+        it for the same purpose); tests pin that it exists, so an upgrade that
+        removes it fails loudly rather than falling back to a login every time.
+        Any failure (the master token expired, the session is gone, no such
+        method) returns None, and the caller signs in again.
+        """
+        renew = getattr(getattr(self._connection, "rest", None), "_renew_session", None)
+        if not callable(renew):
+            return None
+        started = time.monotonic()
+        try:
+            renew()
+            token = self._read_token(self._connection)
+            self._read_server_url(self._connection)
+        except Exception as exc:  # noqa: BLE001 - any failure falls back to a new login
+            self._note_connect("renew", started, exc)
+            return None
+        if token == current:
+            # The Connector reported success but kept the token the API refused.
+            self._note_connect("renew", started, SnowflakeProfileError("renewal returned the same session token"))
+            return None
+        self._note_connect("renew", started, None)
+        return token
+
     def refresh(self, observed_token: str | None = None) -> str:
-        """Reconnect once unless another thread already rotated the token."""
+        """Renew the token, or reconnect, once unless another thread already rotated it."""
         self._ensure_process()
         try:
             with self._lock:
