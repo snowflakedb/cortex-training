@@ -3490,8 +3490,9 @@ class CortexTrainingClient:
         """Report one Snowflake Connector login as a ``connect`` outcome.
 
         ``reason`` is ``startup`` (the profile login a client is built with),
-        ``refresh`` (a new session after one expired), ``artifact`` (a session
-        for artifact LIST and GET) or ``fork``. Logins run before telemetry
+        ``renew`` (a new token for the same session after one expired),
+        ``refresh`` (a new session, when renewing isn't possible), ``artifact``
+        (a session for artifact LIST and GET) or ``fork``. Logins run before telemetry
         exists or inside other operations, so they are reported here rather
         than by :func:`_track_operation`; one inside an operation also adds to
         that operation's ``connect_count`` and ``connect_ms`` values.
