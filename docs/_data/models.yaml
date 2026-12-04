@@ -97,7 +97,7 @@ models:
   - id: Qwen/Qwen3.5-2B
     training: true
     inference: true
-    last_validated: null
+    last_validated: 2026-12-04
   - id: Qwen/Qwen3.5-4B
     training: true
     inference: true
