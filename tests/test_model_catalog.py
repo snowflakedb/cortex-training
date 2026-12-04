@@ -85,7 +85,8 @@ EXPECTED_FILES = {
     ],
     "openai/gpt-oss-120b": ["long/h200-inference-full"],
     "google/gemma-3-4b-it": _FULL_STANDARD_LONG,
-    "google/gemma-4-31B-it": _FULL_STANDARD_LONG,
+    "google/gemma-4-31B-it": _FULL_STANDARD_LONG
+    + _b300(["standard/h200-inference-full", "standard/h200-training-full"]),
     "google/medgemma-4b-it": _FULL_STANDARD_LONG,
     "google/medgemma-1.5-4b-it": _FULL_STANDARD_LONG,
     "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
@@ -131,10 +132,10 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 22,
-        "files": 165,
-        "training": 80,
-        "inference": 85,
-        "rl": 78,
+        "files": 167,
+        "training": 81,
+        "inference": 86,
+        "rl": 79,
         "distillation": 1,
     }
 
@@ -242,6 +243,8 @@ def test_validation_dates_match_completed_live_smokes():
         ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "standard/h200-training-lora"): "2026-10-26",
         ("google/gemma-4-31B-it", "long/h200-inference-full"): "2026-10-15",
         ("google/gemma-4-31B-it", "long/h200-training-full"): "2026-10-15",
+        ("google/gemma-4-31B-it", "standard/b300-inference-full"): "2026-12-04",
+        ("google/gemma-4-31B-it", "standard/b300-training-full"): "2026-12-04",
         ("google/medgemma-1.5-4b-it", "long/h200-inference-full"): "2026-10-15",
         ("google/medgemma-1.5-4b-it", "long/h200-training-full"): "2026-10-15",
         ("google/medgemma-4b-it", "long/h200-inference-full"): "2026-10-15",
