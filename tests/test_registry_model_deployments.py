@@ -1,0 +1,335 @@
+"""Tests for deployments from registered models and production checkpoints."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+import cortex_training.cli.commands as cli
+from cortex_training import model_registry as registry
+from cortex_training.client import CortexTrainingClient
+from cortex_training.client import core as client_module
+from cortex_training.model_deployment import ModelDeploymentSpec
+
+JOB_ID = "12345678-1234-4234-8234-123456789abc"
+OPERATION = "01c88339-0186-e087-0001-492a11f8505a"
+DEPLOYMENT_JOB_ID = "87654321-4321-4321-8321-cba987654321"
+
+
+def client() -> CortexTrainingClient:
+    return CortexTrainingClient(
+        base_url="http://test.local",
+        database="DB",
+        schema="SCH",
+        poll_interval=0.001,
+        poll_timeout=0.05,
+    )
+
+
+
+def http_response(status_code: int, body) -> MagicMock:
+    response = MagicMock()
+    response.status_code = status_code
+    response.json.return_value = body
+    response.content = json.dumps(body).encode() if body is not None else b""
+    response.raise_for_status.return_value = None
+    return response
+
+
+
+def run_cli(fake, *arguments):
+    stdout, stderr = io.StringIO(), io.StringIO()
+    code = cli.main(
+        ["--base-url", "http://test.local", "--database", "DB", "--schema", "SCH", *arguments],
+        client_factory=lambda _args: fake,
+        stdout=stdout,
+        stderr=stderr,
+    )
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+
+class DeploymentClient:
+    model_deployment_base_url = "http://test.local/api/v2/databases/DB/schemas/SCH/cortex-training/inference/v1"
+
+    def __init__(self):
+        self.calls = []
+
+    def create_model_deployment(self, spec, **registration):
+        self.calls.append(("create", spec, registration))
+        return {"deployment": "sf-ct-x", "status": "PENDING", "base_url": self.model_deployment_base_url}
+
+
+def registry_spec(gpus: int = 1) -> dict:
+    return {
+        "deployment": {"class": "EVALUATION", "min_replicas": 2, "gpus_per_replica": gpus, "gpu_type": "h200"},
+        "source": {"type": "registry_model", "model": "DB.SCH.M", "version": "V1"},
+        "inference": {"max_seq_len": 4096},
+    }
+
+
+
+def test_registry_spec_round_trips_and_builds_the_deployments_body():
+    spec = ModelDeploymentSpec.from_dict(registry_spec())
+    assert spec.to_public_spec()["source"] == {"type": "registry_model", "model": "DB.SCH.M", "version": "V1"}
+    assert spec._to_deployments_body() == {
+        "deployment": {"class": "EVALUATION", "min_replicas": 2, "gpu_type": "H200"},
+        "source": {"type": "registry_model", "registry_model": {"name": "DB.SCH.M", "version": "V1"}},
+        "inference": {"max_seq_len": 4096},
+    }
+
+
+
+def test_registry_spec_needs_model_and_version_and_one_gpu_per_replica():
+    missing = registry_spec()
+    del missing["source"]["version"]
+    with pytest.raises(ValueError, match="missing required field"):
+        ModelDeploymentSpec.from_dict(missing)
+    with pytest.raises(ValueError, match="must be 1 for a 'registry_model' source"):
+        ModelDeploymentSpec.from_dict(registry_spec(gpus=2))
+
+
+
+def test_create_from_a_registered_version_posts_to_the_deployments_route():
+    instance = client()
+    instance._session = MagicMock()
+    instance._session.post.return_value = http_response(
+        200, {"job_id": DEPLOYMENT_JOB_ID, "model_id": f"sf-ct-{DEPLOYMENT_JOB_ID}"}
+    )
+    instance.get_job = MagicMock()
+
+    metadata_out = instance.create_model_deployment(registry_spec())
+
+    assert instance._session.post.call_args.args[0].endswith("/cortex-training/deployments")
+    sent = instance._session.post.call_args.kwargs["json"]["source"]["registry_model"]
+    assert sent == {"name": "DB.SCH.M", "version": "V1"}
+    assert metadata_out["deployment"] == f"sf-ct-{DEPLOYMENT_JOB_ID}"
+    assert metadata_out["model_source"]["type"] == "registry_model"
+    instance.get_job.assert_not_called()
+
+
+
+def test_a_deployments_route_job_can_be_listed_and_described():
+    """A deployment made through the deployments route stores no vllm_config."""
+    job = {
+        "job_id": DEPLOYMENT_JOB_ID,
+        "status": "JOB_STATE_RUNNING",
+        "hardware": "H200",
+        "sub_jobs": [
+            {
+                "sub_job_id": f"{DEPLOYMENT_JOB_ID}:sampling:0",
+                "job_type": "SAMPLING",
+                "model_name": "Qwen/Qwen3-0.6B",
+                "inference_config": {
+                    "deployment_class": "EVALUATION",
+                    "max_seq_len": 2048.0,
+                    "n_gpus": 1.0,
+                    "num_replicas": 1.0,
+                },
+                "source_checkpoint_info": {"model_registry": {"full": {"weights_path": "weights/"}}},
+            }
+        ],
+    }
+    out = client_module._model_deployment_metadata(job, f"sf-ct-{DEPLOYMENT_JOB_ID}")
+    assert out["gpus_per_replica"] == 1
+    assert out["model_source"] == {"type": "registry_model", "model": "Qwen/Qwen3-0.6B"}
+
+
+
+def checkpoint_spec_file(tmp_path: Path, deployment_class: str = "EVALUATION") -> Path:
+    path = tmp_path / "spec.json"
+    path.write_text(
+        json.dumps(
+            {
+                "deployment": {"class": deployment_class, "min_replicas": 1, "gpus_per_replica": 1, "gpu_type": "H200"},
+                "source": {"type": "checkpoint", "job_id": JOB_ID, "checkpoint_id": "cp-1"},
+                "inference": {"max_seq_len": 2048},
+            }
+        )
+    )
+    return path
+
+
+
+def test_cli_deployment_create_passes_register_and_names(tmp_path):
+    fake = DeploymentClient()
+    code, _, _ = run_cli(
+        fake, "model-deployment", "create", "--spec", str(checkpoint_spec_file(tmp_path)),
+        "--register", "--model", "SUPPORT_BOT", "--version", "V3",
+    )
+    assert code == 0
+    assert fake.calls[-1][2] == {"register": True, "model": "SUPPORT_BOT", "version": "V3"}
+
+
+
+def test_cli_deployment_create_production_needs_no_flag(tmp_path):
+    fake = DeploymentClient()
+    code, _, _ = run_cli(
+        fake, "model-deployment", "create", "--spec", str(checkpoint_spec_file(tmp_path, "PRODUCTION"))
+    )
+    assert code == 0
+    spec, registration = fake.calls[-1][1], fake.calls[-1][2]
+    assert spec["deployment"]["class"] == "PRODUCTION" and registration == {}
+
+
+
+def production_checkpoint_spec(**deployment) -> dict:
+    return {
+        "deployment": {"class": "PRODUCTION", "min_replicas": 2, "gpus_per_replica": 1, "gpu_type": "H200", **deployment},
+        "source": {"type": "checkpoint", "job_id": JOB_ID, "checkpoint_id": "cp-1"},
+        "inference": {"max_seq_len": 8192},
+    }
+
+
+
+def test_production_checkpoint_is_registered_then_deployed_from_the_version():
+    instance = client()
+    instance.register_checkpoint_for_deployment = MagicMock(return_value=("DB.SCH.JOB_X", "CP_1"))
+    instance.create_job_from_body = MagicMock()
+    instance._session = MagicMock()
+    instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID})
+
+    out = instance.create_model_deployment(production_checkpoint_spec(name="SUPPORT_BOT"), model="M", version="V3")
+
+    instance.register_checkpoint_for_deployment.assert_called_once_with(JOB_ID, "cp-1", model="M", version="V3")
+    instance.create_job_from_body.assert_not_called()
+    body = instance._session.post.call_args.kwargs["json"]
+    assert instance._session.post.call_args.args[0].endswith("/deployments")
+    assert body["deployment"] == {"class": "PRODUCTION", "min_replicas": 2, "gpu_type": "H200", "name": "SUPPORT_BOT"}
+    assert body["source"]["registry_model"] == {"name": "DB.SCH.JOB_X", "version": "CP_1"}
+    assert out["deployment_class"] == "PRODUCTION"
+
+
+
+def test_evaluation_checkpoint_still_deploys_straight_from_the_checkpoint():
+    instance = client()
+    instance.register_checkpoint_for_deployment = MagicMock()
+    instance.get_job = MagicMock(
+        return_value={"sub_jobs": [{"job_type": "JOB_TYPE_TRAINING", "model_name": "Qwen/Qwen3-1.7B"}]}
+    )
+    instance.create_job_from_body = MagicMock(return_value={"job_id": DEPLOYMENT_JOB_ID})
+    spec = production_checkpoint_spec()
+    spec["deployment"]["class"] = "EVALUATION"
+
+    instance.create_model_deployment(spec)
+
+    instance.register_checkpoint_for_deployment.assert_not_called()
+    sub_job = instance.create_job_from_body.call_args.args[0]["sub_job_configs"][0]
+    assert sub_job["source_checkpoint_info"] == {"source_job_id": JOB_ID, "checkpoint_id": "cp-1"}
+
+
+
+def test_production_spec_rules():
+    with pytest.raises(ValueError, match="needs a 'checkpoint' or 'registry_model' source"):
+        ModelDeploymentSpec.from_dict({**production_checkpoint_spec(), "source": {"type": "base_model", "model": "Q"}})
+    with pytest.raises(ValueError, match="must be 1"):
+        ModelDeploymentSpec.from_dict(production_checkpoint_spec(gpus_per_replica=2))
+    evaluation = production_checkpoint_spec(name="X")
+    evaluation["deployment"]["class"] = "EVALUATION"
+    with pytest.raises(ValueError, match="name is only for PRODUCTION"):
+        ModelDeploymentSpec.from_dict(evaluation)
+    assert ModelDeploymentSpec.from_dict(production_checkpoint_spec(name="SUPPORT_BOT")).to_public_spec()[
+        "deployment"
+    ]["name"] == "SUPPORT_BOT"
+
+
+
+def test_register_for_deployment_waits_then_finds_the_version():
+    instance = client()
+    instance.register_checkpoint = MagicMock(return_value={"operation": OPERATION, "status": "RUNNING"})
+    instance.wait_for_registration = MagicMock(return_value={"operation": OPERATION, "status": "SUCCEEDED"})
+    instance.find_registered_version = MagicMock(return_value="CP_1")
+
+    assert instance.register_checkpoint_for_deployment(JOB_ID, "cp-1") == (
+        f"DB.SCH.{registry.default_model_name(JOB_ID)}",
+        "CP_1",
+    )
+
+
+
+def test_register_for_deployment_stops_on_a_failed_registration():
+    instance = client()
+    instance.register_checkpoint = MagicMock(return_value={"operation": OPERATION, "status": "RUNNING"})
+    instance.wait_for_registration = MagicMock(
+        return_value={"operation": OPERATION, "status": "FAILED", "error": "517614: copied 5 of 6"}
+    )
+    with pytest.raises(RuntimeError, match="failed: 517614"):
+        instance.register_checkpoint_for_deployment(JOB_ID, "cp-1")
+
+
+
+def test_dropping_a_production_deployment_uses_the_deployments_route():
+    instance = client()
+    job = {
+        "job_id": DEPLOYMENT_JOB_ID,
+        "status": "JOB_STATE_RUNNING",
+        "sub_jobs": [
+            {
+                "job_type": "sampling",
+                "model_name": "Qwen/Qwen3-0.6B",
+                "inference_config": {"deployment_class": "PRODUCTION", "num_replicas": 1.0, "n_gpus": 1.0, "max_seq_len": 2048.0},
+            }
+        ],
+    }
+    instance.get_job = MagicMock(return_value=job)
+    instance.cancel_job = MagicMock()
+    instance._session = MagicMock()
+    instance._session.delete.return_value = http_response(200, {"message": "deleted"})
+
+    assert instance.drop_model_deployment(f"sf-ct-{DEPLOYMENT_JOB_ID}")["dropped"] is True
+    instance.cancel_job.assert_not_called()
+    assert instance._session.delete.call_args.args[0].endswith(f"/deployments/sf-ct-{DEPLOYMENT_JOB_ID}")
+
+
+
+def test_an_external_stage_deployment_can_be_listed():
+    job = {
+        "job_id": DEPLOYMENT_JOB_ID,
+        "status": "JOB_STATE_CANCELLED",
+        "sub_jobs": [
+            {
+                "job_type": "sampling",
+                "model_name": "Qwen/Qwen3-1.7B",
+                "inference_config": {
+                    "deployment_class": "EVALUATION",
+                    "num_replicas": 1.0,
+                    "n_gpus": 1.0,
+                    "max_seq_len": 4096.0,
+                    "vllm_config": {"tensor_parallel_size": 1.0, "max_model_len": 4096.0},
+                },
+                "source_checkpoint_info": {"is_external": True},
+            }
+        ],
+    }
+    out = client_module._model_deployment_metadata(job, f"sf-ct-{DEPLOYMENT_JOB_ID}")
+    assert out["model_source"] == {"type": "external", "model": "Qwen/Qwen3-1.7B"}
+
+
+
+@pytest.mark.parametrize("status", ["JOB_STATE_FAILED", "JOB_STATE_TERMINATED", "JOB_STATE_CANCELLED"])
+def test_dropping_an_ended_production_deployment_still_deletes_its_record(status):
+    instance = client()
+    instance.get_job = MagicMock(
+        return_value={
+            "job_id": DEPLOYMENT_JOB_ID,
+            "status": status,
+            "sub_jobs": [
+                {
+                    "job_type": "sampling",
+                    "model_name": "Qwen/Qwen3-0.6B",
+                    "inference_config": {"deployment_class": "PRODUCTION", "num_replicas": 1.0, "n_gpus": 1.0, "max_seq_len": 2048.0},
+                }
+            ],
+        }
+    )
+    instance.cancel_job = MagicMock()
+    instance._session = MagicMock()
+    instance._session.delete.return_value = http_response(200, {"message": "Deployment has already been deleted"})
+
+    assert instance.drop_model_deployment(f"sf-ct-{DEPLOYMENT_JOB_ID}")["dropped"] is True
+    instance._session.delete.assert_called_once()
+    instance.cancel_job.assert_not_called()
