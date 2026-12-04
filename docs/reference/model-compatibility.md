@@ -4,8 +4,7 @@ The [model catalog](../../model-catalog/README.md) is the source of truth for
 which models Cortex Training supports: a model supports a combination of
 context, GPU type, training or inference, and LoRA or full weights when the
 catalog has a job file for it. The table lists H200 support. Every Qwen and
-Nemotron model also has B300 files that match its H200 files, except
-`Qwen/Qwen3.6-35B-A3B`, which has no B300 LoRA files; pick them with
+Nemotron model also has B300 files that match its H200 files; pick them with
 `hardware=b300`. Treat GPU
 counts and optimization values as starting points that might need adjustment
 for a specific workload.

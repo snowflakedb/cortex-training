@@ -121,7 +121,7 @@ models:
       - conversational-sft
       - inference-endpoint
       - math-grpo
-    last_validated: 2026-12-03
+    last_validated: 2026-12-04
   - id: Qwen/Qwen3.8-27B
     training: true
     inference: true
