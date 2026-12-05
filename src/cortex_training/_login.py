@@ -18,12 +18,13 @@
 1. If ``config.json`` already names a profile, check it and offer to keep it.
 2. Otherwise offer to check which accounts have Cortex Training, then pick one
    of the user's Snowflake profiles, or create one.
-3. Sign in and ask Cortex Training first, so nothing is created on an account
-   where it isn't enabled; a profile that fails returns to the list.
+3. Sign in and check whether Cortex Training is enabled. If a new profile's
+   account needs enablement, keep the profile and show how to resume setup.
 4. Say which database Cortex Training will use, and offer a separate one. If
    the database is not usable, offer another profile with the same account,
    user, and role whose database is; otherwise offer a new profile with the
-   same sign-in and its own database, created after confirmation.
+   same sign-in and its own database. A profile using the recommended database
+   can create it directly after confirmation.
 5. Save the chosen profile as ``"profile"`` in ``config.json``.
 
 Existing profiles are never changed. Prompts and progress go to stderr, with
@@ -32,6 +33,7 @@ color in a terminal; a JSON summary goes to stdout only when it is piped.
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 import json
 import os
@@ -41,6 +43,7 @@ from collections.abc import Callable
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from textwrap import indent
 from typing import Any
 from typing import TextIO
 
@@ -52,9 +55,10 @@ from cortex_training import _profiles
 DEFAULT_PROFILE = "cortex-training"
 DEFAULT_DATABASE = _picker.DEFAULT_DATABASE
 DEFAULT_SCHEMA = _picker.DEFAULT_SCHEMA
+_BROWSER_AUTHENTICATOR = "OAUTH_AUTHORIZATION_CODE"
 
-# Cortex Training's error codes for the capacity check made right after sign-in.
-_NOT_ENABLED_CODE = "517600"  # HTTP 403: the API is not enabled for this account
+# The service uses this code for account enablement and other HTTP 403 errors.
+_NOT_ENABLED_CODE = "517600"
 
 _LOGO = r"""
   ___   ___   ___  _____  ___ __  __
@@ -68,9 +72,8 @@ _INTRO_TITLE = "Let's connect Cortex Training to your Snowflake account."
 _INTRO = f"""\
 Cortex Training needs three things:
   1. A Snowflake account with Cortex Training enabled.
-  2. A way to sign in to that account: your Snowflake user, a role, and a
-     programmatic access token (a token you create in Snowsight for tools
-     like this one).
+  2. A way to sign in to that account: your Snowflake user and either browser
+     sign-in or a programmatic access token from Snowsight.
   3. A database your role can create and write to. Cortex Training keeps
      everything it creates for you there, such as training jobs and
      checkpoints. We recommend a dedicated one named {DEFAULT_DATABASE}.
@@ -87,11 +90,8 @@ _NEW_PROFILE_TITLE = "Let's create a new profile. You'll need:"
 
 _NEW_PROFILE = """\
   - your account's address, for example ORG-ACCOUNT.snowflakecomputing.com
-    (you can also paste the Snowsight URL from your browser),
-  - your Snowflake user name, and
-  - a programmatic access token. To create one in Snowsight, open your user
-    menu > Settings > Authentication > Programmatic access tokens >
-    Generate new token."""
+    (you can also paste the Snowsight URL from your browser), and
+  - your Snowflake user name."""
 
 _DATABASE_HELP = (
     "Cortex Training stores its training jobs and checkpoints in this database. "
@@ -128,6 +128,10 @@ class NotChecked(Exception):
     def __init__(self, profile: str) -> None:
         super().__init__(profile)
         self.profile = profile
+
+
+class EnablementPending(Exception):
+    """The new profile is saved and setup can resume after account enablement."""
 
 
 # How a profile signs in, judged from its settings alone.
@@ -173,6 +177,8 @@ def describe_profile(values: Mapping[str, Any]) -> ProfileHint:
         verdict, sign_in = NO_PROMPTS, "a key file (no prompts)"
     elif authenticator == "externalbrowser":
         verdict, sign_in = PROMPTS, "your browser (opens a browser window to sign in)"
+    elif authenticator == _BROWSER_AUTHENTICATOR.lower():
+        verdict, sign_in = PROMPTS, "Snowflake OAuth (may open a browser window to sign in)"
     elif authenticator == "username_password_mfa":
         verdict, sign_in = PROMPTS, "a password and MFA (asks you to approve each sign-in)"
     elif authenticator in ("", "snowflake") and values.get("password"):
@@ -259,6 +265,7 @@ class Check:
     missing: list[tuple[str, str]] | None = None
     error: str | None = None
     client: Any = None
+    enablement_pending: bool = False
 
     @property
     def usable(self) -> bool:
@@ -465,6 +472,16 @@ def _not_enabled(account: Any) -> str:
     return f"Cortex Training isn't enabled on account {account}"
 
 
+def _account_contact_message(client: Any) -> str:
+    try:
+        details = client._auth_provider._account_info()
+    except Exception:
+        return "  Contact your Snowflake account team. Could not retrieve the account details."
+    return "  Share these account details with your Snowflake contact.\n" + indent(
+        json.dumps(details, indent=2), "    "
+    )
+
+
 def _same(a: Any, b: Any) -> bool:
     return isinstance(a, str) and isinstance(b, str) and a.strip().casefold() == b.strip().casefold()
 
@@ -580,7 +597,28 @@ class _Login:
         host = self.p.ask("Account address or Snowsight URL", validate=validate_host)
         user = self.p.ask("Snowflake user")
         role = self.p.optional("Role (press Enter to use your default role)")
-        token = self.p.secret("Programmatic access token (hidden as you type)")
+        self.p.say()
+        use_browser = self.p.choose(
+            "How do you want to sign in?",
+            ["Programmatic access token", "Browser sign-in (Snowflake OAuth)"],
+            default=0,
+        ) == 1
+        if use_browser:
+            auth = {
+                "authenticator": _BROWSER_AUTHENTICATOR,
+                "oauth_scope": f"refresh_token session:role:{role}" if role else "refresh_token",
+                "oauth_enable_refresh_tokens": True,
+                "client_store_temporary_credential": True,
+            }
+        else:
+            self.p.say(
+                "To create a token in Snowsight, open your user menu > Settings > "
+                "Authentication > Programmatic access tokens > Generate new token."
+            )
+            auth = {
+                "authenticator": "PROGRAMMATIC_ACCESS_TOKEN",
+                "token": self.p.secret("Programmatic access token (hidden as you type)"),
+            }
         name = name or self._ask_new_name(DEFAULT_PROFILE)
         database = self._ask_database()
         schema = self._ask_schema()
@@ -591,8 +629,7 @@ class _Login:
                 "host": host,
                 "user": user,
                 "role": role,
-                "authenticator": "PROGRAMMATIC_ACCESS_TOKEN",
-                "token": token,
+                **auth,
                 "database": database,
                 "schema": schema,
             },
@@ -621,7 +658,9 @@ class _Login:
         result = Check(profile, database, schema)
         self.p.section(f"Checking profile {profile}...")
         try:
-            result.client = self.open_client(profile, database, schema)
+            # The Connector writes browser sign-in prompts to stdout.
+            with contextlib.redirect_stdout(self.p.stderr):
+                result.client = self.open_client(profile, database, schema)
         except Exception as exc:
             # The profile list shows this short form; the screen shows the whole
             # error, whose reason and next steps come after the first 160 characters.
@@ -641,7 +680,7 @@ class _Login:
         # account where it isn't enabled.
         result.error = self.service_error(result)
         if result.error:
-            self.p.say(f"  {self.s.bad(result.error)}")
+            self._show_service_error(result, result.error)
             return result
         # Capacity answering means the profile reaches Cortex Training on this account, not
         # that the role has every privilege an operation needs (see PRIVILEGE_NOTE).
@@ -658,20 +697,36 @@ class _Login:
 
     @staticmethod
     def service_error(check: Check) -> str | None:
-        """Return why Cortex Training can't be used with this profile, or None if it can."""
-        from cortex_training.client.core import _response_error_code
-
+        """Check whether Cortex Training can be used with this profile."""
         try:
             check.client.get_capacity()
-            return None
         except Exception as exc:
-            if database_missing(exc):
-                return None  # Cortex Training answered; only the database is missing.
-            code = _response_error_code(getattr(exc, "response", None))
+            return _Login._service_error(check, exc)
+        return None
+
+    @staticmethod
+    def _service_error(check: Check, exc: Exception) -> str | None:
+        """Describe a service failure and record whether the account needs enablement."""
+        from cortex_training.client.errors import read_server_error
+
+        if database_missing(exc):
+            return None  # Cortex Training answered; only the database is missing.
+        error = read_server_error(getattr(exc, "response", None))
+        check.enablement_pending = (
+            error is not None
+            and error.status == 403
+            and error.code == _NOT_ENABLED_CODE
+            and "not enabled for this account" in (error.message or "").casefold()
+        )
+        if check.enablement_pending:
             account = _profiles.read_profiles().get(check.profile, {}).get("account", "this account")
-            if code == _NOT_ENABLED_CODE:
-                return _not_enabled(account)
-            return f"Profile {check.profile} signs in, but Cortex Training didn't answer: {_error_line(exc)}"
+            return _not_enabled(account)
+        return f"Profile {check.profile} signs in, but Cortex Training didn't answer: {_error_line(exc)}"
+
+    def _show_service_error(self, check: Check, reason: str) -> None:
+        self.p.say(f"  {self.s.bad(reason)}")
+        if check.enablement_pending:
+            self.p.say(_account_contact_message(check.client))
 
     def same_identity(self, profile: str, role: str | None) -> list[str]:
         """Other profiles with a database that sign in as the same account, user, and role."""
@@ -726,20 +781,19 @@ class _Login:
             client = self.open_client(profile, database, schema)
         except Exception as exc:
             return CT_COULDNT_CHECK, f"couldn't sign in: {_first_line(exc)}", False
+        check = Check(profile, database, schema, client=client)
         try:
-            error = self.service_error(Check(profile, database, schema, client=client))
+            error = self.service_error(check)
+            if check.enablement_pending:
+                return CT_NOT_ENABLED, _account_contact_message(client), True
+            if error:
+                return CT_COULDNT_CHECK, _first_line(error), True
         finally:
             try:
                 client.close()
             except Exception:
                 pass
-        if error is None:
-            return CT_ENABLED, None, True
-        # Only service_error's own sentence: the service's message, which can say
-        # anything, now shows in the "didn't answer" reason.
-        if error.startswith(_not_enabled("")):
-            return CT_NOT_ENABLED, None, True
-        return CT_COULDNT_CHECK, _first_line(error), True
+        return CT_ENABLED, None, True
 
     def check_accounts(self, names: list[str], hints: Mapping[str, ProfileHint]) -> None:
         """Offer to check, once per account, which accounts have Cortex Training."""
@@ -784,6 +838,11 @@ class _Login:
         self.profile_failures = {
             profile: reason for _, _, failures in results.values() for profile, reason in failures.items()
         }
+        for account, (status, reason) in self.account_status.items():
+            if status == CT_NOT_ENABLED:
+                self.p.say(f"  {self.s.bad(_not_enabled(account))}")
+                if reason:
+                    self.p.say(reason)
         self.p.say()
 
     def _status_line(self, name: str, hint: ProfileHint, failed: Mapping[str, str]) -> str:
@@ -899,8 +958,7 @@ class _Login:
                 raise NotChecked(profile)
         check = self.check(profile)
         if check.error:
-            self.offer_delete(profile, signed_in=check.client is not None)
-            raise ProfileFailed(profile, check.error)
+            self._fail_profile(check, check.error)
         separate = self.offer_separate_database(profile, check)
         if separate is not None:
             return separate
@@ -937,7 +995,7 @@ class _Login:
     def fix_database(self, check: Check) -> Check:
         who = f"role {check.role}" if check.role else "your role"
         self.p.say()
-        if check.profile not in self.created_profiles:
+        if check.profile not in self.created_profiles and not _same(check.database, DEFAULT_DATABASE):
             for other in self.same_identity(check.profile, check.role):
                 database = self.profiles()[other]["database"]
                 if self._visible(check, database) and self.p.confirm(
@@ -961,6 +1019,8 @@ class _Login:
         self.p.say("Cortex Training can create it now by running:")
         for statement in statements:
             self.p.say(f"    {self.s.cyan(statement)}")
+        if ("database", check.database) in (check.missing or []) and _same(check.schema, DEFAULT_SCHEMA):
+            self.p.say(f"Snowflake creates the {DEFAULT_SCHEMA} schema with the database.")
         if not self.p.confirm("Run it?", default=False):
             raise LoginCancelled(
                 f"Database {check.database} doesn't exist yet. To create it yourself, run in Snowsight: {statements[0]}"
@@ -981,13 +1041,22 @@ class _Login:
         try:
             check.client.get_capacity()
         except Exception as exc:
-            reason = self.service_error(check) or (
+            reason = self._service_error(check, exc) or (
                 f"Cortex Training can't find database {check.database} or schema {check.schema} "
                 f"with profile {check.profile}: {_error_line(exc)}"
             )
-            self.p.say(f"  {self.s.bad(reason)}")
-            self.offer_delete(check.profile, signed_in=True)
-            raise ProfileFailed(check.profile, reason) from exc
+            self._show_service_error(check, reason)
+            self._fail_profile(check, reason)
+
+    def _fail_profile(self, check: Check, reason: str) -> None:
+        if check.enablement_pending and check.profile in self.created_profiles:
+            name = f"-- {check.profile}" if check.profile.startswith("-") else check.profile
+            command = self.s.cyan(f"cortex-training login {name}")
+            raise EnablementPending(
+                f"Kept profile {self.s.bold(check.profile)}. After Cortex Training is enabled, run:\n    {command}"
+            )
+        self.offer_delete(check.profile, signed_in=check.client is not None)
+        raise ProfileFailed(check.profile, reason)
 
     def offer_delete(self, profile: str, *, signed_in: bool) -> None:
         """Offer to delete a profile login saved this time that turned out not to work."""
@@ -995,7 +1064,11 @@ class _Login:
             return
         self.p.say()
         if not signed_in:
-            self.p.say("Please check the account, user, and PAT you entered.")
+            authenticator = str(self.profiles().get(profile, {}).get("authenticator", "")).strip().lower()
+            if authenticator in ("externalbrowser", _BROWSER_AUTHENTICATOR.lower()):
+                self.p.say("Please check the account and user you entered and try signing in through your browser again.")
+            else:
+                self.p.say("Please check the account, user, and PAT you entered.")
         if self.p.confirm(f"Delete profile {profile} for now?", default=True):
             _profiles.remove_profile(profile)
             self.created_profiles.remove(profile)
@@ -1091,6 +1164,10 @@ def run_login(
         stderr.write("\nlogin cancelled. Nothing more was changed.\n")
         _note_created(login, stderr)
         return 130
+    except EnablementPending as exc:
+        prompter.say()
+        prompter.say(str(exc))
+        return 1
     except (LoginCancelled, _picker.PickerError, _profiles.ProfileFileError) as exc:
         stderr.write(f"\n{style.bad(str(exc))}\n")
         _note_created(login, stderr)

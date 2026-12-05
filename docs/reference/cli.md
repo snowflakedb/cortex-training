@@ -9,7 +9,7 @@ below, such as `ct login` or `ct --job JOB_ID step`.
 
 ## Installation
 
-Requires Python 3.10+. Installing the package gives you the `cortex-training`
+Requires Python 3.11+. Installing the package gives you the `cortex-training`
 CLI, the `cortex-training tui` job dashboard, and the `cortex_training` Python SDK.
 
 This project uses [uv](https://docs.astral.sh/uv/); `pip` works in place of
@@ -85,6 +85,7 @@ cortex-training login training                # Use or create the profile "train
 cortex-training list                          # Use the profile login saved
 cortex-training --connection training list    # Use another profile for one command
 cortex-training status                        # Show where commands connect, and why
+cortex-training account-info                  # Query the current Snowflake account
 cortex-training --version                     # Show the installed version
 cortex-training skills install                # Give your coding agent the setup skill
 ```
@@ -193,7 +194,7 @@ cortex-training fwd-bwd --help
 
 ## Detailed Reference
 
-- [Connect with a profile](#connect-with-a-profile), [login](#login), and [environment variables](#environment-variables)
+- [Connect with a profile](#connect-with-a-profile), [login](#login), [account info](#account-info), and [environment variables](#environment-variables)
 - [Submit](#submit-a-job), [manage jobs](#manage-existing-jobs), [available models](#list-available-models), and [GPU capacity](#show-current-gpu-capacity)
 - [Forward-backward and optimizer steps](#run-a-forward-backward-smoke-test)
 - [Load checkpoints](#load-a-checkpoint-into-a-running-job) and [initialize sampling](#start-sampling-from-a-training-checkpoint)
@@ -357,29 +358,41 @@ cortex-training login training   # use or create the profile "training"
    it signs in (a token or key pair signs in without prompts; browser and MFA
    sign-ins stop to ask), its database, and its role. A profile without an
    account or user can't be picked. You can also create one from an account
-   host (a Snowsight URL also works), a user, an optional role, a
-   programmatic access token (typed hidden), a database, and a schema (Enter
-   keeps `PUBLIC`); new profiles default to the name `cortex-training`. Pick a profile on an account where Cortex Training is
-   enabled. Before listing, login offers to check which accounts have it by
+   host (a Snowsight URL also works), a user, an optional role, a database, and
+   a schema (Enter keeps `PUBLIC`). Choose **Browser sign-in (Snowflake OAuth)** to use
+   your browser or **Programmatic access token** (the default) to enter a
+   hidden token. New profiles default to the name `cortex-training`. Pick a
+   profile on an account where Cortex Training is enabled. Before listing,
+   login offers to check which accounts have it by
    signing in once to each account (read-only), using only profiles that sign
    in without prompts; it lists the accounts it would contact and asks first.
    Each profile then shows whether it connects to Cortex Training on its
    account (✓), whether the account doesn't have Cortex Training access (✗,
    can't be picked), or not checked yet (?). A ✓ means the profile connects,
    not that its role has every privilege an operation needs.
-   After you pick, login signs in and asks Cortex Training right away. If the
-   profile can't sign in, or Cortex Training isn't enabled on its account,
-   login says why and returns to the list before anything is created.
+   After you pick, login signs in and checks whether Cortex Training is enabled
+   before offering to create any database or schema.
+   When a check finds that Cortex Training isn't enabled, login shows the
+   account locator, organization name, and region to share with your Snowflake
+   contact.
    A profile you create is saved first, and login asks before signing in to
-   check it. If you say no, login uses it unchecked and says so. If the check
-   fails, login says why and offers to delete the new profile; it never
-   offers to delete a profile it didn't create.
+   check it. For a browser profile, that check starts Snowflake OAuth through
+   the Snowflake Python Connector (4.8.1 or later). The Connector can reuse the
+   sign-in when local credential storage is available. If you say no, login
+   uses the profile unchecked and says so. If the new profile signs in and the
+   account needs enablement, login keeps the Snowflake profile and exits with
+   code 1. Share the account details with your Snowflake contact. After
+   enablement, run the command shown, `cortex-training login NAME`, to resume
+   with the same profile. Other check failures can prompt you to delete a
+   newly created profile.
 3. It shows the database Cortex Training will keep jobs and checkpoints in (the
    profile's) and offers a separate one; `CORTEX_TRAINING_DB` is recommended.
-4. If that database is missing or the role can't access it, login offers
-   another profile with the same account, user, and role whose database works.
-   Otherwise it offers a new profile with the same sign-in and its own database,
-   and creates the database only after showing the SQL and asking.
+4. If `CORTEX_TRAINING_DB` is missing, login can create it for the same profile,
+   including on a retry after enablement. Snowflake creates the default
+   `PUBLIC` schema with the database. Login shows the SQL and asks before
+   running it. For an existing profile using a different database that the
+   role can't access, login offers another profile with the same account, user,
+   and role whose database works, or a new profile with a separate database.
 5. It checks the result with one more capacity request, then saves the profile
    name. The name is saved only when a profile passes, or when you chose not
    to check a new one.
@@ -477,6 +490,19 @@ with code 2.
 It reads only local files and the environment. To check that a profile works,
 run `cortex-training login NAME`. `cortex-training --version` prints the
 installed version.
+
+### Account Info
+
+```bash
+cortex-training account-info
+cortex-training --connection training account-info
+```
+
+`account-info` signs in with the Snowflake Python Connector and queries the
+current account. It requires a Snowflake connection profile. Use `--connection`
+to pick a profile, or use the one saved by `cortex-training login` or configured
+as the Snowflake default. The command prints a JSON object with `ACCOUNT_LOCATOR`,
+`ORGANIZATION_NAME`, and `REGION`.
 
 ### Agent Skill
 

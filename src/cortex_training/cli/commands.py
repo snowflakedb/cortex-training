@@ -484,6 +484,12 @@ def build_parser(
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    subparsers.add_parser(
+        "account-info",
+        help="Show the current Snowflake account locator, organization, and region.",
+        description="Query the current Snowflake account using a connection profile and print JSON.",
+    )
+
     submit = subparsers.add_parser(
         "submit",
         help="Submit a Cortex Training job from a CreateJob JSON file.",
@@ -1381,7 +1387,7 @@ def parse_args(
     if dry_run:
         return args
     args = _normalize_connection_args(args)
-    if args.use_connection_profile:
+    if args.use_connection_profile or args.command == "account-info":
         return args
     if not args.database:
         parser.error("provide --database or set CORTEX_TRAINING_DATABASE")
@@ -1816,6 +1822,28 @@ def _cmd_status(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int
     if getattr(stderr, "isatty", lambda: False)():
         stderr.write(line)
     _print_json(report, stdout, compact=args.compact, sort_keys=False)
+    return 0
+
+
+def _cmd_account_info(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int:
+    import snowflake.connector
+
+    from cortex_training.client.auth import _read_account_info
+
+    profile_error = "account-info requires a Snowflake connection profile. Use --connection NAME."
+    if not args.use_connection_profile or args._typed["host"] or args._typed["pat"]:
+        raise ValueError(profile_error)
+    profile = _picker_choice(args).profile
+    if profile is None:
+        raise ValueError(profile_error)
+
+    # Browser authentication writes prompts to stdout. Keep stdout available for JSON.
+    with (
+        contextlib.redirect_stdout(stderr),
+        contextlib.closing(snowflake.connector.connect(connection_name=profile)) as connection,
+    ):
+        row = _read_account_info(connection)
+    _print_json(row, stdout, compact=args.compact, sort_keys=False)
     return 0
 
 
@@ -2551,6 +2579,8 @@ def _run(
     stderr: TextIO | None = None,
 ) -> int:
     stderr = stderr or sys.stderr
+    if args.command == "account-info":
+        return _cmd_account_info(args, stdout, stderr)
     if args.command == "login":
         code = _cmd_login(args, stdin, stdout, stderr)
         _write_skill_update_note(stderr)
@@ -2684,7 +2714,7 @@ def main(
             and args.model_deployment_command == "create"
             and args.dry_run
         )
-        no_client = dry_run or args.command in ("login", "status", "skills")
+        no_client = dry_run or args.command in ("account-info", "login", "status", "skills")
         if client_factory is None and not no_client:
             cortex_training_client_cls = _load_cortex_training_client_class()
 

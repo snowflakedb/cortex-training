@@ -7,14 +7,16 @@ name = "cortex-training"
 version = "0.1.1"
 description = "Python SDK and command-line tools for Cortex Training"
 readme = "README.md"
-# 3.10 is the real floor: torch, safetensors and tenacity all require >=3.10,
-# and the package uses PEP 604 (`X | None`) annotations at runtime.
-requires-python = ">=3.10"
+# Snowflake Connector 4.8.1 requires Python 3.11 or later.
+requires-python = ">=3.11"
 license = {text = "Apache-2.0"}
 dependencies = [
     "requests>=2.28.0",
     "tenacity>=8.2.0",
-    "snowflake-connector-python>=3.17.0,<5",
+    "snowflake-connector-python>=4.8.1,<5",
+    # Requests can otherwise resolve urllib3 releases affected by CVE-2026-97687,
+    # CVE-2026-97688, and CVE-2026-97689.
+    "urllib3>=2.8.0",
     # Used directly to read and write Snowflake profile files (see _profiles.py);
     # the ranges stay within snowflake-connector-python's own requirements.
     "filelock>=3.10.0,<4",
