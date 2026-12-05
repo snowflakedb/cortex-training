@@ -9,7 +9,7 @@ below, such as `ct login` or `ct --job JOB_ID step`.
 
 ## Installation
 
-Requires Python 3.10+. Installing the package gives you the `cortex-training`
+Requires Python 3.11+. Installing the package gives you the `cortex-training`
 CLI, the `cortex-training tui` job dashboard, and the `cortex_training` Python SDK.
 
 This project uses [uv](https://docs.astral.sh/uv/); `pip` works in place of
@@ -377,7 +377,7 @@ cortex-training login training   # use or create the profile "training"
    contact.
    A profile you create is saved first, and login asks before signing in to
    check it. For a browser profile, that check starts Snowflake OAuth through
-   the Snowflake Python Connector (4.7.2 or later). The Connector can reuse the
+   the Snowflake Python Connector (4.8.1 or later). The Connector can reuse the
    sign-in when local credential storage is available. If you say no, login
    uses the profile unchecked and says so. If the new profile signs in and the
    account needs enablement, login keeps the Snowflake profile and exits with
