@@ -282,6 +282,7 @@ def test_validation_dates_match_completed_live_smokes():
         ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "standard/b300-inference-lora"): "2026-12-04",
         ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "standard/b300-training-lora"): "2026-12-04",
         ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "long/b300-inference-lora"): "2026-12-04",
+        ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "long/b300-training-lora"): "2026-12-04",
     }
 
 
