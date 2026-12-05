@@ -14,7 +14,8 @@ user see what it uses, confirm it works, and fix what doesn't.
 - **Never ask for, print, or store a token or password.** Don't read the
   `token`/`password` lines of `connections.toml` aloud or paste them anywhere.
 - **Run only these commands yourself:** `cortex-training --version`,
-  `cortex-training status`, and `cortex-training capacity`. All are read-only.
+  `cortex-training status`, `cortex-training account-info`, and
+  `cortex-training capacity`. All are read-only.
 - **Hand interactive commands to the user**, to run in their own terminal:
   `cortex-training login`, `cortex-training login NAME`, and
   `cortex-training login --convert-legacy-config FILE`. They ask questions and
@@ -58,6 +59,10 @@ It never signs in. It prints JSON with the same keys every time; read
 `cortex-training --connection NAME status`.
 
 ## Step 3: Confirm it connects
+
+`cortex-training account-info` signs in with a Snowflake connection profile and
+returns its `ACCOUNT_LOCATOR`, `ORGANIZATION_NAME`, and `REGION` as JSON. Use
+`cortex-training --connection NAME account-info` to check a specific profile.
 
 ```bash
 cortex-training capacity
