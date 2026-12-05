@@ -15,6 +15,7 @@
     "long/h200-inference-lora": null,
     "long/h200-training-full": "2026-10-23",
     "long/h200-training-lora": "2026-10-26",
+    "standard/b300-training-lora": "2026-12-04",
     "standard/h200-inference-lora": null,
     "standard/h200-training-full": "2026-10-23",
     "standard/h200-training-lora": "2026-10-26"
