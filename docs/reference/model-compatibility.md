@@ -6,8 +6,9 @@ context, GPU type, training or inference, and LoRA or full weights when the
 catalog has a job file for it. The table lists H200 support. Every Qwen and
 Nemotron model also has B300 files that match its H200 files, except
 `Qwen/Qwen3.6-35B-A3B`, which has no B300 LoRA files.
-`deepseek-ai/DeepSeek-V4.1-Flash-1017` has a standard-context B300 LoRA
-training file. Pick B300 files with `hardware=b300`. Treat GPU
+`deepseek-ai/DeepSeek-V4.1-Flash-1017` has B300 LoRA files; its long-context
+B300 training file uses 16 GPUs instead of 32. Pick B300 files with
+`hardware=b300`. Treat GPU
 counts and optimization values as starting points that might need adjustment
 for a specific workload.
 
