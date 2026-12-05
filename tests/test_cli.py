@@ -4384,6 +4384,61 @@ def _save_choice(profile):
     path.write_text(json.dumps({"profile": profile}))
 
 
+@pytest.mark.parametrize(
+    ("flags", "saved", "profile"),
+    [([], False, "default"), ([], True, "saved"), (["-c", "other"], True, "other")],
+)
+def test_account_info_queries_the_selected_profile(monkeypatch, flags, saved, profile):
+    import snowflake.connector
+
+    from cortex_training.cli import main
+
+    for name in (
+        "CORTEX_TRAINING_BASE_URL",
+        "CORTEX_TRAINING_CONFIG",
+        "CORTEX_TRAINING_CONNECTION",
+        "CORTEX_TRAINING_HOST",
+        "CORTEX_TRAINING_PAT",
+        "SNOWFLAKE_HOST",
+        "SNOWFLAKE_PAT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CORTEX_TRAINING_LOGIN_FILE", str(Path(os.environ["SNOWFLAKE_HOME"]) / "no-login.json"))
+    _write_profiles("default", "saved", "other")
+    if saved:
+        _save_choice("saved")
+    expected = {"ACCOUNT_LOCATOR": "LOCATOR", "ORGANIZATION_NAME": "ORG", "REGION": "REGION"}
+    connect = MagicMock()
+    connection = connect.return_value
+
+    def connect_with_prompt(**_kwargs):
+        print("Opening browser to sign in")
+        return connection
+
+    connect.side_effect = connect_with_prompt
+    cursor = connection.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = expected
+    monkeypatch.setattr(snowflake.connector, "connect", connect)
+    client_factory = MagicMock()
+    stdout, stderr = io.StringIO(), io.StringIO()
+
+    code = main(["--compact", *flags, "account-info"], client_factory=client_factory, stdout=stdout, stderr=stderr)
+
+    assert code == 0, stderr.getvalue()
+    assert stdout.getvalue() == json.dumps(expected, separators=(",", ":")) + "\n"
+    assert "Opening browser to sign in\n" in stderr.getvalue()
+    client_factory.assert_not_called()
+    connect.assert_called_once_with(connection_name=profile)
+    connection.cursor.assert_called_once_with(snowflake.connector.DictCursor)
+    query = cursor.execute.call_args.args[0]
+    assert " ".join(query.split()) == (
+        "SELECT CURRENT_ACCOUNT() AS ACCOUNT_LOCATOR, "
+        "CURRENT_ORGANIZATION_NAME() AS ORGANIZATION_NAME, CURRENT_REGION() AS REGION;"
+    )
+    connection.cursor.return_value.__exit__.assert_called_once()
+    connection.close.assert_called_once()
+
+
 def test_a_json_config_still_works_and_warns(tmp_path, monkeypatch):
     config = _write_config(tmp_path, {"host": "acme.snowflakecomputing.com", "pat": "tok", "database": "DB"})
     rc, seen, err = _connect(["--config", str(config)], monkeypatch)

@@ -85,6 +85,7 @@ cortex-training login training                # Use or create the profile "train
 cortex-training list                          # Use the profile login saved
 cortex-training --connection training list    # Use another profile for one command
 cortex-training status                        # Show where commands connect, and why
+cortex-training account-info                  # Query the current Snowflake account
 cortex-training --version                     # Show the installed version
 cortex-training skills install                # Give your coding agent the setup skill
 ```
@@ -193,7 +194,7 @@ cortex-training fwd-bwd --help
 
 ## Detailed Reference
 
-- [Connect with a profile](#connect-with-a-profile), [login](#login), and [environment variables](#environment-variables)
+- [Connect with a profile](#connect-with-a-profile), [login](#login), [account info](#account-info), and [environment variables](#environment-variables)
 - [Submit](#submit-a-job), [manage jobs](#manage-existing-jobs), [available models](#list-available-models), and [GPU capacity](#show-current-gpu-capacity)
 - [Forward-backward and optimizer steps](#run-a-forward-backward-smoke-test)
 - [Load checkpoints](#load-a-checkpoint-into-a-running-job) and [initialize sampling](#start-sampling-from-a-training-checkpoint)
@@ -477,6 +478,19 @@ with code 2.
 It reads only local files and the environment. To check that a profile works,
 run `cortex-training login NAME`. `cortex-training --version` prints the
 installed version.
+
+### Account Info
+
+```bash
+cortex-training account-info
+cortex-training --connection training account-info
+```
+
+`account-info` signs in with the Snowflake Python Connector and queries the
+current account. It requires a Snowflake connection profile. Use `--connection`
+to pick a profile, or use the one saved by `cortex-training login` or configured
+as the Snowflake default. The command prints a JSON object with `ACCOUNT_LOCATOR`,
+`ORGANIZATION_NAME`, and `REGION`.
 
 ### Agent Skill
 
