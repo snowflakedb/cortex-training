@@ -7,8 +7,12 @@
   },
   "architecture": "dense",
   "last_validated": {
+    "long/b300-inference-full": "2026-12-04",
+    "long/b300-training-full": "2026-12-04",
     "long/h200-inference-full": "2026-10-15",
     "long/h200-training-full": "2026-10-15",
+    "standard/b300-inference-full": "2026-12-04",
+    "standard/b300-training-full": "2026-12-04",
     "standard/h200-inference-full": null,
     "standard/h200-training-full": null
   }
