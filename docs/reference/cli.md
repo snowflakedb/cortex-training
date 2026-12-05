@@ -359,7 +359,7 @@ cortex-training login training   # use or create the profile "training"
    sign-ins stop to ask), its database, and its role. A profile without an
    account or user can't be picked. You can also create one from an account
    host (a Snowsight URL also works), a user, an optional role, a database, and
-   a schema (Enter keeps `PUBLIC`). Choose **Browser sign-in (SSO)** to use
+   a schema (Enter keeps `PUBLIC`). Choose **Browser sign-in (Snowflake OAuth)** to use
    your browser or **Programmatic access token** (the default) to enter a
    hidden token. New profiles default to the name `cortex-training`. Pick a
    profile on an account where Cortex Training is enabled. Before listing,
@@ -374,8 +374,9 @@ cortex-training login training   # use or create the profile "training"
    profile can't sign in, or Cortex Training isn't enabled on its account,
    login says why and returns to the list before anything is created.
    A profile you create is saved first, and login asks before signing in to
-   check it. For a browser profile, that check starts browser sign-in through
-   the Snowflake Python Connector. If you say no, login uses the profile
+   check it. For a browser profile, that check starts Snowflake OAuth through
+   the Snowflake Python Connector. The Connector can reuse the sign-in when
+   local credential storage is available. If you say no, login uses the profile
    unchecked and says so. If the check fails, login says why and offers to
    delete the new profile; it never
    offers to delete a profile it didn't create.

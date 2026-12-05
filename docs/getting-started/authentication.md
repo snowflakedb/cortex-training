@@ -2,8 +2,10 @@
 
 Cortex Training can authenticate through browser sign-in or a Snowflake
 programmatic access token (PAT). For browser sign-in, run
-`cortex-training login`, create a profile, and choose **Browser sign-in (SSO)**.
+`cortex-training login`, create a profile, and choose **Browser sign-in
+(Snowflake OAuth)**.
 When prompted to check the profile, press Enter to start browser sign-in.
+This uses [Snowflake OAuth for local applications](https://docs.snowflake.com/en/user-guide/oauth-local-applications).
 
 To use a PAT, create one in Snowsight and then configure the client as shown below.
 

@@ -53,6 +53,7 @@ from cortex_training import _profiles
 DEFAULT_PROFILE = "cortex-training"
 DEFAULT_DATABASE = _picker.DEFAULT_DATABASE
 DEFAULT_SCHEMA = _picker.DEFAULT_SCHEMA
+_BROWSER_AUTHENTICATOR = "OAUTH_AUTHORIZATION_CODE"
 
 # Cortex Training's error codes for the capacity check made right after sign-in.
 _NOT_ENABLED_CODE = "517600"  # HTTP 403: the API is not enabled for this account
@@ -170,6 +171,8 @@ def describe_profile(values: Mapping[str, Any]) -> ProfileHint:
         verdict, sign_in = NO_PROMPTS, "a key file (no prompts)"
     elif authenticator == "externalbrowser":
         verdict, sign_in = PROMPTS, "your browser (opens a browser window to sign in)"
+    elif authenticator == _BROWSER_AUTHENTICATOR.lower():
+        verdict, sign_in = PROMPTS, "Snowflake OAuth (may open a browser window to sign in)"
     elif authenticator == "username_password_mfa":
         verdict, sign_in = PROMPTS, "a password and MFA (asks you to approve each sign-in)"
     elif authenticator in ("", "snowflake") and values.get("password"):
@@ -580,16 +583,25 @@ class _Login:
         self.p.say()
         use_browser = self.p.choose(
             "How do you want to sign in?",
-            ["Programmatic access token", "Browser sign-in (SSO)"],
+            ["Programmatic access token", "Browser sign-in (Snowflake OAuth)"],
             default=0,
         ) == 1
-        token = None
-        if not use_browser:
+        if use_browser:
+            auth = {
+                "authenticator": _BROWSER_AUTHENTICATOR,
+                "oauth_scope": f"refresh_token session:role:{role}" if role else "refresh_token",
+                "oauth_enable_refresh_tokens": True,
+                "client_store_temporary_credential": True,
+            }
+        else:
             self.p.say(
                 "To create a token in Snowsight, open your user menu > Settings > "
                 "Authentication > Programmatic access tokens > Generate new token."
             )
-            token = self.p.secret("Programmatic access token (hidden as you type)")
+            auth = {
+                "authenticator": "PROGRAMMATIC_ACCESS_TOKEN",
+                "token": self.p.secret("Programmatic access token (hidden as you type)"),
+            }
         name = name or self._ask_new_name(DEFAULT_PROFILE)
         database = self._ask_database()
         schema = self._ask_schema()
@@ -600,8 +612,7 @@ class _Login:
                 "host": host,
                 "user": user,
                 "role": role,
-                "authenticator": "externalbrowser" if use_browser else "PROGRAMMATIC_ACCESS_TOKEN",
-                "token": token,
+                **auth,
                 "database": database,
                 "schema": schema,
             },
@@ -1007,7 +1018,7 @@ class _Login:
         self.p.say()
         if not signed_in:
             authenticator = str(self.profiles().get(profile, {}).get("authenticator", "")).strip().lower()
-            if authenticator == "externalbrowser":
+            if authenticator in ("externalbrowser", _BROWSER_AUTHENTICATOR.lower()):
                 self.p.say("Please check the account and user you entered and try signing in through your browser again.")
             else:
                 self.p.say("Please check the account, user, and PAT you entered.")

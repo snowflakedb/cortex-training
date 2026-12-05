@@ -176,33 +176,41 @@ def test_a_new_user_creates_a_pat_profile(isolated):
     assert all(client.closed for client in world.opened)
 
 
-@pytest.mark.parametrize("check_now", ["", "n"])
-def test_login_creates_a_browser_profile_without_a_token(capsys, monkeypatch, check_now):
+@pytest.mark.parametrize(
+    ("role", "scope", "check_now"),
+    [("", "refresh_token", ""), ("TRAINER", "refresh_token session:role:TRAINER", "n")],
+)
+def test_login_creates_a_browser_profile_without_a_token(capsys, monkeypatch, role, scope, check_now):
     world = World(databases={"CORTEX_TRAINING_DB"})
     open_client = world.open
 
     def sign_in(profile, database, schema):
-        assert _profiles.read_profiles()[profile]["authenticator"] == "externalbrowser"
+        assert _profiles.read_profiles()[profile]["authenticator"] == "OAUTH_AUTHORIZATION_CODE"
         print("Opening browser to sign in")
         return open_client(profile, database, schema)
 
     monkeypatch.setattr(world, "open", sign_in)
     code, summary, err = login(
         world,
-        ["ACCOUNT.snowflakecomputing.com", "ME", "", "2", "", "", check_now],
+        ["ACCOUNT.snowflakecomputing.com", "ME", role, "2", "", "", check_now],
         name="abc-123",
     )
     assert code == 0, err
-    assert _profiles.read_profiles()["abc-123"] == {
+    profile = _profiles.read_profiles()["abc-123"]
+    assert profile.pop("role", None) == (role or None)
+    assert profile == {
         "account": "ACCOUNT",
         "host": "ACCOUNT.snowflakecomputing.com",
         "user": "ME",
-        "authenticator": "externalbrowser",
+        "authenticator": "OAUTH_AUTHORIZATION_CODE",
+        "oauth_scope": scope,
+        "oauth_enable_refresh_tokens": True,
+        "client_store_temporary_credential": True,
         "database": "CORTEX_TRAINING_DB",
         "schema": "PUBLIC",
     }
     assert config() == {"profile": "abc-123"}
-    assert "Browser sign-in (SSO)" in err
+    assert "Browser sign-in (Snowflake OAuth)" in err
     assert "hidden as you type" not in err
     assert summary["checked"] is (check_now == "")
     assert ("Opening browser to sign in\n" in err) is summary["checked"]
@@ -749,6 +757,7 @@ def test_the_cli_runs_the_new_login(monkeypatch, isolated):
         ({"account": "A", "user": "U", "authenticator": "SNOWFLAKE_JWT"}, "Signs in without prompts", "a key file (no prompts)"),
         ({"account": "A", "user": "U", "private_key_file": "/k.p8"}, "Signs in without prompts", "a key file"),
         ({"account": "A", "user": "U", "authenticator": "externalbrowser"}, "Signs in with a prompt", "opens a browser window"),
+        ({"account": "A", "user": "U", "authenticator": "OAUTH_AUTHORIZATION_CODE"}, "Signs in with a prompt", "Snowflake OAuth"),
         ({"account": "A", "user": "U", "authenticator": "username_password_mfa", "password": "p"}, "Signs in with a prompt", "approve each sign-in"),
         ({"account": "A", "user": "U", "password": "p"}, "Sign-in unclear", "saved by `snow connection add`"),
         ({"account": "A", "user": "U", "token": "t"}, "Likely won't sign in", "Snowflake will ignore it"),
