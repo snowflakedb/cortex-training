@@ -1,11 +1,11 @@
 # Authentication
 
-Cortex Training authenticates through a Snowflake Programmatic Access Token
-(PAT). This page walks you through two steps:
+Cortex Training can authenticate through browser sign-in or a Snowflake
+programmatic access token (PAT). For browser sign-in, run
+`cortex-training login`, create a profile, and choose **Browser sign-in (SSO)**.
+When prompted to check the profile, press Enter to start browser sign-in.
 
-1. **Create a PAT** — required regardless of which configuration method you use
-2. **Configure the client** — pick one of the methods below to supply your PAT.
-   `cortex-training login` (recommended) also sets up the database
+To use a PAT, create one in Snowsight and then configure the client as shown below.
 
 ## Step 1: Create a PAT
 
@@ -54,9 +54,9 @@ across all Snowflake tools. The easiest way to set one up is to run:
 cortex-training login
 ```
 
-It asks for the account, user, role and PAT, checks that the profile connects
-to Cortex Training, and saves it as the one to use. It prints the files it
-writes.
+Choose **Programmatic access token** when creating a profile with a PAT. Login
+asks for the account, user, optional role, token, database, and schema. It
+offers to check the connection and prints the files it writes.
 
 To write the profile yourself instead, add it to `connections.toml` in your
 [Snowflake folder](#the-snowflake-folder), usually

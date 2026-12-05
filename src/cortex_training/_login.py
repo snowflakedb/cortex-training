@@ -32,6 +32,7 @@ color in a terminal; a JSON summary goes to stdout only when it is piped.
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 import json
 import os
@@ -68,9 +69,8 @@ _INTRO_TITLE = "Let's connect Cortex Training to your Snowflake account."
 _INTRO = f"""\
 Cortex Training needs three things:
   1. A Snowflake account with Cortex Training enabled.
-  2. A way to sign in to that account: your Snowflake user, a role, and a
-     programmatic access token (a token you create in Snowsight for tools
-     like this one).
+  2. A way to sign in to that account: your Snowflake user and either browser
+     sign-in or a programmatic access token from Snowsight.
   3. A database your role can create and write to. Cortex Training keeps
      everything it creates for you there, such as training jobs and
      checkpoints. We recommend a dedicated one named {DEFAULT_DATABASE}.
@@ -87,11 +87,8 @@ _NEW_PROFILE_TITLE = "Let's create a new profile. You'll need:"
 
 _NEW_PROFILE = """\
   - your account's address, for example ORG-ACCOUNT.snowflakecomputing.com
-    (you can also paste the Snowsight URL from your browser),
-  - your Snowflake user name, and
-  - a programmatic access token. To create one in Snowsight, open your user
-    menu > Settings > Authentication > Programmatic access tokens >
-    Generate new token."""
+    (you can also paste the Snowsight URL from your browser), and
+  - your Snowflake user name."""
 
 _DATABASE_HELP = (
     "Cortex Training stores its training jobs and checkpoints in this database. "
@@ -580,7 +577,19 @@ class _Login:
         host = self.p.ask("Account address or Snowsight URL", validate=validate_host)
         user = self.p.ask("Snowflake user")
         role = self.p.optional("Role (press Enter to use your default role)")
-        token = self.p.secret("Programmatic access token (hidden as you type)")
+        self.p.say()
+        use_browser = self.p.choose(
+            "How do you want to sign in?",
+            ["Programmatic access token", "Browser sign-in (SSO)"],
+            default=0,
+        ) == 1
+        token = None
+        if not use_browser:
+            self.p.say(
+                "To create a token in Snowsight, open your user menu > Settings > "
+                "Authentication > Programmatic access tokens > Generate new token."
+            )
+            token = self.p.secret("Programmatic access token (hidden as you type)")
         name = name or self._ask_new_name(DEFAULT_PROFILE)
         database = self._ask_database()
         schema = self._ask_schema()
@@ -591,7 +600,7 @@ class _Login:
                 "host": host,
                 "user": user,
                 "role": role,
-                "authenticator": "PROGRAMMATIC_ACCESS_TOKEN",
+                "authenticator": "externalbrowser" if use_browser else "PROGRAMMATIC_ACCESS_TOKEN",
                 "token": token,
                 "database": database,
                 "schema": schema,
@@ -621,7 +630,9 @@ class _Login:
         result = Check(profile, database, schema)
         self.p.section(f"Checking profile {profile}...")
         try:
-            result.client = self.open_client(profile, database, schema)
+            # The Connector writes browser sign-in prompts to stdout.
+            with contextlib.redirect_stdout(self.p.stderr):
+                result.client = self.open_client(profile, database, schema)
         except Exception as exc:
             # The profile list shows this short form; the screen shows the whole
             # error, whose reason and next steps come after the first 160 characters.
@@ -995,7 +1006,11 @@ class _Login:
             return
         self.p.say()
         if not signed_in:
-            self.p.say("Please check the account, user, and PAT you entered.")
+            authenticator = str(self.profiles().get(profile, {}).get("authenticator", "")).strip().lower()
+            if authenticator == "externalbrowser":
+                self.p.say("Please check the account and user you entered and try signing in through your browser again.")
+            else:
+                self.p.say("Please check the account, user, and PAT you entered.")
         if self.p.confirm(f"Delete profile {profile} for now?", default=True):
             _profiles.remove_profile(profile)
             self.created_profiles.remove(profile)

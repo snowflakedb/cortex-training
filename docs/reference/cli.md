@@ -358,10 +358,12 @@ cortex-training login training   # use or create the profile "training"
    it signs in (a token or key pair signs in without prompts; browser and MFA
    sign-ins stop to ask), its database, and its role. A profile without an
    account or user can't be picked. You can also create one from an account
-   host (a Snowsight URL also works), a user, an optional role, a
-   programmatic access token (typed hidden), a database, and a schema (Enter
-   keeps `PUBLIC`); new profiles default to the name `cortex-training`. Pick a profile on an account where Cortex Training is
-   enabled. Before listing, login offers to check which accounts have it by
+   host (a Snowsight URL also works), a user, an optional role, a database, and
+   a schema (Enter keeps `PUBLIC`). Choose **Browser sign-in (SSO)** to use
+   your browser or **Programmatic access token** (the default) to enter a
+   hidden token. New profiles default to the name `cortex-training`. Pick a
+   profile on an account where Cortex Training is enabled. Before listing,
+   login offers to check which accounts have it by
    signing in once to each account (read-only), using only profiles that sign
    in without prompts; it lists the accounts it would contact and asks first.
    Each profile then shows whether it connects to Cortex Training on its
@@ -372,8 +374,10 @@ cortex-training login training   # use or create the profile "training"
    profile can't sign in, or Cortex Training isn't enabled on its account,
    login says why and returns to the list before anything is created.
    A profile you create is saved first, and login asks before signing in to
-   check it. If you say no, login uses it unchecked and says so. If the check
-   fails, login says why and offers to delete the new profile; it never
+   check it. For a browser profile, that check starts browser sign-in through
+   the Snowflake Python Connector. If you say no, login uses the profile
+   unchecked and says so. If the check fails, login says why and offers to
+   delete the new profile; it never
    offers to delete a profile it didn't create.
 3. It shows the database Cortex Training will keep jobs and checkpoints in (the
    profile's) and offers a separate one; `CORTEX_TRAINING_DB` is recommended.
