@@ -22,7 +22,8 @@ user see what it uses, confirm it works, and fix what doesn't.
   can take a token as hidden input.
   When creating a new profile, the default **Quick setup** uses browser
   sign-in (Snowflake OAuth), checks the profile, and summarizes the settings.
-  **Advanced setup** lets the user customize the settings or use a token.
+  **Advanced setup (custom settings / PAT auth)** lets the user customize the
+  settings or use a programmatic access token.
 - **Don't edit `connections.toml` or `config.json`** unless the user explicitly
   asks; show the change instead.
 - **Don't create databases or grant privileges.** Show the SQL for an account

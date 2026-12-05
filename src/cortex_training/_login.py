@@ -600,7 +600,10 @@ class _Login:
         self.p.say()
         quick = self.p.choose(
             "How do you want to set up Cortex Training?",
-            ["Quick setup (browser sign-in and default settings)", "Advanced setup (custom settings)"],
+            [
+                "Quick setup (browser sign-in and default settings)",
+                "Advanced setup (custom settings / PAT auth)",
+            ],
             default=0,
         ) == 0
         role = None
