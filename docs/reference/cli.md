@@ -378,18 +378,17 @@ cortex-training login training   # use or create the profile "training"
    After you pick, login signs in and checks whether Cortex Training is enabled
    before offering to create any database or schema.
    When a check finds that Cortex Training isn't enabled, login shows the
-   account locator, organization name, and region to share with your Snowflake
-   contact.
+   account locator, organization name, and region. Email these details to
+   `cortex-training@snowflake.com` to request activation.
    A new profile is saved before login checks it. For a browser profile, the
    check starts Snowflake OAuth through the Snowflake Python Connector (4.8.1
    or later). The Connector can reuse the sign-in when local credential
    storage is available. If you skip the check in Advanced setup, login
    uses the profile unchecked and says so. If the new profile signs in and the
    account needs enablement, login keeps the Snowflake profile and exits with
-   code 1. Share the account details with your Snowflake contact. After
-   enablement, run the command shown, `cortex-training login NAME`, to resume
-   with the same profile. Other check failures can prompt you to delete a
-   newly created profile.
+   code 1. After activation, run the command shown, `cortex-training login NAME`,
+   to resume with the same profile. Other check failures can prompt you to
+   delete a newly created profile.
 3. It shows the database Cortex Training will keep jobs and checkpoints in (the
    profile's) and offers a separate one; `CORTEX_TRAINING_DB` is recommended.
 4. If `CORTEX_TRAINING_DB` is missing, login can create it for the same profile,

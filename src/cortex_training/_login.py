@@ -477,7 +477,7 @@ def _account_contact_message(client: Any) -> str:
         details = client._auth_provider._account_info()
     except Exception:
         return "  Contact your Snowflake account team. Could not retrieve the account details."
-    return "  Share these account details with your Snowflake contact.\n" + indent(
+    return "  Email these account details to cortex-training@snowflake.com to request activation.\n" + indent(
         json.dumps(details, indent=2), "    "
     )
 

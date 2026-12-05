@@ -640,7 +640,7 @@ def test_login_resumes_a_saved_browser_profile_after_enablement(isolated, monkey
     if query_fails:
         assert "Could not retrieve the account details" in err
     else:
-        assert "Share these account details with your Snowflake contact" in err
+        assert "Email these account details to cortex-training@snowflake.com to request activation." in err
         report = err[err.index("{"):err.index("}") + 1]
         assert json.loads(report) == details
     connect.assert_called_once_with(connection_name="browser")
@@ -1088,7 +1088,7 @@ def test_checking_shows_each_accounts_status_and_signs_in_once_per_account(isola
     assert status(err, "alpha") == "✓ Connects to Cortex Training on ACME-ALPHA"
     assert status(err, "alpha2") == "✓ Connects to Cortex Training on ACME-ALPHA"
     assert status(err, "beta") == "✗ ACME-BETA doesn't have Cortex Training access"
-    assert "Share these account details with your Snowflake contact" in err
+    assert "Email these account details to cortex-training@snowflake.com to request activation." in err
     assert '"ACCOUNT_LOCATOR": "LOCATOR"' in err
     auth._account_info.assert_called_once_with()
     assert status(err, "desk") == "? Cortex Training not checked yet; checked when you pick it"

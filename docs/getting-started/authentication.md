@@ -6,9 +6,10 @@ programmatic access token (PAT). For browser sign-in, run
 prompted. The profile check starts browser sign-in automatically.
 This uses [Snowflake OAuth for local applications](https://docs.snowflake.com/en/user-guide/oauth-local-applications).
 
-If your account needs Cortex Training enablement, share the account details
-shown by login with your Snowflake contact. After enablement, run the
-`cortex-training login NAME` command shown to resume with your saved profile.
+If your account needs Cortex Training enablement, email the account details
+shown by login to `cortex-training@snowflake.com` to request activation. After
+activation, run the `cortex-training login NAME` command shown to resume with
+your saved profile.
 If the default database is missing, login offers to create it. Snowflake
 creates the `PUBLIC` schema with the database.
 
