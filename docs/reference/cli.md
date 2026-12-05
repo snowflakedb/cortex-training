@@ -358,10 +358,15 @@ cortex-training login training   # use or create the profile "training"
    it signs in (a token or key pair signs in without prompts; browser and MFA
    sign-ins stop to ask), its database, and its role. A profile without an
    account or user can't be picked. You can also create one from an account
-   host (a Snowsight URL also works), a user, an optional role, a database, and
-   a schema (Enter keeps `PUBLIC`). Choose **Browser sign-in (Snowflake OAuth)** to use
-   your browser or **Programmatic access token** (the default) to enter a
-   hidden token. New profiles default to the name `cortex-training`. Pick a
+   host (a Snowsight URL also works) and a Snowflake user. **Quick setup** is
+   the default. It uses browser sign-in, your default Snowflake role, and
+   `CORTEX_TRAINING_DB.PUBLIC`. It names the profile `cortex-training` or
+   adds a numeric suffix if that name is taken. If you ran
+   `cortex-training login NAME`, it uses that name. Quick setup checks the
+   profile automatically and prints the choices at the end. Choose
+   **Advanced setup** to select your role,
+   sign-in method (a programmatic access token or browser sign-in), profile
+   name, database, schema, and whether to check the profile now. Pick a
    profile on an account where Cortex Training is enabled. Before listing,
    login offers to check which accounts have it by
    signing in once to each account (read-only), using only profiles that sign
@@ -375,10 +380,10 @@ cortex-training login training   # use or create the profile "training"
    When a check finds that Cortex Training isn't enabled, login shows the
    account locator, organization name, and region to share with your Snowflake
    contact.
-   A profile you create is saved first, and login asks before signing in to
-   check it. For a browser profile, that check starts Snowflake OAuth through
-   the Snowflake Python Connector (4.8.1 or later). The Connector can reuse the
-   sign-in when local credential storage is available. If you say no, login
+   A new profile is saved before login checks it. For a browser profile, the
+   check starts Snowflake OAuth through the Snowflake Python Connector (4.8.1
+   or later). The Connector can reuse the sign-in when local credential
+   storage is available. If you skip the check in Advanced setup, login
    uses the profile unchecked and says so. If the new profile signs in and the
    account needs enablement, login keeps the Snowflake profile and exits with
    code 1. Share the account details with your Snowflake contact. After

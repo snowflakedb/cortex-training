@@ -498,6 +498,7 @@ class _Login:
         self.s = prompter.style
         self.open_client = open_client
         self.created_profiles: list[str] = []
+        self.quick_profiles: set[str] = set()
         # Profiles login saved this time and already asked to check.
         self.check_asked: set[str] = set()
         self.created_database = False
@@ -596,13 +597,22 @@ class _Login:
         self.p.say()
         host = self.p.ask("Account address or Snowsight URL", validate=validate_host)
         user = self.p.ask("Snowflake user")
-        role = self.p.optional("Role (press Enter to use your default role)")
         self.p.say()
-        use_browser = self.p.choose(
-            "How do you want to sign in?",
-            ["Programmatic access token", "Browser sign-in (Snowflake OAuth)"],
+        quick = self.p.choose(
+            "How do you want to set up Cortex Training?",
+            ["Quick setup (browser sign-in and default settings)", "Advanced setup (custom settings)"],
             default=0,
-        ) == 1
+        ) == 0
+        role = None
+        use_browser = True
+        if not quick:
+            role = self.p.optional("Role (press Enter to use your default role)")
+            self.p.say()
+            use_browser = self.p.choose(
+                "How do you want to sign in?",
+                ["Programmatic access token", "Browser sign-in (Snowflake OAuth)"],
+                default=0,
+            ) == 1
         if use_browser:
             auth = {
                 "authenticator": _BROWSER_AUTHENTICATOR,
@@ -619,9 +629,12 @@ class _Login:
                 "authenticator": "PROGRAMMATIC_ACCESS_TOKEN",
                 "token": self.p.secret("Programmatic access token (hidden as you type)"),
             }
-        name = name or self._ask_new_name(DEFAULT_PROFILE)
-        database = self._ask_database()
-        schema = self._ask_schema()
+        if quick:
+            name = name or self._unused_name(DEFAULT_PROFILE)
+            database, schema = DEFAULT_DATABASE, DEFAULT_SCHEMA
+        else:
+            name = name or self._ask_new_name(DEFAULT_PROFILE)
+            database, schema = self._ask_database(), self._ask_schema()
         self._write(
             name,
             {
@@ -634,7 +647,21 @@ class _Login:
                 "schema": schema,
             },
         )
+        if quick:
+            self.quick_profiles.add(name)
         return name
+
+    def show_quick_summary(self, profile: str, check_status: str) -> None:
+        if profile not in self.quick_profiles:
+            return
+        self.p.say()
+        self.p.say(self.s.bold("Quick setup summary"))
+        self.p.say(f"  Profile: {profile}")
+        self.p.say("  Sign-in: Browser sign-in (Snowflake OAuth)")
+        self.p.say("  Role: Your default Snowflake role")
+        self.p.say(f"  Database: {DEFAULT_DATABASE}")
+        self.p.say(f"  Schema: {DEFAULT_SCHEMA}")
+        self.p.say(f"  Profile check: {check_status}")
 
     def copy_profile(self, base: str) -> str:
         """Create a profile with ``base``'s sign-in and its own database."""
@@ -947,10 +974,10 @@ class _Login:
     def settle(self, profile: str) -> Check:
         """Check ``profile`` and resolve an unusable database; return the final, usable check.
 
-        A profile login just saved is checked only if the user agrees; otherwise
-        this raises :class:`NotChecked`.
+        Quick setup checks the new profile automatically. Other new profiles
+        are checked only if the user agrees; otherwise this raises :class:`NotChecked`.
         """
-        if profile in self.created_profiles and profile not in self.check_asked:
+        if profile in self.created_profiles and profile not in self.quick_profiles and profile not in self.check_asked:
             self.check_asked.add(profile)
             self.p.say()
             self.p.say(_CHECK_NEW_PROFILE)
@@ -1165,6 +1192,7 @@ def run_login(
         _note_created(login, stderr)
         return 130
     except EnablementPending as exc:
+        login.show_quick_summary(profile, "Waiting for Cortex Training enablement")
         prompter.say()
         prompter.say(str(exc))
         return 1
@@ -1186,6 +1214,7 @@ def run_login(
     else:
         prompter.say(style.green(style.bold("You're all set.")) + f" Cortex Training will use profile {style.bold(chosen)}.")
         prompter.say(style.dim(f"(Saved in {_home(saved)}.)"))
+        login.show_quick_summary(chosen, "Passed")
         prompter.say()
         prompter.say(f"Try it:  {style.cyan('cortex-training capacity')}")
     prompter.say()

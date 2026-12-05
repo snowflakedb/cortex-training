@@ -20,9 +20,9 @@ user see what it uses, confirm it works, and fix what doesn't.
   `cortex-training login`, `cortex-training login NAME`, and
   `cortex-training login --convert-legacy-config FILE`. They ask questions and
   can take a token as hidden input.
-  When creating a new profile, the user can choose **Browser sign-in
-  (Snowflake OAuth)**.
-  The profile check then starts browser sign-in.
+  When creating a new profile, the default **Quick setup** uses browser
+  sign-in (Snowflake OAuth), checks the profile, and summarizes the settings.
+  **Advanced setup** lets the user customize the settings or use a token.
 - **Don't edit `connections.toml` or `config.json`** unless the user explicitly
   asks; show the change instead.
 - **Don't create databases or grant privileges.** Show the SQL for an account
