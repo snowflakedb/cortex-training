@@ -7,6 +7,12 @@ programmatic access token (PAT). For browser sign-in, run
 When prompted to check the profile, press Enter to start browser sign-in.
 This uses [Snowflake OAuth for local applications](https://docs.snowflake.com/en/user-guide/oauth-local-applications).
 
+If your account needs Cortex Training enablement, share the account details
+shown by login with your Snowflake contact. After enablement, run the
+`cortex-training login NAME` command shown to resume with your saved profile.
+If the default database is missing, login offers to create it. Snowflake
+creates the `PUBLIC` schema with the database.
+
 To use a PAT, create one in Snowsight and then configure the client as shown below.
 
 ## Step 1: Create a PAT

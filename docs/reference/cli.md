@@ -370,22 +370,29 @@ cortex-training login training   # use or create the profile "training"
    account (✓), whether the account doesn't have Cortex Training access (✗,
    can't be picked), or not checked yet (?). A ✓ means the profile connects,
    not that its role has every privilege an operation needs.
-   After you pick, login signs in and asks Cortex Training right away. If the
-   profile can't sign in, or Cortex Training isn't enabled on its account,
-   login says why and returns to the list before anything is created.
+   After you pick, login signs in and checks whether Cortex Training is enabled
+   before offering to create any database or schema.
+   When a check finds that Cortex Training isn't enabled, login shows the
+   account locator, organization name, and region to share with your Snowflake
+   contact.
    A profile you create is saved first, and login asks before signing in to
    check it. For a browser profile, that check starts Snowflake OAuth through
-   the Snowflake Python Connector. The Connector can reuse the sign-in when
-   local credential storage is available. If you say no, login uses the profile
-   unchecked and says so. If the check fails, login says why and offers to
-   delete the new profile; it never
-   offers to delete a profile it didn't create.
+   the Snowflake Python Connector (4.7.2 or later). The Connector can reuse the
+   sign-in when local credential storage is available. If you say no, login
+   uses the profile unchecked and says so. If the new profile signs in and the
+   account needs enablement, login keeps the Snowflake profile and exits with
+   code 1. Share the account details with your Snowflake contact. After
+   enablement, run the command shown, `cortex-training login NAME`, to resume
+   with the same profile. Other check failures can prompt you to delete a
+   newly created profile.
 3. It shows the database Cortex Training will keep jobs and checkpoints in (the
    profile's) and offers a separate one; `CORTEX_TRAINING_DB` is recommended.
-4. If that database is missing or the role can't access it, login offers
-   another profile with the same account, user, and role whose database works.
-   Otherwise it offers a new profile with the same sign-in and its own database,
-   and creates the database only after showing the SQL and asking.
+4. If `CORTEX_TRAINING_DB` is missing, login can create it for the same profile,
+   including on a retry after enablement. Snowflake creates the default
+   `PUBLIC` schema with the database. Login shows the SQL and asks before
+   running it. For an existing profile using a different database that the
+   role can't access, login offers another profile with the same account, user,
+   and role whose database works, or a new profile with a separate database.
 5. It checks the result with one more capacity request, then saves the profile
    name. The name is saved only when a profile passes, or when you chose not
    to check a new one.

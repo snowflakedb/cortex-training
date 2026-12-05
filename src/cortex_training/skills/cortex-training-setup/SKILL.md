@@ -75,6 +75,12 @@ Read-only. JSON with `capacity_by_hardware` means the profile signs in and
 Cortex Training is enabled on the account. On an error, find it in
 [troubleshooting.md](troubleshooting.md).
 
+If login saves a new profile for an account awaiting enablement, ask the user
+to share the account details it prints with their Snowflake contact. Once
+enabled, they can run the displayed `cortex-training login NAME` command. If
+the default database is missing, login shows the SQL and asks before creating
+it. The database comes with the `PUBLIC` schema.
+
 ## Step 4: Can the role create jobs?
 
 That check runs in `cortex-training login`. Ask the user to run

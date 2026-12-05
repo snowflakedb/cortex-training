@@ -1828,6 +1828,8 @@ def _cmd_status(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int
 def _cmd_account_info(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int:
     import snowflake.connector
 
+    from cortex_training.client.auth import _read_account_info
+
     profile_error = "account-info requires a Snowflake connection profile. Use --connection NAME."
     if not args.use_connection_profile or args._typed["host"] or args._typed["pat"]:
         raise ValueError(profile_error)
@@ -1839,17 +1841,8 @@ def _cmd_account_info(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) 
     with (
         contextlib.redirect_stdout(stderr),
         contextlib.closing(snowflake.connector.connect(connection_name=profile)) as connection,
-        connection.cursor(snowflake.connector.DictCursor) as cursor,
     ):
-        cursor.execute(
-            "SELECT\n"
-            "    CURRENT_ACCOUNT() AS ACCOUNT_LOCATOR,\n"
-            "    CURRENT_ORGANIZATION_NAME() AS ORGANIZATION_NAME,\n"
-            "    CURRENT_REGION() AS REGION;"
-        )
-        row = cursor.fetchone()
-    if row is None:
-        raise RuntimeError("Snowflake returned no account information.")
+        row = _read_account_info(connection)
     _print_json(row, stdout, compact=args.compact, sort_keys=False)
     return 0
 
