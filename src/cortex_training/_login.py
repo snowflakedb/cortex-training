@@ -1099,6 +1099,8 @@ class _Login:
         if self.p.confirm(f"Delete profile {profile} for now?", default=True):
             _profiles.remove_profile(profile)
             self.created_profiles.remove(profile)
+            self.quick_profiles.discard(profile)
+            self.check_asked.discard(profile)
             self.p.say(f"  {self.s.ok(f'Deleted profile {profile}')}")
 
 

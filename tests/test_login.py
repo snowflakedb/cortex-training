@@ -202,6 +202,25 @@ def test_quick_setup_still_asks_before_creating_the_database():
     assert config() is None
 
 
+def test_advanced_setup_can_reuse_a_deleted_quick_profile_name():
+    world = World()
+    world.sign_in_error["cortex-training"] = "Browser sign-in failed."
+    code, summary, err = login(
+        world,
+        [
+            "ACCOUNT.snowflakecomputing.com", "ME", "", "",  # Quick setup, then delete the failed profile.
+            "ACCOUNT.snowflakecomputing.com", "ME", "2", "", "", "tok", "", "", "", "n",
+        ],
+    )
+
+    assert code == 0, err
+    assert "Deleted profile cortex-training" in err
+    assert "Check it now? [Y/n]" in err
+    assert "Quick setup summary" not in err
+    assert summary["checked"] is False
+    assert _profiles.read_profiles()["cortex-training"]["authenticator"] == "PROGRAMMATIC_ACCESS_TOKEN"
+
+
 def test_a_new_user_creates_a_pat_profile(isolated):
     world = World(databases={"CORTEX_TRAINING_DB"})
     code, summary, err = login(
