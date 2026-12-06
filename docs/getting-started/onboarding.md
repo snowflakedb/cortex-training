@@ -5,17 +5,18 @@
 
 [Sign up for a Snowflake trial account](https://signup.snowflake.com/), which comes with \$400 free credits for 30 days, no credit card required. You can later choose to upgrade your account by adding a credit card.
 
-A few important things of note:
+A few important things of note that you will need later:
 
 * During sign-up don’t change the defaults such as cloud provider (AWS).
-* You will receive a Snowflake account URL via email, e.g., `https://ORG-ACCOUNT.snowflakecomputing.com`, you'll need this later.
-* Save the username and password you set up for your account.
+* You will receive a Snowflake account URL via email, e.g., `https://ORG-ACCOUNT.snowflakecomputing.com`.
+* Username and password info
+  * If you connected your Google/Microsoft accounts directly your username will be your email username (without @gmail).
 
 ## Install cortex-training client
 
 Prerequisites:
-* Make sure you have `uv` installed, if you don't [follow instructions from Astral](https://docs.astral.sh/uv/getting-started/installation/).
-* macOS / Linux / [WSL](https://learn.microsoft.com/en-us/windows/wsl/install) is assumed, Windows is not currently supported.
+* [uv](https://docs.astral.sh/uv/getting-started/installation/)
+* macOS / Linux / [WSL](https://learn.microsoft.com/en-us/windows/wsl/install), Windows is not currently supported
 * python >= 3.11
 
 ```sh
@@ -37,19 +38,20 @@ ct --version
 ct login
 ```
 
-When creating your profile, choose **Use an existing Snowflake account** and
-paste the account URL from your signup email into the
-`Account address or Snowsight URL` prompt. If you still need a trial account,
-choose **Create a new trial account** or run `ct signup`. Run `ct login`
-again after you activate your trial account using the signup email.
+* Select 'use an existing Snowflake account', since you now have one.
+* Paste the URL from your signup email into the `Account address or Snowsight URL` prompt.
 
+* Provide the username you setup earlier and accept defaults from that point forward to go into quick setup.
 Enter your Snowflake username, accept the **Quick setup** defaults, and sign in
 when your browser opens.
 
-If your account needs Cortex Training enablement, email the account details
-printed by `ct login` to `cortex-training@snowflake.com`. Once Snowflake confirms
-enablement, run the `ct login NAME` command printed by the CLI to resume setup
-with your saved profile.
+* You will probably be prompted that your account needs Cortex Training enablement
+  * Provide your account details via either email or onboarding form the account details
+printed by `ct login` to `cortex-training@snowflake.com`.
+
+* Once Snowflake confirms enablement, run the `ct login` command again to resume setup with your saved profile.
+
+* You may now be prompted to create a database/scheme for your account, just accept the defaults here unless you have a preference.
 
 ## After your Cortex Training account is active
 
