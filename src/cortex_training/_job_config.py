@@ -303,14 +303,10 @@ def derive_dp_size(
     return gpu_count // sequence_parallel_size
 
 
-def derive_num_sampling_workers(
-    *,
-    sampling_gpus: int | None,
+def _sampling_replica_width(
     sampling_tensor_parallel_size: int | None,
-    sampling_pipeline_parallel_size: int | None = None,
-    override: int | None = None,
+    sampling_pipeline_parallel_size: int | None,
 ) -> int:
-    """Derive a safe planning divisor from sampling replica topology."""
     tensor_parallel_size = (
         1
         if sampling_tensor_parallel_size is None
@@ -327,10 +323,21 @@ def derive_num_sampling_workers(
             sampling_pipeline_parallel_size,
         )
     )
+    return tensor_parallel_size * pipeline_parallel_size
+
+
+def derive_num_sampling_workers(
+    *,
+    sampling_gpus: int | None,
+    sampling_tensor_parallel_size: int | None,
+    sampling_pipeline_parallel_size: int | None = None,
+    override: int | None = None,
+) -> int:
+    """Derive a safe planning divisor from sampling replica topology."""
+    replica_width = _sampling_replica_width(sampling_tensor_parallel_size, sampling_pipeline_parallel_size)
     if sampling_gpus is None:
         return 1 if override is None else _positive_int("override", override)
     gpu_count = _positive_int("sampling_gpus", sampling_gpus)
-    replica_width = tensor_parallel_size * pipeline_parallel_size
     if gpu_count % replica_width:
         raise ValueError(
             "sampling_gpus must be divisible by the product of "
@@ -853,10 +860,12 @@ def make_config(
     return body
 
 
-def make_catalog_config(model: str, context: str, hardware: str | None, job_type: str) -> dict[str, Any]:
+def make_catalog_config(
+    model: str, context: str, hardware: str | None, job_type: str, *, replicas: int | None = None
+) -> dict[str, Any]:
     """Build a CLI job and report available flag combinations if it is absent."""
     try:
-        return make_config(model, context, hardware=hardware, inference=job_type == "sampling", rl=job_type == "rl")
+        body = make_config(model, context, hardware=hardware, inference=job_type == "sampling", rl=job_type == "rl")
     except _CatalogJobUnavailable as exc:
         kinds = {"sampling": ("inference",), "training": ("training",), "rl": ("training", "inference")}[job_type]
         available = [
@@ -868,3 +877,10 @@ def make_catalog_config(model: str, context: str, hardware: str | None, job_type
         requested = f"--context {context} --hardware {hardware or 'h200'}"
         choices = ", ".join(available) or "none"
         raise ValueError(f"{model} has no {job_type} job for {requested}. Available options: {choices}.") from None
+    if replicas is not None:
+        sampling = _sub_job_config(body, "sampling", "inference_config")
+        vllm_config = sampling.get("vllm_config") or {}
+        sampling["n_gpus"] = replicas * _sampling_replica_width(
+            vllm_config.get("tensor_parallel_size"), vllm_config.get("pipeline_parallel_size")
+        )
+    return body

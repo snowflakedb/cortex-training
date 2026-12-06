@@ -600,7 +600,10 @@ def test_submit_sends_catalog_body_and_waits():
     instances = []
     stdout = io.StringIO()
     rc = cli.main(
-        _base_args() + ["submit", "--type", "sampling", "--model", "Qwen/Qwen3-0.6B", "--wait", "--job-id", "catalog-job"],
+        _base_args() + [
+            "submit", "--type", "sampling", "--model", "Qwen/Qwen3.8-27B", "--replicas", "1",
+            "--wait", "--job-id", "catalog-job",
+        ],
         client_factory=_factory(instances),
         stdout=stdout,
     )
@@ -608,6 +611,41 @@ def test_submit_sends_catalog_body_and_waits():
     body = instances[0].submitted_body
     assert body["sub_job_configs"][0]["inference_config"]["n_gpus"] == 1
     assert instances[0].waited_job_id == body["job_id"] == "catalog-job"
+
+
+@pytest.mark.parametrize(
+    ("model", "options", "n_gpus", "tensor_parallel_size"),
+    [
+        ("Qwen/Qwen3.8-27B", [], 8, 1),
+        ("Qwen/Qwen3.8-27B", ["--replicas", "1"], 1, 1),
+        ("Qwen/Qwen3-30B-A3B", ["--replicas", "1"], 4, 4),
+        ("Qwen/Qwen3.8-27B", ["--replicas", "2"], 2, 1),
+    ],
+)
+def test_submit_catalog_sampling_replica_count(model, options, n_gpus, tensor_parallel_size):
+    stdout = io.StringIO()
+    assert cli.main(["submit", "--type", "sampling", "--model", model, *options, "--dry-run"], stdout=stdout) == 0
+    body = json.loads(stdout.getvalue())
+    inference = body["sub_job_configs"][0]["inference_config"]
+    assert body["hardware"] == "H200"
+    assert inference["n_gpus"] == n_gpus
+    assert inference["vllm_config"]["tensor_parallel_size"] == tensor_parallel_size
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (["job.json", "--replicas", "1"], "--replicas requires a catalog job with --type sampling"),
+        (["--type", "training", "--replicas", "1"], "--replicas requires a catalog job with --type sampling"),
+        (["--type", "rl", "--replicas", "1"], "--replicas requires a catalog job with --type sampling"),
+        (["--type", "sampling", "--replicas", "0"], "expected a positive integer"),
+    ],
+)
+def test_submit_rejects_invalid_replica_options(options, message, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.parse_args(["submit", *options, "--dry-run"])
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
 
 
 def test_submit_reports_unavailable_catalog_configuration():

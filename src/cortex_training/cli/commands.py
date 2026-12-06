@@ -516,6 +516,7 @@ def build_parser(
     submit.add_argument("--model", help="Exact catalog model ID, for example Qwen/Qwen3-0.6B.")
     submit.add_argument("--context", choices=CATALOG_CONTEXTS, help="Catalog context tier (default: standard).")
     submit.add_argument("--hardware", type=str.lower, choices=CATALOG_HARDWARE, help="Catalog GPU type (default: h200).")
+    submit.add_argument("--replicas", type=_positive_int, help="Override the replica count for a catalog sampling job.")
     submit.add_argument("--job-id", help="Set or override the top-level job_id.")
     submit.add_argument(
         "--dry-run",
@@ -1405,6 +1406,8 @@ def parse_args(
     parser = build_parser(prog=prog, include_tui=include_tui)
     args = parser.parse_args(argv)
     if args.command == "submit":
+        if args.replicas is not None and (args.catalog_type != "sampling" or args.json_file is not None):
+            parser.error("--replicas requires a catalog job with --type sampling")
         if args.json_file is None:
             if args.catalog_type is None or args.model is None:
                 parser.error("submit requires a JSON file or both --type and --model")
@@ -1604,7 +1607,9 @@ def _cmd_submit(
     stdin: TextIO,
 ) -> int:
     if args.json_file is None:
-        body = make_catalog_config(args.model, args.context or "standard", args.hardware, args.catalog_type)
+        body = make_catalog_config(
+            args.model, args.context or "standard", args.hardware, args.catalog_type, replicas=args.replicas
+        )
     else:
         body = _read_json_object(args.json_file, stdin)
     body.pop(_STATUS_HISTORY, None)  # not config, so neither --dry-run nor the request has it

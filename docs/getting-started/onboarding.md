@@ -64,7 +64,7 @@ ct capacity
 
 ```sh
 # Submit a sampling-only job for Qwen3.8-27B on one H200 GPU.
-ct submit --type sampling --model Qwen/Qwen3.8-27B
+ct submit --type sampling --model Qwen/Qwen3.8-27B --replicas 1
 ```
 
 Copy the `job_id` from the submit output into `JOB_ID` in the same shell.

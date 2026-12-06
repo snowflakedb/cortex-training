@@ -764,7 +764,7 @@ cortex-training submit job.json --dry-run
 You can also submit a job from the bundled model catalog:
 
 ```bash
-ct submit --type sampling --model Qwen/Qwen3-0.6B
+ct submit --type sampling --model Qwen/Qwen3.8-27B --replicas 1
 ct submit --type rl --model Qwen/Qwen3.6-35B-A3B --context long --hardware b300 --dry-run
 ```
 
@@ -773,6 +773,10 @@ Provide `--type` (`sampling`, `training`, or `rl`) and the exact `--model` ID.
 defaults to `h200` and also accepts `b200` or `b300` where the catalog supports
 them. An `rl` job provisions both training and sampling sub-jobs. The CLI
 builds the request in memory. Use `--dry-run` to print the JSON.
+
+For `--type sampling`, use `--replicas N` to request a positive number of
+replicas. Each replica uses the catalog's tensor parallel size times its
+pipeline parallel size in GPUs. Omit `--replicas` to use the catalog GPU count.
 
 Without `--wait`, submission returns without waiting for the job to run.
 `--wait` waits until **running**, not until training finishes. `--dry-run`

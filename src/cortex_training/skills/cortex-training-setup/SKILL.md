@@ -32,8 +32,9 @@ user see what it uses, confirm it works, and fix what doesn't.
   the trial signup page. If the browser can't open, use the URL the CLI
   prints. Run login again after activating the account.
 - To help the user preview a catalog job, show
-  `cortex-training submit --type sampling --model Qwen/Qwen3-0.6B --dry-run`.
+  `cortex-training submit --type sampling --model Qwen/Qwen3.8-27B --replicas 1 --dry-run`.
   Catalog submissions default to `standard` context and `h200` hardware.
+  `--replicas` sets the replica count for catalog sampling jobs.
 - For a smoke test on a running sampling job, show
   `cortex-training --job JOB_ID generate --prompt "Say hello." --max-tokens 64`.
   It prints generated text by default. Add `--raw` for the full JSON response.
