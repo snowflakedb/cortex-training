@@ -13,7 +13,14 @@ your saved profile.
 If the default database is missing, login offers to create it. Snowflake
 creates the `PUBLIC` schema with the database.
 
-To use a PAT, create one in Snowsight and choose **Advanced setup** when
+After browser sign-in, run `ct setup-pat` to create a PAT for your Snowflake
+user and switch future Cortex Training calls to a new local PAT profile. The
+command verifies the PAT before selecting the profile and keeps your browser
+profile available. Use `ct --connection NAME setup-pat` to choose a browser
+profile explicitly. Your Snowflake authentication and network policies must
+allow PAT sign-in.
+
+You can also create a PAT in Snowsight and choose **Advanced setup** when
 creating a profile in `cortex-training login`.
 
 ## Step 1: Create a PAT

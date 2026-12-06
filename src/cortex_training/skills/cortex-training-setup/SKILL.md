@@ -19,7 +19,9 @@ user see what it uses, confirm it works, and fix what doesn't.
 - **Hand interactive commands to the user**, to run in their own terminal:
   `cortex-training login`, `cortex-training login NAME`, and
   `cortex-training login --convert-legacy-config FILE`. They ask questions and
-  can take a token as hidden input.
+  can take a token as hidden input. After browser sign-in, the user can run
+  `cortex-training setup-pat` to create a PAT, verify it, and switch Cortex
+  Training to a new local PAT profile.
   When creating a new profile, the default **Quick setup** uses browser
   sign-in (Snowflake OAuth), checks the profile, and summarizes the settings.
   **Advanced setup (custom settings / PAT auth)** lets the user customize the

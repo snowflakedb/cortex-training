@@ -489,6 +489,12 @@ def build_parser(
         help="Show the current Snowflake account locator, organization, and region.",
         description="Query the current Snowflake account using a connection profile and print JSON.",
     )
+    subparsers.add_parser(
+        "setup-pat",
+        help="Create a PAT from a browser profile and use it for future Cortex Training calls.",
+        description="Create and verify a PAT for your signed-in user, then select a new local PAT profile. "
+        "Use --connection NAME before setup-pat to choose the browser profile.",
+    )
 
     submit = subparsers.add_parser(
         "submit",
@@ -1379,7 +1385,7 @@ def parse_args(
             parser.error(f"--until must be earlier than {date.max}")
         if args.user is not None and not args.user.strip():
             parser.error("--user must not be empty")
-    if args.command in ("login", "skills"):
+    if args.command in ("login", "setup-pat", "skills"):
         return args
 
     dry_run = args.command == "submit" and args.dry_run
@@ -2581,6 +2587,10 @@ def _run(
     stderr = stderr or sys.stderr
     if args.command == "account-info":
         return _cmd_account_info(args, stdout, stderr)
+    if args.command == "setup-pat":
+        from cortex_training._setup_pat import run_setup_pat
+
+        return run_setup_pat(args.connection, stdin=stdin, stderr=stderr)
     if args.command == "login":
         code = _cmd_login(args, stdin, stdout, stderr)
         _write_skill_update_note(stderr)
@@ -2714,7 +2724,7 @@ def main(
             and args.model_deployment_command == "create"
             and args.dry_run
         )
-        no_client = dry_run or args.command in ("account-info", "login", "status", "skills")
+        no_client = dry_run or args.command in ("account-info", "login", "setup-pat", "status", "skills")
         if client_factory is None and not no_client:
             cortex_training_client_cls = _load_cortex_training_client_class()
 
@@ -2743,6 +2753,9 @@ def main(
         return 130
     except KeyboardInterrupt as exc:
         command = getattr(args, "command", None)
+        if command == "setup-pat":
+            print("setup-pat interrupted", file=stderr)
+            return 130
         if command == "download-checkpoint":
             print(
                 "interrupted; rerun the same command to resume checkpoint downloads",

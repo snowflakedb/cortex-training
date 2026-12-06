@@ -560,13 +560,7 @@ class _Login:
         self.p.say(self.s.dim(f"(A copy of the old file is in {_home(backup)}.)"))
 
     def _unused_name(self, base: str) -> str:
-        names = set(self.profiles())
-        if base not in names:
-            return base
-        number = 2
-        while f"{base}-{number}" in names:
-            number += 1
-        return f"{base}-{number}"
+        return _profiles.unused_name(base, self.profiles())
 
     def _ask_new_name(self, default: str) -> str:
         def validate(name: str) -> str:

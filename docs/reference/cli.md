@@ -86,6 +86,7 @@ cortex-training list                          # Use the profile login saved
 cortex-training --connection training list    # Use another profile for one command
 cortex-training status                        # Show where commands connect, and why
 cortex-training account-info                  # Query the current Snowflake account
+cortex-training setup-pat                     # Create and switch to a local PAT profile
 cortex-training --version                     # Show the installed version
 cortex-training skills install                # Give your coding agent the setup skill
 ```
@@ -194,7 +195,7 @@ cortex-training fwd-bwd --help
 
 ## Detailed Reference
 
-- [Connect with a profile](#connect-with-a-profile), [login](#login), [account info](#account-info), and [environment variables](#environment-variables)
+- [Connect with a profile](#connect-with-a-profile), [login](#login), [set up a PAT](#set-up-a-pat), [account info](#account-info), and [environment variables](#environment-variables)
 - [Submit](#submit-a-job), [manage jobs](#manage-existing-jobs), [available models](#list-available-models), and [GPU capacity](#show-current-gpu-capacity)
 - [Forward-backward and optimizer steps](#run-a-forward-backward-smoke-test)
 - [Load checkpoints](#load-a-checkpoint-into-a-running-job) and [initialize sampling](#start-sampling-from-a-training-checkpoint)
@@ -494,6 +495,24 @@ with code 2.
 It reads only local files and the environment. To check that a profile works,
 run `cortex-training login NAME`. `cortex-training --version` prints the
 installed version.
+
+### Set up a PAT
+
+```bash
+ct setup-pat
+ct --connection BROWSER_PROFILE setup-pat
+```
+
+`setup-pat` uses the selected browser profile to sign in and asks before
+creating a programmatic access token for the signed-in user. The token is
+restricted to the session's active role and uses Snowflake's default PAT
+expiration. Snowflake's authentication and network policies apply.
+
+After verifying PAT sign-in, the command saves the token in a separate local
+Snowflake connection profile with user-only file permissions. Cortex Training
+selects that profile for future calls. The original browser profile remains
+available, and explicit connection overrides still apply. The command displays
+the Snowflake token name and local profile name.
 
 ### Account Info
 

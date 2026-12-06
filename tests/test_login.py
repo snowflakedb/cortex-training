@@ -43,6 +43,73 @@ def config():
     return json.loads(path.read_text()) if path.exists() else None
 
 
+@pytest.mark.parametrize("pat_works", [True, False])
+def test_setup_pat_verifies_before_switching(isolated, monkeypatch, pat_works):
+    browser_values = {
+        "account": "ACCOUNT", "user": "ME", "database": "TRAIN_DB", "schema": "PUBLIC",
+        "authenticator": "OAUTH_AUTHORIZATION_CODE", "oauth_enable_refresh_tokens": True,
+    }
+    _profiles.write_profile("browser", browser_values)
+    _profiles.write_profile("browser-pat", {"account": "OTHER"})
+    _picker.save_profile("browser")
+    browser = MagicMock(role="TRAINER")
+    cursor = browser.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = ("TOKEN_NAME", "fake-secret")
+    pat_connection = MagicMock()
+
+    def connect(**values):
+        if values == browser_values:
+            return browser
+        assert values == {
+            "account": "ACCOUNT", "user": "ME", "database": "TRAIN_DB", "schema": "PUBLIC",
+            "authenticator": "PROGRAMMATIC_ACCESS_TOKEN", "role": "TRAINER", "token": "fake-secret",
+        }
+        assert config() == {"profile": "browser"}
+        assert "browser-pat-2" not in _profiles.read_profiles()
+        if not pat_works:
+            raise RuntimeError("rejected fake-secret")
+        return pat_connection
+
+    monkeypatch.setattr(snowflake.connector, "connect", connect)
+    stdout, stderr = io.StringIO(), _Terminal()
+    code = _cli.main(["setup-pat"], stdin=_Terminal("y\n"), stdout=stdout, stderr=stderr)
+
+    statements = [call.args[0] for call in cursor.execute.call_args_list]
+    token_name = statements[0].split()[4]
+    assert statements[0] == f"ALTER USER ADD PAT {token_name} ROLE_RESTRICTION = 'TRAINER'"
+    assert "fake-secret" not in stdout.getvalue() + stderr.getvalue()
+    assert _profiles.read_profiles()["browser"] == browser_values
+    assert _profiles.read_profiles()["browser-pat"] == {"account": "OTHER"}
+    browser.close.assert_called_once()
+    if pat_works:
+        assert code == 0
+        assert len(statements) == 1
+        assert _picker.resolve().profile == "browser-pat-2"
+        assert _profiles.read_profiles()["browser-pat-2"]["token"] == "fake-secret"
+        assert (isolated / "connections.toml").stat().st_mode & 0o777 == 0o600
+        pat_connection.close.assert_called_once()
+    else:
+        assert code == 1
+        assert statements[1:] == [f"ALTER USER REMOVE PAT IF EXISTS {token_name}"]
+        assert "Could not verify the new PAT" in stderr.getvalue()
+        assert _picker.resolve().profile == "browser"
+        assert "browser-pat-2" not in _profiles.read_profiles()
+
+
+def test_setup_pat_uses_explicit_profile_and_requires_confirmation(isolated, monkeypatch):
+    _profiles.write_profile("browser", {"authenticator": "externalbrowser"})
+    _profiles.write_profile("saved", {"authenticator": "PROGRAMMATIC_ACCESS_TOKEN"})
+    _picker.save_profile("saved")
+    connect = MagicMock(side_effect=AssertionError("declining must not sign in"))
+    monkeypatch.setattr(snowflake.connector, "connect", connect)
+    stderr = _Terminal()
+
+    assert _cli.main(["--connection", "browser", "setup-pat"], stdin=_Terminal("\n"), stderr=stderr) == 0
+    assert "Create a PAT for profile 'browser'" in stderr.getvalue()
+    assert _picker.resolve().profile == "saved"
+    connect.assert_not_called()
+
+
 class FakeClient:
     """Stands in for a signed-in profile client."""
 
