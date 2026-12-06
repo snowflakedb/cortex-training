@@ -3,16 +3,20 @@
 
 ## Sign up and activate trial account
 
-* [Option 1](https://signup.snowflake.com/): AI Data Cloud trial account which comes with \$400 free credits, no credit card required, but the account will expire after 30 days. CoCo is not available for use in this account type currently. Can optionally convert your account to credit card billing later.  
-  * Note: don’t change the defaults such as cloud provider: AWS  
-* [Option 2](https://signup.snowflake.com/cortex-code?utm_cta=cortex-code-custom-trial-en-www-homepage-hero): CoCo account trial, which provides \$400 free credits for both CoCo and services like Cortex Training. Requires a credit card during setup and provides a CoCo account for \$20/mo until canceled.
+[Sign-up for a Snowflake trial account](https://signup.snowflake.com/), which comes with \$400 free credits for 30-days, no credit card required. You can later choose to upgrade your account by adding a credit card.
 
-Things to remember during setup you’ll need later:
+A few important things of note:
 
-* Your snowflake account URL, e.g., [https\://abcdef-ab12345.snowflakecomputing.com](https://abcdef-ab12345.snowflakecomputing.com)  
-* Username and password you setup for your account
+* During sign-up don’t change the defaults such as cloud provider (AWS).
+* You will receive a Snowflake account URL via email, e.g., [https\://abcdef-ab12345.snowflakecomputing.com](https://abcdef-ab12345.snowflakecomputing.com), you'll need this later.
+* Save your username and password you setup for your account.
 
 ## Install cortex-training client
+
+Pre-requisite: 
+* Make sure you have `uv` installed, if you don't [follow instructions from Astral](https://docs.astral.sh/uv/getting-started/installation/).
+* macOS / Linux / [WSL](https://learn.microsoft.com/en-us/windows/wsl/install) is assumed, Windows is not currently supported.
+* python >= 3.11
 
 ```sh
 # clone and install
@@ -51,17 +55,32 @@ ct capacity
 
 ### Simple sampling-only job
 
+Create a simple sampling-only job, you will be provided with a unique `JOB-ID` you can use later.
+
 ```sh
 # submit a sampling-only job for Qwen3-0.6B using 1xH200 GPU
-ct submit --type sampling --model Qwen/Qwen3-0.6B
+ct submit --type sampling --model Qwen/Qwen3.8-27B
 ```
 
 ### Job monitoring
+Watch your job spin up from `PLACING` -> `INITIALIZING` -> `RUNNING`.
 
 ```sh
 # interactive TUI to monitor job status
 ct tui
 ```
+### Generate and tear down
+After you see via the TUI that your job is `RUNNING` you can start interacting with it.
+
+```sh
+ct --job-id <JOB-ID> generate --prompt "Give me 3 interesting facts about Sydney, be brief." --max-tokens 128
+```
+
+Tear down the job so you stop using your free credits, if you forget to do this it will tear down automatically after 30-min of being idle.
+```sh
+ct cancel <JOB-ID>
+```
+
 ## Optional PAT-based authentication setup
 
 The web browser-based authentication we setup previously is good to get you started but can expire and is not advised for long running jobs. To setup a longer persistent PAT (default 30 days) you can do this now via the CLI via: 
