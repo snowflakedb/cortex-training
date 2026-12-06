@@ -41,14 +41,17 @@ When creating your profile, choose **Use an existing Snowflake account** and
 paste the account URL from your signup email into the
 `Account address or Snowsight URL` prompt. If you still need a trial account,
 choose **Create a new trial account** or run `ct signup`. Run `ct login`
-again after you activate the account.
+again after you activate your trial account using the signup email.
 
-Provide the username you used during setup then proceed with quick setup defaults.
+Enter your Snowflake username, accept the **Quick setup** defaults, and sign in
+when your browser opens.
 
-Your account may not be set up for cortex-training but if not the CLI will guide you on what info to send to us to activate it.
+If your account needs Cortex Training enablement, email the account details
+printed by `ct login` to `cortex-training@snowflake.com`. Once Snowflake confirms
+enablement, run the `ct login NAME` command printed by the CLI to resume setup
+with your saved profile.
 
 ## After your Cortex Training account is active
-Once you receive word that your account is active, try out the following things:
 
 ### Capacity check
 
@@ -59,11 +62,15 @@ ct capacity
 
 ### Simple sampling-only job
 
-Create a simple sampling-only job, you will be provided with a unique `JOB-ID` you can use later.
+```sh
+# Submit a sampling-only job for Qwen3.8-27B on one H200 GPU.
+ct submit --type sampling --model Qwen/Qwen3.8-27B
+```
+
+Copy the `job_id` from the submit output into `JOB_ID` in the same shell.
 
 ```sh
-# submit a sampling-only job for Qwen3-0.6B using 1xH200 GPU
-ct submit --type sampling --model Qwen/Qwen3.8-27B
+JOB_ID='paste-your-job-id-here'
 ```
 
 ### Job monitoring
@@ -77,26 +84,26 @@ ct tui
 After you see via the TUI that your job is `RUNNING` you can start interacting with it.
 
 ```sh
-ct --job-id <JOB-ID> generate --prompt "Give me 3 interesting facts about Sydney, be brief." --max-tokens 128
+ct --job-id "$JOB_ID" generate --prompt "Give me 3 interesting facts about Sydney, be brief." --max-tokens 128
 ```
 
 Tear down the job so you stop using your free credits, if you forget to do this it will tear down automatically after 30-min of being idle.
 ```sh
-ct cancel <JOB-ID>
+ct cancel "$JOB_ID"
 ```
 
 ## Optional PAT-based authentication setup
 
-The web browser-based authentication we setup previously is good to get you started but can expire and is not advised for long running jobs. To setup a longer persistent PAT (default 30 days) you can do this now via the CLI via: 
+For long-running workflows that need to keep making CLI or API calls, you can
+set up a programmatic access token (PAT). Press Enter at the lifetime prompt to
+accept the 30-day default.
 
 ```sh
 ct setup-pat
 ```
 
-This will setup a new PAT-based connection that you can then login as your new default via:
-```sh
-ct login cortex-training-pat
-```
+The command verifies the PAT and automatically selects the new profile for
+future Cortex Training calls.
 
 ## Run your first fine-tuning job
 
