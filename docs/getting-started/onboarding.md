@@ -53,7 +53,7 @@ ct capacity
 
 ```sh
 # submit a sampling-only job for Qwen3-0.6B using 1xH200 GPU
-ct submit model-catalog/models/qwen3-0.6b/standard/h200-inference-full.json
+ct submit --type sampling --model Qwen/Qwen3-0.6B
 ```
 
 ### Job monitoring

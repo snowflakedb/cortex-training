@@ -46,17 +46,10 @@ dev = [
     "ruff==0.17.5",
 ]
 
-[tool.setuptools]
-package-dir = {"" = "src"}
-
-[tool.setuptools.packages.find]
-where = ["src"]
-include = ["cortex_training*"]
-exclude = ["tests*"]
-
 [tool.setuptools.package-data]
 # The agent skill ships with the package (see `cortex-training skills install`).
 cortex_training = ["skills/*/*.md"]
+"cortex_training._catalog_data" = ["*/*.json", "*/*/*.json"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

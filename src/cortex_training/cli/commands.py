@@ -37,6 +37,9 @@ from typing import Iterator
 from typing import Mapping
 from typing import TextIO
 
+from cortex_training._job_config import CATALOG_CONTEXTS
+from cortex_training._job_config import CATALOG_HARDWARE
+from cortex_training._job_config import make_catalog_config
 from cortex_training.model_deployment import OUT_BASE_URL
 from cortex_training.model_deployment import OUT_DEPLOYMENT
 from cortex_training.model_deployment import OUT_FAILURE
@@ -498,12 +501,17 @@ def build_parser(
 
     submit = subparsers.add_parser(
         "submit",
-        help="Submit a Cortex Training job from a CreateJob JSON file.",
+        help="Submit a Cortex Training job from JSON or the model catalog.",
     )
     submit.add_argument(
         "json_file",
+        nargs="?",
         help="Path to CreateJob JSON, or '-' for stdin.",
     )
+    submit.add_argument("--type", dest="catalog_type", choices=("sampling", "training", "rl"), help="Catalog job type.")
+    submit.add_argument("--model", help="Exact catalog model ID, for example Qwen/Qwen3-0.6B.")
+    submit.add_argument("--context", choices=CATALOG_CONTEXTS, help="Catalog context tier (default: standard).")
+    submit.add_argument("--hardware", type=str.lower, choices=CATALOG_HARDWARE, help="Catalog GPU type (default: h200).")
     submit.add_argument("--job-id", help="Set or override the top-level job_id.")
     submit.add_argument(
         "--dry-run",
@@ -1377,6 +1385,12 @@ def parse_args(
 ) -> argparse.Namespace:
     parser = build_parser(prog=prog, include_tui=include_tui)
     args = parser.parse_args(argv)
+    if args.command == "submit":
+        if args.json_file is None:
+            if args.catalog_type is None or args.model is None:
+                parser.error("submit requires a JSON file or both --type and --model")
+        elif any(value is not None for value in (args.catalog_type, args.model, args.context, args.hardware)):
+            parser.error("submit takes either a JSON file or catalog options (--type, --model, --context, --hardware)")
     if args.command == "list":
         if args.since is not None and args.until is not None and args.since > args.until:
             parser.error("--since must not be later than --until")
@@ -1561,7 +1575,10 @@ def _cmd_submit(
     stdout: TextIO,
     stdin: TextIO,
 ) -> int:
-    body = _read_json_object(args.json_file, stdin)
+    if args.json_file is None:
+        body = make_catalog_config(args.model, args.context or "standard", args.hardware, args.catalog_type)
+    else:
+        body = _read_json_object(args.json_file, stdin)
     body.pop(_STATUS_HISTORY, None)  # not config, so neither --dry-run nor the request has it
     _validate_create_job_body(body)
     if args.job_id is not None:

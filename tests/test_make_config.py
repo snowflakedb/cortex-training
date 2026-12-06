@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from cortex_training import _job_config
 from recipes import utils
 from recipes.utils import make_config
 from recipes.utils import make_distillation_config
@@ -221,7 +222,7 @@ def test_explicit_router_replay_reads_the_config_of_a_model_outside_the_catalog(
         calls.append(model_name)
         return utils.MoEGeometry(num_moe_layers=40, topk=8)
 
-    monkeypatch.setattr(utils, "resolve_model_moe_geometry", resolve)
+    monkeypatch.setattr(_job_config, "resolve_model_moe_geometry", resolve)
     training_body = _file("qwen3.6-35b-a3b", "long/h200-training-lora")
     inference_body = _file("qwen3.6-35b-a3b", "long/h200-inference-lora")
     for body in (training_body, inference_body):
@@ -312,13 +313,13 @@ def test_router_replay_disabled_on_one_sub_job_turns_it_off_for_the_job():
 
 def test_explicit_caps_on_an_moe_model_still_resolve_its_geometry(monkeypatch):
     calls = []
-    model_geometry = utils._model_geometry
+    model_geometry = _job_config._model_geometry
 
     def recording(model_name, catalog_dir):
         calls.append(model_name)
         return model_geometry(model_name, catalog_dir)
 
-    monkeypatch.setattr(utils, "_model_geometry", recording)
+    monkeypatch.setattr(_job_config, "_model_geometry", recording)
     body = make_config(QWEN36, "long", rl=True, overrides=[_router_replay_override(max_cache_bytes=3)])
 
     assert calls == [QWEN36]
@@ -330,7 +331,7 @@ def test_explicit_caps_on_a_model_outside_the_catalog_still_check_its_config(tmp
     def resolve(model_name):
         raise ValueError(f"Model config is missing MoE routing geometry ({model_name})")
 
-    monkeypatch.setattr(utils, "resolve_model_moe_geometry", resolve)
+    monkeypatch.setattr(_job_config, "resolve_model_moe_geometry", resolve)
     files = []
     for name, key in (("train.json", "standard/h200-training-full"), ("infer.json", "standard/h200-inference-full")):
         body = _file("qwen3-8b", key)
@@ -860,7 +861,9 @@ def test_rl_sub_jobs_must_name_the_same_model(tmp_path):
 
 def test_an_override_to_a_model_outside_the_catalog_needs_router_replay_asked_for(tmp_path, monkeypatch):
     catalog = _moe_catalog(tmp_path)
-    monkeypatch.setattr(utils, "resolve_model_moe_geometry", lambda model_name: utils.MoEGeometry(num_moe_layers=3, topk=2))
+    monkeypatch.setattr(
+        _job_config, "resolve_model_moe_geometry", lambda model_name: utils.MoEGeometry(num_moe_layers=3, topk=2)
+    )
 
     plain = make_config("org/Model-A", "standard", rl=True, overrides=[_rename("org/New")], catalog_dir=catalog)
     planned = make_config("org/Model-A", "standard", rl=True, router_replay=True, overrides=[_rename("org/New")], catalog_dir=catalog)

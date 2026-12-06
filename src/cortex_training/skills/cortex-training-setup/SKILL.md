@@ -27,6 +27,9 @@ user see what it uses, confirm it works, and fix what doesn't.
   sign-in (Snowflake OAuth), checks the profile, and summarizes the settings.
   **Advanced setup (custom settings / PAT auth)** lets the user customize the
   settings or use a programmatic access token.
+- To help the user preview a catalog job, show
+  `cortex-training submit --type sampling --model Qwen/Qwen3-0.6B --dry-run`.
+  Catalog submissions default to `standard` context and `h200` hardware.
 - **Don't edit `connections.toml` or `config.json`** unless the user explicitly
   asks; show the change instead.
 - **Don't create databases or grant privileges.** Show the SQL for an account

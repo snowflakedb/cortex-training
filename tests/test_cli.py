@@ -567,6 +567,62 @@ def test_submit_dry_run_does_not_require_connection(tmp_path, monkeypatch):
     assert json.loads(stdout.getvalue())["job_id"] == "dry"
 
 
+@pytest.mark.parametrize(
+    "options, model, hardware, job_types",
+    [
+        (["--type", "sampling"], "Qwen/Qwen3-0.6B", "H200", ["sampling"]),
+        (["--type", "training"], "Qwen/Qwen3-0.6B", "H200", ["training"]),
+        (
+            ["--type", "rl", "--context", "long", "--hardware", "b300"],
+            "Qwen/Qwen3.6-35B-A3B", "B300", ["training", "sampling"],
+        ),
+    ],
+)
+def test_submit_builds_catalog_job_in_memory(options, model, hardware, job_types, tmp_path, monkeypatch):
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+    stdout = io.StringIO()
+    assert cli.main(["submit", *options, "--model", model, "--dry-run"], stdout=stdout) == 0
+    body = json.loads(stdout.getvalue())
+    assert body["hardware"] == hardware
+    assert [job["job_type"] for job in body["sub_job_configs"]] == job_types
+    assert all(job["model_name"] == model for job in body["sub_job_configs"])
+    assert list(workdir.iterdir()) == []
+
+
+def test_submit_sends_catalog_body_and_waits():
+    instances = []
+    stdout = io.StringIO()
+    rc = cli.main(
+        _base_args() + ["submit", "--type", "sampling", "--model", "Qwen/Qwen3-0.6B", "--wait", "--job-id", "catalog-job"],
+        client_factory=_factory(instances),
+        stdout=stdout,
+    )
+    assert rc == 0
+    body = instances[0].submitted_body
+    assert body["sub_job_configs"][0]["inference_config"]["n_gpus"] == 1
+    assert instances[0].waited_job_id == body["job_id"] == "catalog-job"
+
+
+def test_submit_reports_unavailable_catalog_configuration():
+    stderr = io.StringIO()
+    rc = cli.main(
+        ["submit", "--type", "sampling", "--model", "Qwen/Qwen3-0.6B", "--context", "long", "--dry-run"],
+        stderr=stderr,
+    )
+    assert rc == 1
+    assert "has no sampling job for --context long --hardware h200" in stderr.getvalue()
+    assert "Available options: --context standard --hardware h200, --context standard --hardware b300" in stderr.getvalue()
+
+
+@pytest.mark.parametrize("options", [["--type", "sampling"], ["--model", "gpt2"], ["job.json", "--context", "long"]])
+def test_submit_rejects_incomplete_or_mixed_catalog_input(options):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["submit", *options, "--dry-run"])
+    assert exc.value.code == 2
+
+
 def _write_two_training_job(tmp_path):
     path = tmp_path / "two-training.json"
     training = {
