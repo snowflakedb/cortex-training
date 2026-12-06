@@ -124,7 +124,7 @@ cortex-training capacity --hardware H200
 cortex-training --job JOB_ID fwd-bwd recipes/api_quickstart/fwd-bwd.json
 cortex-training --job JOB_ID step             # Default learning rate: 1e-4
 cortex-training --job JOB_ID step --lr 2e-5
-cortex-training --job JOB_ID generate recipes/api_quickstart/generate.json
+cortex-training --job JOB_ID generate --prompt "Explain gradient descent." --max-tokens 64
 cortex-training --job JOB_ID weight-sync
 cortex-training --job JOB_ID weight-sync --weight-format lora
 ```
@@ -185,7 +185,7 @@ cortex-training fwd-bwd --help
 | `submit` | Return after submission | `--wait` waits until running; `--dry-run` validates without submitting |
 | `wait JOB_ID` | Wait until running, not until training finishes | Use `get JOB_ID --raw` to inspect current status |
 | `fwd-bwd` | Poll the submitted request until completion | Set top-level `"poll": false` in the input JSON |
-| `generate` | Submit without waiting, then poll the request until completion | Set top-level `"wait_seconds"` to have the submit wait up to 40 s for the result; `"poll": false` prints only the `request_id` |
+| `generate` | Submit, poll, and print generated text | Use `--raw` for the full JSON response. In a JSON request, set top-level `"wait_seconds"` to have the submit wait up to 40 s, or `"poll": false` to print the JSON request handle |
 | `step` | Poll until completion; learning rate `1e-4` | Set `--lr`; polling cannot be disabled |
 | `load`, `weight-sync` | Poll the submitted request until completion | `--no-poll` returns without waiting for the result |
 | `capacity` | Query each GPU type the account supports | Select one with `--hardware` |
@@ -932,11 +932,31 @@ for the Python save-and-create example.
 
 ### Run A Generate Smoke Test
 
-After a sampling job is running, send readable prompts with sampling
-parameters:
+Once a sampling job is running, use `generate` to submit a prompt and print
+its completion.
 
 ```bash
-cortex-training --job-id JOB_ID generate recipes/api_quickstart/generate.json
+ct --job-id JOB_ID generate --prompt "Explain gradient descent." --max-tokens 64
+```
+
+Repeat `--prompt` to generate a batch. Use `--prompt -` once to read a
+multiline prompt from standard input. `--max-tokens`, `--temperature`, and
+`--top-p` apply to every prompt in the batch.
+
+```bash
+ct --job-id JOB_ID generate --prompt - --max-tokens 64 < prompt.txt
+ct --job-id JOB_ID generate --prompt "Say hello." --prompt "Say goodbye." --raw
+```
+
+By default, the CLI waits for completion and prints each result's text in
+response order, with a newline after each result. Use `--raw` for the full
+JSON response, including token IDs and finish reasons when available.
+
+Pass a JSON file as the positional argument for structured requests. A
+positional `-` reads JSON from standard input.
+
+```bash
+ct --job-id JOB_ID generate recipes/api_quickstart/generate.json --raw
 ```
 
 The generate JSON contains `prompts`, optional `sampling_params`, and optional
@@ -944,9 +964,9 @@ The generate JSON contains `prompts`, optional `sampling_params`, and optional
 all prompts or a list of objects/nulls aligned with `prompts`. A flat list of
 integers such as `"prompts": [1, 2, 3]` is one pre-tokenized prompt, not three;
 use the nested form `[[1, 2], [3, 4]]` for a batch. The CLI submits `generate`
-and polls the request by default. Set `"poll": false` to print only the
-submitted `request_id`. Waiting is off unless `"wait_seconds"` is set; the
-example's `0` means no wait. Set a top-level `"wait_seconds"` (whole seconds;
+and polls the request by default. Set `"poll": false` to return immediately
+with a JSON handle containing the `request_id`. Waiting is off unless
+`"wait_seconds"` is set. The example's `0` means no wait. Set a top-level `"wait_seconds"` (whole seconds;
 the server caps it at 40) to have the submit wait for the result, so a short
 generation needs no poll. Like `"poll"`, it is read only from the top level of
 the file: a `"wait_seconds"` inside a `"payload"` object has no effect. If the
@@ -2299,8 +2319,9 @@ first), and in tmux it needs `set -s set-clipboard on`.
 
 ### JSON Output And Help
 
-Commands other than the TUI write JSON to stdout, pretty-printed by default.
-Use the global `--compact` flag for compact JSON, or pipe output to `jq`:
+The CLI pretty-prints JSON responses by default. `generate` prints generated
+text to stdout and accepts `--raw` for JSON. Use the global `--compact` flag
+to compact JSON responses, or pipe them to `jq`.
 
 ```bash
 cortex-training --compact list

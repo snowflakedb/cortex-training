@@ -30,6 +30,9 @@ user see what it uses, confirm it works, and fix what doesn't.
 - To help the user preview a catalog job, show
   `cortex-training submit --type sampling --model Qwen/Qwen3-0.6B --dry-run`.
   Catalog submissions default to `standard` context and `h200` hardware.
+- For a smoke test on a running sampling job, show
+  `cortex-training --job JOB_ID generate --prompt "Say hello." --max-tokens 64`.
+  It prints generated text by default. Add `--raw` for the full JSON response.
 - **Don't edit `connections.toml` or `config.json`** unless the user explicitly
   asks; show the change instead.
 - **Don't create databases or grant privileges.** Show the SQL for an account

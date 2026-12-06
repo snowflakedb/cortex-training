@@ -692,11 +692,26 @@ def build_parser(
 
     generate = subparsers.add_parser(
         "generate",
-        help="Run one generate request from a readable payload JSON file.",
+        help="Generate text from prompts on a running sampling job.",
     )
-    generate.add_argument(
+    generate_input = generate.add_mutually_exclusive_group(required=True)
+    generate_input.add_argument(
         "json_file",
+        nargs="?",
         help="Path to generate JSON, or '-' for stdin.",
+    )
+    generate_input.add_argument(
+        "--prompt",
+        action="append",
+        help="Text prompt. Repeat for a batch or use '-' once to read a prompt from stdin.",
+    )
+    generate.add_argument("--max-tokens", type=_positive_int, help="Maximum generated tokens per prompt.")
+    generate.add_argument("--temperature", type=_non_negative_float, help="Sampling temperature for all prompts.")
+    generate.add_argument("--top-p", type=float, help="Nucleus sampling threshold for all prompts.")
+    generate.add_argument(
+        "--raw",
+        action="store_true",
+        help="Print the full JSON response, including token IDs when available.",
     )
 
     weight_sync = subparsers.add_parser(
@@ -1391,6 +1406,15 @@ def parse_args(
                 parser.error("submit requires a JSON file or both --type and --model")
         elif any(value is not None for value in (args.catalog_type, args.model, args.context, args.hardware)):
             parser.error("submit takes either a JSON file or catalog options (--type, --model, --context, --hardware)")
+    if args.command == "generate":
+        if args.json_file is not None and any(
+            value is not None for value in (args.max_tokens, args.temperature, args.top_p)
+        ):
+            parser.error("--max-tokens, --temperature, and --top-p require --prompt; set sampling_params in JSON")
+        if args.prompt and args.prompt.count("-") > 1:
+            parser.error("generate accepts --prompt - only once")
+        if args.top_p is not None and not 0 < args.top_p <= 1:
+            parser.error("--top-p must be greater than 0 and at most 1")
     if args.command == "list":
         if args.since is not None and args.until is not None and args.since > args.until:
             parser.error("--since must not be later than --until")
@@ -2014,7 +2038,18 @@ def _cmd_generate(
     if not args.job:
         raise ValueError("provide --job-id JOB_ID for generate")
 
-    spec = _read_json_object(args.json_file, stdin)
+    if args.prompt is None:
+        spec = _read_json_object(args.json_file, stdin)
+    else:
+        sampling_options = {
+            "max_tokens": args.max_tokens,
+            "temperature": args.temperature,
+            "top_p": args.top_p,
+        }
+        spec = {
+            "prompts": [stdin.read() if prompt == "-" else prompt for prompt in args.prompt],
+            "sampling_params": {key: value for key, value in sampling_options.items() if value is not None} or None,
+        }
     payload = spec.get("payload", spec)
     if not isinstance(payload, dict):
         raise ValueError("generate payload must be an object")
@@ -2071,7 +2106,22 @@ def _cmd_generate(
         "request_id": request_id,
     }
     if poll:
-        response["result"] = result if result is not None else client.poll_request(args.job, request_id)
+        if result is None:
+            result = client.poll_request(args.job, request_id)
+        if not args.raw:
+            texts = []
+            results = result.get("results") if isinstance(result, dict) else None
+            if not isinstance(results, list) or not results:
+                raise RuntimeError("generate returned no results to print as text. Use --raw for the full response.")
+            for index, item in enumerate(results, start=1):
+                if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+                    raise RuntimeError(
+                        f"generate result {index} did not contain text. Use --raw for the full response."
+                    )
+                texts.append(item["text"])
+            stdout.write("\n".join(texts) + "\n")
+            return 0
+        response["result"] = result
 
     _print_json(response, stdout, compact=args.compact)
     return 0

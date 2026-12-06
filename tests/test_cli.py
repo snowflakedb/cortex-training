@@ -167,7 +167,12 @@ class FakeClient:
     def poll_request(self, job_id, request_id):
         self.polled_request = (job_id, request_id)
         if request_id == "req-generate-1":
-            return {"responses": [{"text": "MoE routing sends tokens to experts."}]}
+            return {
+                "results": [
+                    {"text": " A first response.\nWith two lines.", "token_ids": [101, 102]},
+                    {"text": "A second response.", "token_ids": [103]},
+                ],
+            }
         if request_id == "req-weight-sync-1":
             return {"synced": True}
         if request_id == "req-load-1":
@@ -2405,7 +2410,7 @@ def test_generate_reads_json_and_polls(tmp_path):
     )
 
     rc = cli.main(
-        _base_args() + ["--job-id", "job-1", "generate", str(path)],
+        _base_args() + ["--job-id", "job-1", "generate", str(path), "--raw"],
         client_factory=_factory(instances),
         stdout=stdout,
     )
@@ -2431,8 +2436,67 @@ def test_generate_reads_json_and_polls(tmp_path):
         "job_id": "job-1",
         "prompt_count": 2,
         "request_id": "req-generate-1",
-        "result": {"responses": [{"text": "MoE routing sends tokens to experts."}]},
+        "result": {
+            "results": [
+                {"text": " A first response.\nWith two lines.", "token_ids": [101, 102]},
+                {"text": "A second response.", "token_ids": [103]},
+            ],
+        },
     }
+
+
+def test_generate_batches_prompts_and_prints_text():
+    instances = []
+    stdout = io.StringIO()
+
+    rc = cli.main(
+        _base_args() + [
+            "--job-id", "job-1", "generate", "--prompt", "hello", "--prompt", "-", "--max-tokens", "64",
+            "--temperature", "0", "--top-p", "0.9",
+        ],
+        client_factory=_factory(instances),
+        stdout=stdout,
+        stdin=io.StringIO("A file prompt.\nWith two lines.\n"),
+    )
+
+    assert rc == 0
+    assert instances[0].generate_prompts == ["hello", "A file prompt.\nWith two lines.\n"]
+    assert instances[0].generate_sampling_params == {"max_tokens": 64, "temperature": 0, "top_p": 0.9}
+    assert instances[0].polled_request == ("job-1", "req-generate-1")
+    assert stdout.getvalue() == " A first response.\nWith two lines.\nA second response.\n"
+
+
+def test_generate_accepts_json_from_stdin():
+    instances = []
+
+    rc = cli.main(
+        _base_args() + ["--job-id", "job-1", "generate", "-"],
+        client_factory=_factory(instances),
+        stdout=io.StringIO(),
+        stdin=io.StringIO(json.dumps({"prompts": ["hello"]})),
+    )
+
+    assert rc == 0
+    assert instances[0].generate_prompts == ["hello"]
+    assert instances[0].generate_sampling_params is None
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ([], "one of the arguments"),
+        (["-", "--prompt", "hello"], "not allowed with argument"),
+        (["-", "--max-tokens", "5"], "require --prompt"),
+        (["--prompt", "-", "--prompt", "-"], "accepts --prompt - only once"),
+        (["--prompt", "hello", "--top-p", "1.1"], "--top-p must be greater than 0 and at most 1"),
+    ],
+)
+def test_generate_rejects_invalid_options(options, message, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.parse_args(_base_args() + ["--job-id", "job-1", "generate", *options])
+
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
 
 
 def test_generate_accepts_per_prompt_sampling_params(tmp_path):
@@ -2529,7 +2593,7 @@ def test_generate_prints_a_waited_result_without_polling(tmp_path):
 
     def factory(_args):
         client = FakeClient()
-        client.generate_waited_result = {"responses": [{"text": "hi"}]}
+        client.generate_waited_result = {"results": [{"text": "hi"}]}
         instances.append(client)
         return client
 
@@ -2541,12 +2605,27 @@ def test_generate_prints_a_waited_result_without_polling(tmp_path):
 
     assert rc == 0
     assert instances[0].polled_request is None
-    assert json.loads(stdout.getvalue()) == {
-        "job_id": "job-1",
-        "prompt_count": 1,
-        "request_id": "req-generate-1",
-        "result": {"responses": [{"text": "hi"}]},
-    }
+    assert stdout.getvalue() == "hi\n"
+
+
+def test_generate_reports_missing_text_without_partial_stdout():
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+
+    class TokenResultClient(FakeClient):
+        def poll_request(self, job_id, request_id):
+            return {"results": [{"text": "hi"}, {"token_ids": [101]}]}
+
+    rc = cli.main(
+        _base_args() + ["--job-id", "job-1", "generate", "--prompt", "hello", "--prompt", "world"],
+        client_factory=lambda args: TokenResultClient(),
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+    assert rc == 1
+    assert stdout.getvalue() == ""
+    assert "generate result 2 did not contain text. Use --raw" in stderr.getvalue()
 
 
 @pytest.mark.parametrize("wait_seconds", [0, None])
