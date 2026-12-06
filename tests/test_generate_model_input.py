@@ -22,15 +22,17 @@ from unittest.mock import MagicMock
 import pytest
 import torch
 
-import cortex_training.client.core as nc
 from cortex_training import wire
-from cortex_training.client.model_input import DmelChunk
-from cortex_training.client.model_input import EncodedTextChunk
-from cortex_training.client.model_input import ImageAssetPointerChunk
-from cortex_training.client.model_input import ImageChunk
-from cortex_training.client.model_input import ModelInput
-from cortex_training.client.model_input import VideoAssetPointerChunk
-from cortex_training.client.model_input import VideoChunk
+from cortex_training.client import core as nc
+from cortex_training.model_input import (
+    DmelChunk,
+    EncodedTextChunk,
+    ImageAssetPointerChunk,
+    ImageChunk,
+    ModelInput,
+    VideoAssetPointerChunk,
+    VideoChunk,
+)
 
 PNG = b"\x89PNG\r\n\x1a\nfake-image"
 MP4 = b"\x00\x00\x00\x18ftypmp42fake-video"
@@ -84,7 +86,7 @@ def _as_bytes(tensor) -> bytes:
     return tensor.numpy().tobytes()
 
 
-class TestMediaInputGate:
+class TestExperimentalGate:
     def test_model_input_is_refused_by_default(self, monkeypatch):
         monkeypatch.delenv(nc.MEDIA_INPUT_ENV)
         c = _client()
@@ -92,6 +94,13 @@ class TestMediaInputGate:
             c.generate("j1", prompts=[ModelInput.from_ints([1])])
         with pytest.raises(ValueError, match=nc.MEDIA_INPUT_ENV):
             c.generate_stream("j1", prompts=["hi", ModelInput.from_ints([1])])
+        c._session.post.assert_not_called()
+
+    def test_a_falsy_value_keeps_it_off(self, monkeypatch):
+        monkeypatch.setenv(nc.MEDIA_INPUT_ENV, "0")
+        c = _client()
+        with pytest.raises(ValueError, match=nc.MEDIA_INPUT_ENV):
+            c.generate("j1", prompts=ModelInput.from_ints([1]))
         c._session.post.assert_not_called()
 
     def test_plain_prompts_are_not_gated(self, monkeypatch):

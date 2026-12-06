@@ -26,8 +26,8 @@ import cortex_training.client.core as nc
 from cortex_training import wire
 from cortex_training.client import encoded_media_items
 from cortex_training.client import media_processing_from_job
-from cortex_training.client.model_input import ImageChunk
-from cortex_training.client.model_input import VideoChunk
+from cortex_training.model_input import ImageChunk
+from cortex_training.model_input import VideoChunk
 
 PNG = b"\x89PNG\r\n\x1a\nfake-image"
 MP4 = b"\x00\x00\x00\x18ftypmp42fake-video"

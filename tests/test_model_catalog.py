@@ -62,7 +62,7 @@ EXPECTED_FILES = {
     "Qwen/Qwen3-1.7B": _TRAINABLE_STANDARD + _b300(_TRAINABLE_STANDARD),
     "Qwen/Qwen3-4B-Instruct-2507": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
     "Qwen/Qwen3-8B": _TRAINABLE_STANDARD + _b300(_TRAINABLE_STANDARD),
-    "Qwen/Qwen3.5-2B": _TRAINABLE_LONG + _TRAINABLE_STANDARD,
+    "Qwen/Qwen3.5-2B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _b300(_TRAINABLE_LONG + _TRAINABLE_STANDARD),
     "Qwen/Qwen3.5-4B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _b300(_TRAINABLE_LONG + _TRAINABLE_STANDARD),
     "Qwen/Qwen3.5-9B": _TRAINABLE_STANDARD
     + ["long/h200-inference-full", "long/h200-training-full"]
@@ -131,10 +131,10 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 22,
-        "files": 157,
-        "training": 76,
-        "inference": 81,
-        "rl": 74,
+        "files": 165,
+        "training": 80,
+        "inference": 85,
+        "rl": 78,
         "distillation": 1,
     }
 
@@ -257,6 +257,14 @@ def test_validation_dates_match_completed_live_smokes():
         ("thinkingmachines/Inkling-2-Small-MXFP8", "long/h200-training-lora"): "2026-11-12",
         ("thinkingmachines/Inkling-2-Small-MXFP8", "standard/h200-inference-lora"): "2026-11-12",
         ("thinkingmachines/Inkling-2-Small-MXFP8", "standard/h200-training-lora"): "2026-11-12",
+        ("Qwen/Qwen3.5-2B", "standard/b300-training-full"): "2026-12-04",
+        ("Qwen/Qwen3.5-2B", "standard/b300-training-lora"): "2026-12-04",
+        ("Qwen/Qwen3.5-2B", "standard/b300-inference-full"): "2026-12-04",
+        ("Qwen/Qwen3.5-2B", "standard/b300-inference-lora"): "2026-12-04",
+        ("Qwen/Qwen3.5-2B", "long/b300-training-full"): "2026-12-04",
+        ("Qwen/Qwen3.5-2B", "long/b300-training-lora"): "2026-12-04",
+        ("Qwen/Qwen3.5-2B", "long/b300-inference-full"): "2026-12-04",
+        ("Qwen/Qwen3.5-2B", "long/b300-inference-lora"): "2026-12-04",
     }
 
 

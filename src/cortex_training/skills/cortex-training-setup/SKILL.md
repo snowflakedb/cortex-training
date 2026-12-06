@@ -14,11 +14,30 @@ user see what it uses, confirm it works, and fix what doesn't.
 - **Never ask for, print, or store a token or password.** Don't read the
   `token`/`password` lines of `connections.toml` aloud or paste them anywhere.
 - **Run only these commands yourself:** `cortex-training --version`,
-  `cortex-training status`, and `cortex-training capacity`. All are read-only.
+  `cortex-training status`, `cortex-training account-info`, and
+  `cortex-training capacity`. All are read-only.
 - **Hand interactive commands to the user**, to run in their own terminal:
   `cortex-training login`, `cortex-training login NAME`, and
   `cortex-training login --convert-legacy-config FILE`. They ask questions and
-  can take a token as hidden input.
+  can take a token as hidden input. After browser sign-in, the user can run
+  `cortex-training setup-pat` to create a PAT, verify it, and switch Cortex
+  Training to a new local PAT profile. The command asks for the PAT lifetime
+  in days and defaults to 30 days.
+  When creating a new profile, the default **Quick setup** uses browser
+  sign-in (Snowflake OAuth), checks the profile, and summarizes the settings.
+  **Advanced setup (custom settings / PAT auth)** lets the user customize the
+  settings or use a programmatic access token.
+- When creating a profile, login offers an existing Snowflake account or a
+  new trial account. The user can also run `cortex-training signup` to open
+  the trial signup page. If the browser can't open, use the URL the CLI
+  prints. Run login again after activating the account.
+- To help the user preview a catalog job, show
+  `cortex-training submit --type sampling --model Qwen/Qwen3.8-27B --replicas 1 --dry-run`.
+  Catalog submissions default to `standard` context and `h200` hardware.
+  `--replicas` sets the replica count for catalog sampling jobs.
+- For a smoke test on a running sampling job, show
+  `cortex-training --job JOB_ID generate --prompt "Say hello." --max-tokens 64`.
+  It prints generated text by default. Add `--raw` for the full JSON response.
 - **Don't edit `connections.toml` or `config.json`** unless the user explicitly
   asks; show the change instead.
 - **Don't create databases or grant privileges.** Show the SQL for an account
@@ -59,6 +78,10 @@ It never signs in. It prints JSON with the same keys every time; read
 
 ## Step 3: Confirm it connects
 
+`cortex-training account-info` signs in with a Snowflake connection profile and
+returns its `ACCOUNT_LOCATOR`, `ORGANIZATION_NAME`, and `REGION` as JSON. Use
+`cortex-training --connection NAME account-info` to check a specific profile.
+
 ```bash
 cortex-training capacity
 ```
@@ -66,6 +89,13 @@ cortex-training capacity
 Read-only. JSON with `capacity_by_hardware` means the profile signs in and
 Cortex Training is enabled on the account. On an error, find it in
 [troubleshooting.md](troubleshooting.md).
+
+If login saves a new profile for an account awaiting enablement, ask the user
+to email the account details it prints to `cortex-training@snowflake.com` to
+request activation. Once enabled, they can run the displayed
+`cortex-training login NAME` command. If the default database is missing, login
+shows the SQL and asks before creating it. The database comes with the
+`PUBLIC` schema.
 
 ## Step 4: Can the role create jobs?
 
