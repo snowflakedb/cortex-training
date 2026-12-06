@@ -351,6 +351,32 @@ def _by_job_type(body: dict) -> dict:
 
 
 @pytest.mark.parametrize(
+    ("model", "lora", "lr", "expected"),
+    [
+        ("Qwen/Qwen3.8-27B", False, None, 3e-6),
+        ("Qwen/Qwen3.8-27B", False, 1e-5, 1e-5),
+        ("Qwen/Qwen3-8B", True, None, None),
+    ],
+)
+def test_full_weight_rl_runs_default_to_the_rl_learning_rate(model, lora, lr, expected):
+    utils = _import_example("recipes.utils")
+    body = _job_body("recipes.rl_quickstart.math_grpo.train", model=model, lora=lora, lr=lr)
+    catalog = utils.make_config(model, "standard", lora=lora, rl=True, overrides=[RL_OVERRIDES])
+
+    optimizer = _sub_job(body, "training")["training_config"]["optimizer"]
+    catalog_lr = _sub_job(catalog, "training")["training_config"]["optimizer"]["lr"]
+    assert optimizer["lr"] == (catalog_lr if expected is None else expected)
+
+
+def test_a_full_weight_job_config_run_keeps_the_file_learning_rate():
+    path = REPO_ROOT / "model-catalog" / "models" / "qwen3.8-27b" / "standard" / "h200-training-full.json"
+    body = _job_body("recipes.rl_quickstart.math_grpo.train", job_config=str(path), model="Qwen/Qwen3.8-27B", lora=False)
+
+    file_lr = json.loads(path.read_text())["sub_job_configs"][0]["training_config"]["optimizer"]["lr"]
+    assert _sub_job(body, "training")["training_config"]["optimizer"]["lr"] == file_lr
+
+
+@pytest.mark.parametrize(
     ("model", "context", "lora"),
     [("Qwen/Qwen3-8B", "standard", True), ("Qwen/Qwen3.6-35B-A3B", "long", False)],
 )

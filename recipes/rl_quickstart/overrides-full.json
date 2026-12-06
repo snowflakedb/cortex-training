@@ -1,0 +1,13 @@
+{
+  "_comment": "GRPO learning rate for full-weight (lora=false) Math GRPO jobs built from the catalog, applied after overrides.json. The catalog's full-weight files carry an SFT rate (2e-5), which collapses or degrades GRPO within 10 steps. Skipped with job_config=; lr= on the command line still wins.",
+  "sub_job_configs": [
+    {
+      "job_type": "training",
+      "training_config": {
+        "optimizer": {
+          "lr": 3e-6
+        }
+      }
+    }
+  ]
+}

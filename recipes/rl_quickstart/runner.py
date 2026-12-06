@@ -107,9 +107,9 @@ class Task(Protocol):
 
 def job_body(config: Config) -> dict:
     """The RL job: the catalog's training and inference files, rl/overrides.json,
-    then ``config``, with router replay filled in using the fixed default caps
-    for an MoE model. A ``job_config`` file is used as is instead, plus
-    ``config``'s settings.
+    rl/overrides-full.json for a full-weight run, then ``config``, with router
+    replay filled in using the fixed default caps for an MoE model. A
+    ``job_config`` file is used as is instead, plus ``config``'s settings.
     """
     return build_job(
         "rl",
@@ -120,6 +120,7 @@ def job_body(config: Config) -> dict:
         job_config=config.job_config,
         example_dir=_EXAMPLE_DIR,
         search_dirs=(_EXAMPLE_DIR, CONFIGS_DIR),
+        overrides=() if config.lora else (_EXAMPLE_DIR / "overrides-full.json",),
         lr=config.lr,
         train_batch_size=config.train_batch_size,
         max_seq_len=config.max_seq_len,
