@@ -73,9 +73,9 @@ prompts with its own tokenizer.
 
 ## Model notes
 
-- **Nemotron 3.5 Super VL:** training is text-only. It trains the language
-  model; the vision encoder, projector and multi-token-prediction (MTP) head
-  are not trained and are written unchanged into weights-only checkpoints, so a
+- **Nemotron 3.5 Super VL:** fine-tuning updates the language model only. The
+  vision encoder, projector and multi-token-prediction (MTP) head are not
+  trained and are written unchanged into weights-only checkpoints, so a
   checkpoint still serves images and video. The MTP head is not updated, so
   speculative decoding with it may accept fewer draft tokens after fine-tuning.
   Full-parameter training runs on 32 H200s (EP32, SP8); sequence parallelism is
