@@ -97,3 +97,8 @@ This will setup a new PAT-based connection that you can then login as your new d
 ```sh
 ct login cortex-training-pat
 ```
+
+## Run your first fine-tuning job
+
+Follow the [end-to-end supervised fine-tuning (SFT) example](first-sft-run.md)
+to train a model, save a checkpoint, and verify it with inference.
