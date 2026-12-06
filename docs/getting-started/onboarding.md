@@ -45,9 +45,8 @@ ct login
 Enter your Snowflake username, accept the **Quick setup** defaults, and sign in
 when your browser opens.
 
-* You will probably be prompted that your account needs Cortex Training enablement
-  * Provide your account details via either email or onboarding form the account details
-printed by `ct login` to `cortex-training@snowflake.com`.
+* You will probably be prompted that your account needs Cortex Training enablement, it will provide you account info to send to us
+  * Send this account info via email (`cortex-training@snowflake.com`) or onboarding form
 
 * Once Snowflake confirms enablement, run the `ct login` command again to resume setup with your saved profile.
 
