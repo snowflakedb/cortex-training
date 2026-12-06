@@ -99,6 +99,10 @@ EXPECTED_FILES = {
         "long/h200-inference-full",
         "long/h200-inference-lora",
         "long/h200-training-lora",
+        "standard/b300-inference-lora",
+        "standard/b300-training-lora",
+        "long/b300-inference-lora",
+        "long/b300-training-lora",
     ],
     "zai-org/GLM-5.3-Flash-BF16": _FULL_STANDARD_LONG,
 }
@@ -132,10 +136,10 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 23,
-        "files": 167,
-        "training": 80,
-        "inference": 87,
-        "rl": 78,
+        "files": 171,
+        "training": 82,
+        "inference": 89,
+        "rl": 80,
         "distillation": 1,
     }
 
@@ -256,6 +260,10 @@ def test_validation_dates_match_completed_live_smokes():
         ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "long/h200-training-full"): "2026-12-03",
         ("zai-org/GLM-5.3-Flash", "long/h200-inference-lora"): "2026-10-20",
         ("zai-org/GLM-5.3-Flash", "long/h200-training-lora"): "2026-10-20",
+        ("zai-org/GLM-5.3-Flash", "standard/b300-inference-lora"): "2026-12-06",
+        ("zai-org/GLM-5.3-Flash", "standard/b300-training-lora"): "2026-12-06",
+        ("zai-org/GLM-5.3-Flash", "long/b300-inference-lora"): "2026-12-06",
+        ("zai-org/GLM-5.3-Flash", "long/b300-training-lora"): "2026-12-06",
         ("zai-org/GLM-5.3-Flash-BF16", "long/h200-inference-full"): "2026-10-20",
         ("zai-org/GLM-5.3-Flash-BF16", "long/h200-training-full"): "2026-10-20",
         ("thinkingmachines/Inkling-2-Small-MXFP8", "long/h200-inference-lora"): "2026-11-12",
