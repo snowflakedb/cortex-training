@@ -27,6 +27,10 @@ user see what it uses, confirm it works, and fix what doesn't.
   sign-in (Snowflake OAuth), checks the profile, and summarizes the settings.
   **Advanced setup (custom settings / PAT auth)** lets the user customize the
   settings or use a programmatic access token.
+- When creating a profile, login offers an existing Snowflake account or a
+  new trial account. The user can also run `cortex-training signup` to open
+  the trial signup page. If the browser can't open, use the URL the CLI
+  prints. Run login again after activating the account.
 - To help the user preview a catalog job, show
   `cortex-training submit --type sampling --model Qwen/Qwen3-0.6B --dry-run`.
   Catalog submissions default to `standard` context and `h200` hardware.

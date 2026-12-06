@@ -81,6 +81,7 @@ positional `JOB_ID` after the subcommand.
 
 ```bash
 cortex-training login                         # Set up or check the profile to use
+cortex-training signup                        # Open the Snowflake trial signup page
 cortex-training login training                # Use or create the profile "training"
 cortex-training list                          # Use the profile login saved
 cortex-training --connection training list    # Use another profile for one command
@@ -358,8 +359,14 @@ cortex-training login training   # use or create the profile "training"
    with a verdict and hints read from its settings (nothing signs in yet): how
    it signs in (a token or key pair signs in without prompts; browser and MFA
    sign-ins stop to ask), its database, and its role. A profile without an
-   account or user can't be picked. You can also create one from an account
-   host (a Snowsight URL also works) and a Snowflake user. **Quick setup** is
+   account or user can't be picked. If there are no profiles or you choose
+   **Create a new profile**, login asks whether to use an existing Snowflake
+   account or create a new trial account. The existing account option is the
+   default and asks for your account address or Snowsight URL and Snowflake user.
+   The trial option opens the Snowflake signup page and ends the login flow.
+   You can open the same page directly with `ct signup`. If the browser
+   can't open, the CLI prints the signup URL. After activating your trial
+   account, run `ct login` again to create its profile. **Quick setup** is
    the default. It uses browser sign-in, your default Snowflake role, and
    `CORTEX_TRAINING_DB.PUBLIC`. It names the profile `cortex-training` or
    adds a numeric suffix if that name is taken. If you ran
@@ -420,8 +427,8 @@ Login never changes an existing profile, except to rename a duplicated one as
 above, after asking. New profiles go to the file the
 Snowflake Connector reads: `connections.toml`, or `config.toml` when your
 profiles live there. Prompts and progress go to stderr, in color in a terminal
-(set `NO_COLOR` to turn color off); a JSON summary goes to stdout only when it
-is piped. Login needs a terminal; in CI, set `CORTEX_TRAINING_HOST` and
+(set `NO_COLOR` to turn color off). Completed profile setup prints a JSON
+summary when stdout is piped. Login needs a terminal; in CI, set `CORTEX_TRAINING_HOST` and
 `CORTEX_TRAINING_PAT` instead.
 
 To turn an old JSON config into a Snowflake connection profile (see

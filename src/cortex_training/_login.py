@@ -39,6 +39,7 @@ import json
 import os
 import re
 import sys
+import webbrowser
 from collections.abc import Callable
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -56,6 +57,7 @@ DEFAULT_PROFILE = "cortex-training"
 DEFAULT_DATABASE = _picker.DEFAULT_DATABASE
 DEFAULT_SCHEMA = _picker.DEFAULT_SCHEMA
 _BROWSER_AUTHENTICATOR = "OAUTH_AUTHORIZATION_CODE"
+_SIGNUP_URL = "https://signup.snowflake.com/"
 
 # The service uses this code for account enablement and other HTTP 403 errors.
 _NOT_ENABLED_CODE = "517600"
@@ -132,6 +134,24 @@ class NotChecked(Exception):
 
 class EnablementPending(Exception):
     """The new profile is saved and setup can resume after account enablement."""
+
+
+class _TrialSignupSelected(Exception):
+    """The user chose to finish trial signup in a browser before login."""
+
+
+def run_signup(*, stderr: TextIO) -> int:
+    """Open Snowflake trial signup and show how to continue."""
+    try:
+        opened = webbrowser.open_new_tab(_SIGNUP_URL)
+    except (OSError, webbrowser.Error):
+        opened = False
+    if opened:
+        stderr.write(f"Opened Snowflake trial signup in your browser: {_SIGNUP_URL}\n")
+    else:
+        stderr.write(f"Could not open a browser. Open {_SIGNUP_URL} in your browser to sign up.\n")
+    stderr.write("After you activate your Snowflake account, run `ct login` to set up your profile.\n")
+    return 0
 
 
 # How a profile signs in, judged from its settings alone.
@@ -586,6 +606,14 @@ class _Login:
         self.p.say(self.s.ok(f"Saved profile {self.s.bold(name)} to {_home(path)}"))
 
     def create_from_scratch(self, name: str | None = None) -> str:
+        choice = self.p.choose(
+            "How do you want to get started?",
+            ["Use an existing Snowflake account", "Create a new trial account"],
+            default=0,
+        )
+        if choice == 1:
+            raise _TrialSignupSelected
+        self.p.say()
         self.p.section(_NEW_PROFILE_TITLE)
         self.p.say(_NEW_PROFILE)
         self.p.say()
@@ -1186,6 +1214,8 @@ def run_login(
                 profile = login.pick(current, failed)
         chosen = unchecked or check.profile
         saved = _picker.save_profile(chosen)
+    except _TrialSignupSelected:
+        return run_signup(stderr=stderr)
     except KeyboardInterrupt:
         stderr.write("\nlogin cancelled. Nothing more was changed.\n")
         _note_created(login, stderr)

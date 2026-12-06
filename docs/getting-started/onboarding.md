@@ -37,7 +37,11 @@ ct --version
 ct login
 ```
 
-Copy/paste the [https\://abcdef-ab12345.snowflakecomputing.com](https://abcdef-ab12345.snowflakecomputing.com) style URL you received in your email earlier into the `Account address or Snowsight URL` prompt
+When creating your profile, choose **Use an existing Snowflake account** and
+paste the account URL from your signup email into the
+`Account address or Snowsight URL` prompt. If you still need a trial account,
+choose **Create a new trial account** or run `ct signup`. Run `ct login`
+again after you activate the account.
 
 Provide the username you used during setup then proceed with quick setup defaults.
 
