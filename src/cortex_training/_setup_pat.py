@@ -21,11 +21,18 @@ from cortex_training._login import _Prompter
 from cortex_training._login import remind_environment
 
 
+def _validate_expiry_days(value: str) -> str:
+    if not re.fullmatch(r"[0-9]{1,3}", value) or not 1 <= int(value) <= 365:
+        raise ValueError("Enter a whole number from 1 to 365.")
+    return value
+
+
 def _create_pat_profile(
     connection: Any,
     values: dict[str, Any],
     profile: str,
     token_name: str,
+    expiry_days: int,
     stderr: TextIO,
 ) -> Path:
     import snowflake.connector
@@ -39,7 +46,9 @@ def _create_pat_profile(
     try:
         with connection.cursor() as cursor:
             creation_attempted = True
-            cursor.execute(f"ALTER USER ADD PAT {token_name} ROLE_RESTRICTION = {role_literal}")
+            cursor.execute(
+                f"ALTER USER ADD PAT {token_name} ROLE_RESTRICTION = {role_literal} DAYS_TO_EXPIRY = {expiry_days}"
+            )
             row = cursor.fetchone()
         token = row[1] if row and len(row) > 1 else None
         if not isinstance(token, str) or not token.strip():
@@ -98,6 +107,7 @@ def run_setup_pat(source: str | None, *, stdin: TextIO, stderr: TextIO) -> int:
             f"Create a PAT for profile {source!r} and use it for future Cortex Training calls?", default=False
         ):
             return 0
+        expiry_days = int(prompt.ask("PAT lifetime in days", default="30", validate=_validate_expiry_days))
     except LoginCancelled as exc:
         raise ValueError(str(exc)) from None
 
@@ -106,7 +116,7 @@ def run_setup_pat(source: str | None, *, stdin: TextIO, stderr: TextIO) -> int:
         contextlib.redirect_stdout(stderr),
         contextlib.closing(snowflake.connector.connect(**values)) as connection,
     ):
-        path = _create_pat_profile(connection, values, profile, token_name, stderr)
+        path = _create_pat_profile(connection, values, profile, token_name, expiry_days, stderr)
 
     try:
         _picker.save_profile(profile)

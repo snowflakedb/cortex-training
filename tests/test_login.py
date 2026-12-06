@@ -43,8 +43,11 @@ def config():
     return json.loads(path.read_text()) if path.exists() else None
 
 
-@pytest.mark.parametrize("pat_works", [True, False])
-def test_setup_pat_verifies_before_switching(isolated, monkeypatch, pat_works):
+@pytest.mark.parametrize(
+    ("answers", "expiry_days", "pat_works"),
+    [("\n", 30, True), ("60\n", 60, False), ("0\n366\n1.5\n365\n", 365, True)],
+)
+def test_setup_pat_verifies_before_switching(isolated, monkeypatch, answers, expiry_days, pat_works):
     browser_values = {
         "account": "ACCOUNT", "user": "ME", "database": "TRAIN_DB", "schema": "PUBLIC",
         "authenticator": "OAUTH_AUTHORIZATION_CODE", "oauth_enable_refresh_tokens": True,
@@ -72,11 +75,15 @@ def test_setup_pat_verifies_before_switching(isolated, monkeypatch, pat_works):
 
     monkeypatch.setattr(snowflake.connector, "connect", connect)
     stdout, stderr = io.StringIO(), _Terminal()
-    code = _cli.main(["setup-pat"], stdin=_Terminal("y\n"), stdout=stdout, stderr=stderr)
+    code = _cli.main(["setup-pat"], stdin=_Terminal(f"y\n{answers}"), stdout=stdout, stderr=stderr)
 
     statements = [call.args[0] for call in cursor.execute.call_args_list]
     token_name = statements[0].split()[4]
-    assert statements[0] == f"ALTER USER ADD PAT {token_name} ROLE_RESTRICTION = 'TRAINER'"
+    assert statements[0] == (
+        f"ALTER USER ADD PAT {token_name} ROLE_RESTRICTION = 'TRAINER' DAYS_TO_EXPIRY = {expiry_days}"
+    )
+    assert "PAT lifetime in days [30]" in stderr.getvalue()
+    assert stderr.getvalue().count("Enter a whole number from 1 to 365.") == len(answers.splitlines()) - 1
     assert "fake-secret" not in stdout.getvalue() + stderr.getvalue()
     assert _profiles.read_profiles()["browser"] == browser_values
     assert _profiles.read_profiles()["browser-pat"] == {"account": "OTHER"}

@@ -504,9 +504,10 @@ ct --connection BROWSER_PROFILE setup-pat
 ```
 
 `setup-pat` uses the selected browser profile to sign in and asks before
-creating a programmatic access token for the signed-in user. The token is
-restricted to the session's active role and uses Snowflake's default PAT
-expiration. Snowflake's authentication and network policies apply.
+creating a programmatic access token for the signed-in user. Enter a lifetime
+in whole days or press Enter for 30 days. The token is restricted to the
+session's active role. Snowflake's authentication and network policies apply,
+and your authentication policy can limit the lifetime below 365 days.
 
 After verifying PAT sign-in, the command saves the token in a separate local
 Snowflake connection profile with user-only file permissions. Cortex Training

@@ -14,9 +14,10 @@ If the default database is missing, login offers to create it. Snowflake
 creates the `PUBLIC` schema with the database.
 
 After browser sign-in, run `ct setup-pat` to create a PAT for your Snowflake
-user and switch future Cortex Training calls to a new local PAT profile. The
-command verifies the PAT before selecting the profile and keeps your browser
-profile available. Use `ct --connection NAME setup-pat` to choose a browser
+user and switch future Cortex Training calls to a new local PAT profile. Enter
+a lifetime in days or press Enter for 30 days. The command verifies the PAT
+before selecting the profile and keeps your browser profile available. Use
+`ct --connection NAME setup-pat` to choose a browser
 profile explicitly. Your Snowflake authentication and network policies must
 allow PAT sign-in.
 
