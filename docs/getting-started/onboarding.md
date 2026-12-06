@@ -76,7 +76,7 @@ JOB_ID='paste-your-job-id-here'
 ```
 
 ### Job monitoring
-Watch your job spin up from `PLACING` -> `INITIALIZING` -> `RUNNING`.
+Watch your job spin up from `PLACING` -> `INITIALIZING` -> `RUNNING`. You can click through on your job-id and sampling sub-job to see status, config, and server log details.
 
 ```sh
 # interactive TUI to monitor job status
