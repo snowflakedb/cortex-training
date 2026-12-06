@@ -3,17 +3,17 @@
 
 ## Sign up and activate trial account
 
-[Sign-up for a Snowflake trial account](https://signup.snowflake.com/), which comes with \$400 free credits for 30-days, no credit card required. You can later choose to upgrade your account by adding a credit card.
+[Sign up for a Snowflake trial account](https://signup.snowflake.com/), which comes with \$400 free credits for 30 days, no credit card required. You can later choose to upgrade your account by adding a credit card.
 
 A few important things of note:
 
 * During sign-up don’t change the defaults such as cloud provider (AWS).
-* You will receive a Snowflake account URL via email, e.g., [https\://abcdef-ab12345.snowflakecomputing.com](https://abcdef-ab12345.snowflakecomputing.com), you'll need this later.
-* Save your username and password you setup for your account.
+* You will receive a Snowflake account URL via email, e.g., `https://ORG-ACCOUNT.snowflakecomputing.com`, you'll need this later.
+* Save the username and password you set up for your account.
 
 ## Install cortex-training client
 
-Pre-requisite: 
+Prerequisites:
 * Make sure you have `uv` installed, if you don't [follow instructions from Astral](https://docs.astral.sh/uv/getting-started/installation/).
 * macOS / Linux / [WSL](https://learn.microsoft.com/en-us/windows/wsl/install) is assumed, Windows is not currently supported.
 * python >= 3.11
@@ -87,7 +87,7 @@ After you see via the TUI that your job is `RUNNING` you can start interacting w
 ct --job-id "$JOB_ID" generate --prompt "Give me 3 interesting facts about Sydney, be brief." --max-tokens 128
 ```
 
-Tear down the job so you stop using your free credits, if you forget to do this it will tear down automatically after 30-min of being idle.
+Tear down the job so you stop using your free credits, if you forget to do this it will tear down automatically after 30 minutes of being idle.
 ```sh
 ct cancel "$JOB_ID"
 ```
@@ -103,7 +103,10 @@ ct setup-pat
 ```
 
 The command verifies the PAT and automatically selects the new profile for
-future Cortex Training calls.
+future Cortex Training calls. Snowflake requires a network policy (or an
+authentication policy that allows PATs without one) for PAT sign-in; see
+[Network policy requirement](authentication.md#network-policy-requirement) if
+verification fails.
 
 ## Run your first fine-tuning job
 
