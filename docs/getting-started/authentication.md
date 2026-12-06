@@ -1,11 +1,28 @@
 # Authentication
 
-Cortex Training authenticates through a Snowflake Programmatic Access Token
-(PAT). This page walks you through two steps:
+Cortex Training can authenticate through browser sign-in or a Snowflake
+programmatic access token (PAT). For browser sign-in, run
+`cortex-training login`, create a profile, and accept **Quick setup** when
+prompted. The profile check starts browser sign-in automatically.
+This uses [Snowflake OAuth for local applications](https://docs.snowflake.com/en/user-guide/oauth-local-applications).
 
-1. **Create a PAT** — required regardless of which configuration method you use
-2. **Configure the client** — pick one of the methods below to supply your PAT.
-   `cortex-training login` (recommended) also sets up the database
+If your account needs Cortex Training enablement, email the account details
+shown by login to `cortex-training@snowflake.com` to request activation. After
+activation, run the `cortex-training login NAME` command shown to resume with
+your saved profile.
+If the default database is missing, login offers to create it. Snowflake
+creates the `PUBLIC` schema with the database.
+
+After browser sign-in, run `ct setup-pat` to create a PAT for your Snowflake
+user and switch future Cortex Training calls to a new local PAT profile. Enter
+a lifetime in days or press Enter for 30 days. The command verifies the PAT
+before selecting the profile and keeps your browser profile available. Use
+`ct --connection NAME setup-pat` to choose a browser
+profile explicitly. Your Snowflake authentication and network policies must
+allow PAT sign-in.
+
+You can also create a PAT in Snowsight and choose **Advanced setup** when
+creating a profile in `cortex-training login`.
 
 ## Step 1: Create a PAT
 
@@ -54,9 +71,9 @@ across all Snowflake tools. The easiest way to set one up is to run:
 cortex-training login
 ```
 
-It asks for the account, user, role and PAT, checks that the profile connects
-to Cortex Training, and saves it as the one to use. It prints the files it
-writes.
+Choose **Programmatic access token** when creating a profile with a PAT. Login
+asks for the account, user, optional role, token, database, and schema. It
+offers to check the connection and prints the files it writes.
 
 To write the profile yourself instead, add it to `connections.toml` in your
 [Snowflake folder](#the-snowflake-folder), usually

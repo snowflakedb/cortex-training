@@ -37,6 +37,9 @@ from typing import Iterator
 from typing import Mapping
 from typing import TextIO
 
+from cortex_training._job_config import CATALOG_CONTEXTS
+from cortex_training._job_config import CATALOG_HARDWARE
+from cortex_training._job_config import make_catalog_config
 from cortex_training.model_deployment import OUT_BASE_URL
 from cortex_training.model_deployment import OUT_DEPLOYMENT
 from cortex_training.model_deployment import OUT_FAILURE
@@ -484,14 +487,36 @@ def build_parser(
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    subparsers.add_parser(
+        "account-info",
+        help="Show the current Snowflake account locator, organization, and region.",
+        description="Query the current Snowflake account using a connection profile and print JSON.",
+    )
+    subparsers.add_parser(
+        "signup",
+        help="Open the Snowflake trial signup page in your browser.",
+    )
+    subparsers.add_parser(
+        "setup-pat",
+        help="Create a PAT from a browser profile and use it for future Cortex Training calls.",
+        description="Create and verify a PAT for your signed-in user, then select a new local PAT profile. "
+        "Use --connection NAME before setup-pat to choose the browser profile.",
+    )
+
     submit = subparsers.add_parser(
         "submit",
-        help="Submit a Cortex Training job from a CreateJob JSON file.",
+        help="Submit a Cortex Training job from JSON or the model catalog.",
     )
     submit.add_argument(
         "json_file",
+        nargs="?",
         help="Path to CreateJob JSON, or '-' for stdin.",
     )
+    submit.add_argument("--type", dest="catalog_type", choices=("sampling", "training", "rl"), help="Catalog job type.")
+    submit.add_argument("--model", help="Exact catalog model ID, for example Qwen/Qwen3-0.6B.")
+    submit.add_argument("--context", choices=CATALOG_CONTEXTS, help="Catalog context tier (default: standard).")
+    submit.add_argument("--hardware", type=str.lower, choices=CATALOG_HARDWARE, help="Catalog GPU type (default: h200).")
+    submit.add_argument("--replicas", type=_positive_int, help="Override the replica count for a catalog sampling job.")
     submit.add_argument("--job-id", help="Set or override the top-level job_id.")
     submit.add_argument(
         "--dry-run",
@@ -672,11 +697,26 @@ def build_parser(
 
     generate = subparsers.add_parser(
         "generate",
-        help="Run one generate request from a readable payload JSON file.",
+        help="Generate text from prompts on a running sampling job.",
     )
-    generate.add_argument(
+    generate_input = generate.add_mutually_exclusive_group(required=True)
+    generate_input.add_argument(
         "json_file",
+        nargs="?",
         help="Path to generate JSON, or '-' for stdin.",
+    )
+    generate_input.add_argument(
+        "--prompt",
+        action="append",
+        help="Text prompt. Repeat for a batch or use '-' once to read a prompt from stdin.",
+    )
+    generate.add_argument("--max-tokens", type=_positive_int, help="Maximum generated tokens per prompt.")
+    generate.add_argument("--temperature", type=_non_negative_float, help="Sampling temperature for all prompts.")
+    generate.add_argument("--top-p", type=float, help="Nucleus sampling threshold for all prompts.")
+    generate.add_argument(
+        "--raw",
+        action="store_true",
+        help="Print the full JSON response, including token IDs when available.",
     )
 
     weight_sync = subparsers.add_parser(
@@ -1365,6 +1405,23 @@ def parse_args(
 ) -> argparse.Namespace:
     parser = build_parser(prog=prog, include_tui=include_tui)
     args = parser.parse_args(argv)
+    if args.command == "submit":
+        if args.replicas is not None and (args.catalog_type != "sampling" or args.json_file is not None):
+            parser.error("--replicas requires a catalog job with --type sampling")
+        if args.json_file is None:
+            if args.catalog_type is None or args.model is None:
+                parser.error("submit requires a JSON file or both --type and --model")
+        elif any(value is not None for value in (args.catalog_type, args.model, args.context, args.hardware)):
+            parser.error("submit takes either a JSON file or catalog options (--type, --model, --context, --hardware)")
+    if args.command == "generate":
+        if args.json_file is not None and any(
+            value is not None for value in (args.max_tokens, args.temperature, args.top_p)
+        ):
+            parser.error("--max-tokens, --temperature, and --top-p require --prompt; set sampling_params in JSON")
+        if args.prompt and args.prompt.count("-") > 1:
+            parser.error("generate accepts --prompt - only once")
+        if args.top_p is not None and not 0 < args.top_p <= 1:
+            parser.error("--top-p must be greater than 0 and at most 1")
     if args.command == "list":
         if args.since is not None and args.until is not None and args.since > args.until:
             parser.error("--since must not be later than --until")
@@ -1373,7 +1430,7 @@ def parse_args(
             parser.error(f"--until must be earlier than {date.max}")
         if args.user is not None and not args.user.strip():
             parser.error("--user must not be empty")
-    if args.command in ("login", "skills"):
+    if args.command in ("login", "signup", "setup-pat", "skills"):
         return args
 
     dry_run = args.command == "submit" and args.dry_run
@@ -1381,7 +1438,7 @@ def parse_args(
     if dry_run:
         return args
     args = _normalize_connection_args(args)
-    if args.use_connection_profile:
+    if args.use_connection_profile or args.command == "account-info":
         return args
     if not args.database:
         parser.error("provide --database or set CORTEX_TRAINING_DATABASE")
@@ -1549,7 +1606,12 @@ def _cmd_submit(
     stdout: TextIO,
     stdin: TextIO,
 ) -> int:
-    body = _read_json_object(args.json_file, stdin)
+    if args.json_file is None:
+        body = make_catalog_config(
+            args.model, args.context or "standard", args.hardware, args.catalog_type, replicas=args.replicas
+        )
+    else:
+        body = _read_json_object(args.json_file, stdin)
     body.pop(_STATUS_HISTORY, None)  # not config, so neither --dry-run nor the request has it
     _validate_create_job_body(body)
     if args.job_id is not None:
@@ -1819,6 +1881,28 @@ def _cmd_status(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int
     return 0
 
 
+def _cmd_account_info(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int:
+    import snowflake.connector
+
+    from cortex_training.client.auth import _read_account_info
+
+    profile_error = "account-info requires a Snowflake connection profile. Use --connection NAME."
+    if not args.use_connection_profile or args._typed["host"] or args._typed["pat"]:
+        raise ValueError(profile_error)
+    profile = _picker_choice(args).profile
+    if profile is None:
+        raise ValueError(profile_error)
+
+    # Browser authentication writes prompts to stdout. Keep stdout available for JSON.
+    with (
+        contextlib.redirect_stdout(stderr),
+        contextlib.closing(snowflake.connector.connect(connection_name=profile)) as connection,
+    ):
+        row = _read_account_info(connection)
+    _print_json(row, stdout, compact=args.compact, sort_keys=False)
+    return 0
+
+
 def _cmd_login(args: argparse.Namespace, stdin: TextIO, stdout: TextIO, stderr: TextIO) -> int:
     name = args.login_name
     if args.convert_legacy_config is not None:
@@ -1963,7 +2047,18 @@ def _cmd_generate(
     if not args.job:
         raise ValueError("provide --job-id JOB_ID for generate")
 
-    spec = _read_json_object(args.json_file, stdin)
+    if args.prompt is None:
+        spec = _read_json_object(args.json_file, stdin)
+    else:
+        sampling_options = {
+            "max_tokens": args.max_tokens,
+            "temperature": args.temperature,
+            "top_p": args.top_p,
+        }
+        spec = {
+            "prompts": [stdin.read() if prompt == "-" else prompt for prompt in args.prompt],
+            "sampling_params": {key: value for key, value in sampling_options.items() if value is not None} or None,
+        }
     payload = spec.get("payload", spec)
     if not isinstance(payload, dict):
         raise ValueError("generate payload must be an object")
@@ -2020,7 +2115,22 @@ def _cmd_generate(
         "request_id": request_id,
     }
     if poll:
-        response["result"] = result if result is not None else client.poll_request(args.job, request_id)
+        if result is None:
+            result = client.poll_request(args.job, request_id)
+        if not args.raw:
+            texts = []
+            results = result.get("results") if isinstance(result, dict) else None
+            if not isinstance(results, list) or not results:
+                raise RuntimeError("generate returned no results to print as text. Use --raw for the full response.")
+            for index, item in enumerate(results, start=1):
+                if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+                    raise RuntimeError(
+                        f"generate result {index} did not contain text. Use --raw for the full response."
+                    )
+                texts.append(item["text"])
+            stdout.write("\n".join(texts) + "\n")
+            return 0
+        response["result"] = result
 
     _print_json(response, stdout, compact=args.compact)
     return 0
@@ -2551,6 +2661,16 @@ def _run(
     stderr: TextIO | None = None,
 ) -> int:
     stderr = stderr or sys.stderr
+    if args.command == "account-info":
+        return _cmd_account_info(args, stdout, stderr)
+    if args.command == "signup":
+        from cortex_training._login import run_signup
+
+        return run_signup(stderr=stderr)
+    if args.command == "setup-pat":
+        from cortex_training._setup_pat import run_setup_pat
+
+        return run_setup_pat(args.connection, stdin=stdin, stderr=stderr)
     if args.command == "login":
         code = _cmd_login(args, stdin, stdout, stderr)
         _write_skill_update_note(stderr)
@@ -2684,7 +2804,7 @@ def main(
             and args.model_deployment_command == "create"
             and args.dry_run
         )
-        no_client = dry_run or args.command in ("login", "status", "skills")
+        no_client = dry_run or args.command in ("account-info", "login", "signup", "setup-pat", "status", "skills")
         if client_factory is None and not no_client:
             cortex_training_client_cls = _load_cortex_training_client_class()
 
@@ -2713,6 +2833,9 @@ def main(
         return 130
     except KeyboardInterrupt as exc:
         command = getattr(args, "command", None)
+        if command == "setup-pat":
+            print("setup-pat interrupted", file=stderr)
+            return 130
         if command == "download-checkpoint":
             print(
                 "interrupted; rerun the same command to resume checkpoint downloads",

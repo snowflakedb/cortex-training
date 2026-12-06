@@ -1482,6 +1482,10 @@ The backend can add fields such as log probabilities or action masks. For a
 request submitted by the same `CortexTrainingClient` instance, `poll_request()`
 converts tensor values under `results` back to Python lists.
 
+The CLI prints the `text` field from each result by default. Use
+[`ct generate --raw`](cli.md#run-a-generate-smoke-test) to include the full
+result and request metadata in JSON.
+
 #### Waiting for the result (`wait_seconds`)
 
 On server versions that support it, the generate call can wait for the result

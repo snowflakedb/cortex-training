@@ -5,8 +5,8 @@ which models Cortex Training supports: a model supports a combination of
 context, GPU type, training or inference, and LoRA or full weights when the
 catalog has a job file for it. The table lists H200 support. Every Qwen and
 Nemotron model also has B300 files that match its H200 files, except
-`Qwen/Qwen3.5-2B`, which has none, and `Qwen/Qwen3.6-35B-A3B`, which has no B300
-LoRA files; pick them with `hardware=b300`. Treat GPU
+`Qwen/Qwen3.6-35B-A3B`, which has no B300 LoRA files; pick them with
+`hardware=b300`. Treat GPU
 counts and optimization values as starting points that might need adjustment
 for a specific workload.
 
@@ -62,6 +62,8 @@ renderer from tinker-cookbook's
 [renderer list](https://tinker-docs.thinkingmachines.ai/tutorials/core-concepts/rendering/#available-renderers)
 whose chat template matches the model's own (its `tokenizer_config.json` on
 Hugging Face); a mismatched template trains and samples on the wrong format.
+Qwen3.5-2B's template defaults to thinking off, unlike Qwen3.5-4B's, so
+`renderer_name=qwen3_5_disable_thinking` matches it.
 Qwen3-4B-Instruct, GLM 5.3, GLM 5.3 Flash and gpt-oss have only thinking
 renderers, so with a thinking-off default pass `enable_thinking=true` or
 `renderer_name=`. No tinker-cookbook renderer matches Inkling 2 Small's
