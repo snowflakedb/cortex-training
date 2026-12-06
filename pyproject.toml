@@ -13,7 +13,9 @@ license = {text = "Apache-2.0"}
 dependencies = [
     "requests>=2.28.0",
     "tenacity>=8.2.0",
-    "snowflake-connector-python>=4.8.1,<5",
+    # Browser OAuth uses Keychain to reuse refresh tokens across CLI calls on macOS.
+    "snowflake-connector-python[secure-local-storage]>=4.8.1,<5; sys_platform == 'darwin'",
+    "snowflake-connector-python>=4.8.1,<5; sys_platform != 'darwin'",
     # Requests can otherwise resolve urllib3 releases affected by CVE-2026-97687,
     # CVE-2026-97688, and CVE-2026-97689.
     "urllib3>=2.8.0",
