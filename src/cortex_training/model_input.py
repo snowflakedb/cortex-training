@@ -28,19 +28,20 @@ inputs here. Video has no Tinker counterpart; ``VideoChunk`` and
 Lengths count expanded positions. A media chunk's length is its
 ``expected_tokens``: the client states it (a renderer usually computes it from
 the media size). A media chunk without ``expected_tokens`` has no known length,
-so ``ModelInput.length`` raises for it rather than guessing. The server does not
+so ``ModelInput.length`` raises for it rather than guessing. The service does not
 take ``expected_tokens`` yet: /generate refuses a media chunk that sets it
 (400 ``unsupported_prompt_shape``), so leave it unset in a prompt you send.
 
-The types are frozen dataclasses. ``to_dict`` / ``ModelInput.from_dict``
-convert to and from the chunk dicts; with ``json=True`` media bytes become
-base64 text, and ``from_dict`` accepts either form.
+The types are frozen dataclasses (this package does not depend on pydantic).
+``to_dict`` / ``ModelInput.from_dict`` convert to and from the chunk dicts;
+with ``json=True`` media bytes become base64 text, and ``from_dict`` accepts
+either form.
 
-Experimental: ``CortexTrainingClient.generate`` accepts a ``ModelInput`` only
-with ``CORTEX_TRAINING_ENABLE_MEDIA_INPUT=1`` set. The server takes
+Experimental: generate accepts a ``ModelInput`` only with
+``CORTEX_TRAINING_ENABLE_MEDIA_INPUT`` set to a truthy value. The service takes
 ``EncodedTextChunk``, ``ImageChunk`` and ``VideoChunk`` on /generate (media only
 where it has media turned on) and refuses asset pointers and ``DmelChunk`` for
-now.
+now; see "Chunked (``ModelInput``) prompts" in ``docs/reference/rest-api.md``.
 """
 
 from __future__ import annotations
@@ -49,9 +50,8 @@ import base64
 import binascii
 import dataclasses
 import math
-from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Dict, Iterable, List, Optional, Tuple, Union
 
 __all__ = [
     "DmelChunk",
@@ -82,7 +82,7 @@ def _as_bytes(value: Any, name: str) -> bytes:
     raise TypeError(f"{name} must be bytes or base64 text, got {type(value).__name__}")
 
 
-def _check_format(cls_name: str, value: Any, allowed: tuple[str, ...]) -> None:
+def _check_format(cls_name: str, value: Any, allowed: Tuple[str, ...]) -> None:
     if value not in allowed:
         raise ValueError(f"{cls_name}.format must be one of {list(allowed)}, got {value!r}")
 
@@ -107,12 +107,12 @@ def _is_int(value: Any) -> bool:
 class _Chunk:
     type: ClassVar[str]
 
-    def to_dict(self, *, json: bool = False) -> dict[str, Any]:
+    def to_dict(self, *, json: bool = False) -> Dict[str, Any]:
         """This chunk as a dict with its ``type``; ``None`` fields are left out.
 
         ``json=True`` base64-encodes media bytes; otherwise they stay ``bytes``.
         """
-        out: dict[str, Any] = {"type": self.type}
+        out: Dict[str, Any] = {"type": self.type}
         for f in dataclasses.fields(self):
             value = getattr(self, f.name)
             if value is None:
@@ -129,7 +129,7 @@ class _Chunk:
 class EncodedTextChunk(_Chunk):
     """Token ids, already produced by the model's tokenizer."""
 
-    tokens: tuple[int, ...]
+    tokens: Tuple[int, ...]
     type: ClassVar[str] = "encoded_text"
 
     def __post_init__(self) -> None:
@@ -168,7 +168,7 @@ class ImageChunk(_MediaChunk):
 
     data: bytes
     format: str
-    expected_tokens: int | None = None
+    expected_tokens: Optional[int] = None
     type: ClassVar[str] = "image"
 
     def __post_init__(self) -> None:
@@ -179,11 +179,11 @@ class ImageChunk(_MediaChunk):
 
 @dataclass(frozen=True)
 class ImageAssetPointerChunk(_MediaChunk):
-    """An image the server reads from ``location`` instead of the request body."""
+    """An image the service reads from ``location`` instead of the request body."""
 
     format: str
     location: str
-    expected_tokens: int | None = None
+    expected_tokens: Optional[int] = None
     type: ClassVar[str] = "image_asset_pointer"
 
     def __post_init__(self) -> None:
@@ -197,15 +197,15 @@ class VideoChunk(_MediaChunk):
     """An encoded video sent inline.
 
     ``fps`` is the rate frames are sampled at; ``None`` uses the model's default.
-    The server does not take ``fps`` yet: /generate refuses a video chunk that
+    The service does not take ``fps`` yet: /generate refuses a video chunk that
     sets it, and samples the video at the model processor's own rate. Leave it
     ``None``. For pre-extracted frames, send a run of ``ImageChunk``s instead.
     """
 
     data: bytes
     format: str
-    fps: float | None = None
-    expected_tokens: int | None = None
+    fps: Optional[float] = None
+    expected_tokens: Optional[int] = None
     type: ClassVar[str] = "video"
 
     def __post_init__(self) -> None:
@@ -217,12 +217,12 @@ class VideoChunk(_MediaChunk):
 
 @dataclass(frozen=True)
 class VideoAssetPointerChunk(_MediaChunk):
-    """A video the server reads from ``location`` instead of the request body."""
+    """A video the service reads from ``location`` instead of the request body."""
 
     format: str
     location: str
-    fps: float | None = None
-    expected_tokens: int | None = None
+    fps: Optional[float] = None
+    expected_tokens: Optional[int] = None
     type: ClassVar[str] = "video_asset_pointer"
 
     def __post_init__(self) -> None:
@@ -240,7 +240,7 @@ class DmelChunk(_MediaChunk):
     """
 
     dmel: bytes
-    expected_tokens: int | None = None
+    expected_tokens: Optional[int] = None
     type: ClassVar[str] = "dmel"
 
     def __post_init__(self) -> None:
@@ -248,11 +248,16 @@ class DmelChunk(_MediaChunk):
         self._check_expected_tokens()
 
 
-ModelInputChunk = (
-    EncodedTextChunk | ImageChunk | ImageAssetPointerChunk | VideoChunk | VideoAssetPointerChunk | DmelChunk
-)
+ModelInputChunk = Union[
+    EncodedTextChunk,
+    ImageChunk,
+    ImageAssetPointerChunk,
+    VideoChunk,
+    VideoAssetPointerChunk,
+    DmelChunk,
+]
 
-_CHUNK_TYPES: dict[str, type] = {
+_CHUNK_TYPES: Dict[str, type] = {
     cls.type: cls
     for cls in (EncodedTextChunk, ImageChunk, ImageAssetPointerChunk, VideoChunk, VideoAssetPointerChunk, DmelChunk)
 }
@@ -280,7 +285,7 @@ def _chunk_from_dict(value: Any, index: int) -> ModelInputChunk:
 class ModelInput:
     """An ordered sequence of text and media chunks."""
 
-    chunks: tuple[ModelInputChunk, ...] = field(default_factory=tuple)
+    chunks: Tuple[ModelInputChunk, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         chunks = tuple(self.chunks)
@@ -290,27 +295,27 @@ class ModelInput:
         object.__setattr__(self, "chunks", chunks)
 
     @classmethod
-    def from_ints(cls, tokens: Iterable[int]) -> ModelInput:
+    def from_ints(cls, tokens: Iterable[int]) -> "ModelInput":
         return cls(chunks=(EncodedTextChunk(tokens=tuple(tokens)),))
 
     @classmethod
-    def empty(cls) -> ModelInput:
+    def empty(cls) -> "ModelInput":
         return cls(chunks=())
 
     @classmethod
-    def from_dict(cls, value: dict[str, Any]) -> ModelInput:
+    def from_dict(cls, value: Dict[str, Any]) -> "ModelInput":
         """Build from ``{"chunks": [...]}``; media bytes may be raw or base64 text."""
         if not isinstance(value, dict) or set(value) != {"chunks"} or not isinstance(value["chunks"], list):
             raise ValueError('a ModelInput dict is {"chunks": [...]} and nothing else')
         return cls(chunks=tuple(_chunk_from_dict(c, i) for i, c in enumerate(value["chunks"])))
 
-    def to_dict(self, *, json: bool = False) -> dict[str, Any]:
+    def to_dict(self, *, json: bool = False) -> Dict[str, Any]:
         """``{"chunks": [...]}``; ``json=True`` base64-encodes media bytes."""
         return {"chunks": [chunk.to_dict(json=json) for chunk in self.chunks]}
 
-    def to_ints(self) -> list[int]:
+    def to_ints(self) -> List[int]:
         """Return the token ids; raises if any chunk is media."""
-        tokens: list[int] = []
+        tokens: List[int] = []
         for index, chunk in enumerate(self.chunks):
             if not isinstance(chunk, EncodedTextChunk):
                 raise ValueError(f"chunks[{index}] is {chunk.type!r}, not text; to_ints needs a text-only input")
@@ -326,10 +331,10 @@ class ModelInput:
     def has_media(self) -> bool:
         return any(not isinstance(chunk, EncodedTextChunk) for chunk in self.chunks)
 
-    def append(self, chunk: ModelInputChunk) -> ModelInput:
+    def append(self, chunk: ModelInputChunk) -> "ModelInput":
         return ModelInput(chunks=(*self.chunks, chunk))
 
-    def append_int(self, token: int) -> ModelInput:
+    def append_int(self, token: int) -> "ModelInput":
         if self.chunks and isinstance(self.chunks[-1], EncodedTextChunk):
             last = self.chunks[-1]
             return ModelInput(chunks=(*self.chunks[:-1], EncodedTextChunk(tokens=(*last.tokens, token))))

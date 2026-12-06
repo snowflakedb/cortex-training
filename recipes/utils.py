@@ -90,8 +90,8 @@ from cortex_training._job_config import resolve_cortex_training_config_path as r
 from cortex_training._job_config import resolve_model_moe_geometry as resolve_model_moe_geometry
 from cortex_training.client import DEBUG_OPTIONS_ENV
 from cortex_training.client import encoded_media_items
-from cortex_training.client.model_input import ImageChunk
-from cortex_training.client.model_input import VideoChunk
+from cortex_training.model_input import ImageChunk
+from cortex_training.model_input import VideoChunk
 from cortex_training.client.peft import normalize_lora_peft_config
 from cortex_training.connection import ResolvedConnection
 from cortex_training.connection import resolve_connection
@@ -643,7 +643,7 @@ _MEDIA_CHUNKS = {"image": ImageChunk, "video": VideoChunk}
 class MediaPrompt:
     """A generate prompt with one media item, and what the trainer gets for it.
 
-    ``model_input`` (a :class:`~cortex_training.client.model_input.ModelInput`) goes to
+    ``model_input`` (a :class:`~cortex_training.model_input.ModelInput`) goes to
     generate, which expands the media chunk into the model's placeholder tokens and returns the
     expanded ids as the result's ``prompt_token_ids``; a trained rollout starts from those ids,
     not from the client's own tokens. ``token_id`` is the placeholder token the item's

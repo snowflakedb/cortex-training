@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for ``cortex_training.client.model_input`` (Tinker-shaped text and media chunks)."""
+"""Unit tests for ``cortex_training.model_input`` (Tinker-shaped text and media chunks)."""
 
 from __future__ import annotations
 
@@ -22,13 +22,15 @@ import dataclasses
 
 import pytest
 
-from cortex_training.client.model_input import DmelChunk
-from cortex_training.client.model_input import EncodedTextChunk
-from cortex_training.client.model_input import ImageAssetPointerChunk
-from cortex_training.client.model_input import ImageChunk
-from cortex_training.client.model_input import ModelInput
-from cortex_training.client.model_input import VideoAssetPointerChunk
-from cortex_training.client.model_input import VideoChunk
+from cortex_training.model_input import (
+    DmelChunk,
+    EncodedTextChunk,
+    ImageAssetPointerChunk,
+    ImageChunk,
+    ModelInput,
+    VideoAssetPointerChunk,
+    VideoChunk,
+)
 
 PNG = b"\x89PNG\r\n\x1a\nfake"
 MP4 = b"\x00\x00\x00\x18ftypmp42fake"

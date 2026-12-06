@@ -25,10 +25,10 @@ import torch
 
 from cortex_training import wire
 from cortex_training.client import MEDIA_INPUT_ENV
-from cortex_training.client.model_input import EncodedTextChunk
-from cortex_training.client.model_input import ImageChunk
-from cortex_training.client.model_input import ModelInput
-from cortex_training.client.model_input import VideoChunk
+from cortex_training.model_input import EncodedTextChunk
+from cortex_training.model_input import ImageChunk
+from cortex_training.model_input import ModelInput
+from cortex_training.model_input import VideoChunk
 from recipes.utils import MediaPrompt
 from recipes.utils import _forward_backward_payload
 from recipes.utils import collate
