@@ -19,9 +19,11 @@ The quickest setup is interactive:
 cortex-training login
 ```
 
-It picks one of your Snowflake connection profiles or creates one (account
-host, user, and a programmatic access token), checks the database Cortex
-Training will use, and remembers the profile in
+Choose an existing Snowflake connection profile or create one with your
+account address and Snowflake user. For a new profile, press Enter for
+**Quick setup** to sign in through your browser, check the profile, and see
+a summary of the settings. Choose **Advanced setup** to use a programmatic
+access token or customize the profile. Login remembers the profile in
 `cortex-training/config.json` in your Snowflake folder (usually
 `~/.snowflake/`). It prints the exact files it uses. See [login](../reference/cli.md#login).
 
