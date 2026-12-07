@@ -1729,7 +1729,6 @@ class SubJobConfig(BaseModel):
             wire["training_config"] = self.training.to_wire()
         if self.sampling is not None:
             wire["inference_config"] = self.sampling.to_wire()
-        _validate_source_models(self.source_models, self.source_checkpoint_info)
         if self.source_models is not None:
             wire["source_models"] = self.source_models
         if self.source_checkpoint_info is not None:
@@ -1884,23 +1883,39 @@ def create_job_body_from_job(job: Mapping[str, Any], *, experiment_name: str | N
             config.setdefault(key, None)
         source = config["source_checkpoint_info"]
         if isinstance(source, Mapping):
-            # The service reports is_external, and rejects it on create, in place of
-            # the stage path it never returns.
-            config["source_checkpoint_info"] = ({"external_stage_path": None} if source.get("is_external")
-                                                else {k: v for k, v in source.items() if k != "is_external"})
+            config["source_checkpoint_info"] = _relaunch_source(source)
         if config.get("source_models"):
-            sources = []
-            for entry in config["source_models"]:
-                if "model_registry" in entry:
-                    sources.append({"role": entry.get("role"), "registry_model": {"name": None, "version": None}})
-                elif entry.get("is_external"):
-                    sources.append({"role": entry.get("role"), "external_stage_path": None})
-                else:
-                    sources.append({k: v for k, v in entry.items() if k != "is_external"})
-            config["source_models"] = sources
+            config["source_models"] = [_relaunch_source_model(entry) for entry in config["source_models"]]
         configs.append(config)
     body["sub_job_configs"] = configs
     return _whole_numbers_as_ints(body)
+
+
+def _relaunch_source(source: Mapping[str, Any]) -> dict:
+    """Return *source* as create takes it, with ``None`` for the stage path the record leaves out.
+
+    The service reports ``is_external``, and rejects it on create, in place of that path.
+
+    Returns:
+        The source for a create body.
+    """
+    if source.get("is_external"):
+        return {"external_stage_path": None}
+    return {k: v for k, v in source.items() if k != "is_external"}
+
+
+def _relaunch_source_model(entry: Mapping[str, Any]) -> dict:
+    """Return a ``source_models`` entry as create takes it, as `_relaunch_source` does.
+
+    A registered version, which the record names only by its folders, gets ``None`` for its
+    ``name`` and ``version``.
+
+    Returns:
+        The entry for a create body.
+    """
+    if "model_registry" in entry:
+        return {"role": entry.get("role"), "registry_model": {"name": None, "version": None}}
+    return {"role": entry.get("role"), **_relaunch_source(entry)}
 
 
 # ─── Model deployments ───────────────────────────────────────────────────
