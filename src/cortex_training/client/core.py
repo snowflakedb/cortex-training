@@ -2734,8 +2734,12 @@ def _pack_token_prompts(prompts):
 
 
 def _sql_string_literal(value: str) -> str:
-    """Return ``value`` as a single-quoted Snowflake SQL string."""
-    return "'" + value.replace("'", "''") + "'"
+    """Return ``value`` as a single-quoted Snowflake SQL string.
+
+    Backslashes are doubled as well as quotes, since a Snowflake string reads a
+    backslash as the start of an escape.
+    """
+    return "'" + value.replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 def _artifact_login_options() -> dict[str, Any]:
@@ -4146,7 +4150,8 @@ class CortexTrainingClient:
             model: The target model, as name, schema.name, or database.schema.name.
                 Defaults to JOB_<job>, with hyphens removed and letters uppercased.
             version: The target version name. Defaults to CP_<checkpoint>, with
-                hyphens removed and letters uppercased.
+                hyphens removed and letters uppercased; a checkpoint ID that already
+                starts with cp_ gets no second prefix (cp_ep3 becomes CP_EP3).
             comment: An optional comment for the new version.
 
         Returns:
@@ -4193,9 +4198,16 @@ class CortexTrainingClient:
                 connection.get_query_status_throw_if_error(operation)
             except Exception as exc:  # noqa: BLE001 - the error is the result
                 result[_registry.OUT_ERROR] = _redact_secrets(str(exc)).strip()
+            error = result.get(_registry.OUT_ERROR, "")
             # A cancelled statement ends as FAILED_WITH_ERROR with error 000604.
-            if _registry.CANCELLED_ERROR_CODE in result.get(_registry.OUT_ERROR, ""):
+            if _registry.CANCELLED_ERROR_CODE in error:
                 result[_registry.OUT_STATUS] = _registry.OPERATION_CANCELLED
+            elif any(code in error for code in _registry.LOST_RACE_ERROR_CODES):
+                result[_registry.OUT_MESSAGE] = (
+                    "another registration made this model or version first; run the same "
+                    "`model register` command again: it reports ALREADY_REGISTERED when "
+                    "this checkpoint made the version"
+                )
         return result
 
     @_track_operation("get_registration")
@@ -4217,22 +4229,28 @@ class CortexTrainingClient:
             connection.close()
 
     @_track_operation("wait_for_registration")
-    def wait_for_registration(self, operation: str) -> dict[str, Any]:
+    def wait_for_registration(self, operation: str, *, timeout: float | None = None) -> dict[str, Any]:
         """Wait for a checkpoint registration to finish.
 
         Args:
             operation: The operation ID returned by register_checkpoint.
+            timeout: Seconds to wait. Defaults to 95 minutes: the registration's
+                own 90-minute timeout, plus 5 minutes.
 
         Returns:
             A dictionary with operation and its final status: SUCCEEDED, FAILED,
             or CANCELLED. Failed or canceled registrations include an error
-            message and leave no model or version behind.
+            message and leave no model or version behind. A registration that
+            another registration of the same model or version beat also has a
+            message saying how to check whether this checkpoint made the version.
 
         Raises:
-            TimeoutError: If poll_timeout expires. The registration keeps running.
+            TimeoutError: If the timeout expires. The registration keeps running.
         """
         _require_query_id(operation)
-        deadline = time.monotonic() + self.poll_timeout
+        if timeout is None:
+            timeout = _registry.REGISTRATION_WAIT_SECONDS
+        deadline = time.monotonic() + timeout
         delay = self.poll_interval
         connection = self._open_experiment_artifact_connection()
         try:
@@ -4242,7 +4260,7 @@ class CortexTrainingClient:
                     return result
                 if time.monotonic() >= deadline:
                     raise TimeoutError(
-                        f"registration {operation} did not finish within {self.poll_timeout}s; "
+                        f"registration {operation} did not finish within {timeout}s; "
                         "it keeps running"
                     )
                 delay = self._sleep_with_backoff(delay, deadline)
@@ -4250,15 +4268,21 @@ class CortexTrainingClient:
             connection.close()
 
     @_track_operation("cancel_registration")
-    def cancel_registration(self, operation: str) -> dict[str, Any]:
+    def cancel_registration(self, operation: str, *, timeout: float | None = None) -> dict[str, Any]:
         """Cancel a checkpoint registration and wait for its final status.
 
         Args:
             operation: The operation ID returned by register_checkpoint.
+            timeout: Seconds to wait for the final status, as in
+                wait_for_registration.
 
         Returns:
             A dictionary with operation and its final status. A registration
-            that already finished keeps its final status.
+            that already finished keeps its final status: SUCCEEDED leaves its
+            version in place.
+
+        Raises:
+            TimeoutError: If the timeout expires before the final status.
         """
         _require_query_id(operation)
         self._send(
@@ -4266,15 +4290,41 @@ class CortexTrainingClient:
             f"{self.base_url}/api/v2/statements/{operation}/cancel",
             explain_database=False,
         )
-        return self.wait_for_registration(operation)
+        return self.wait_for_registration(operation, timeout=timeout)
 
     def _sql_rows(self, statement: str) -> list[dict[str, Any]]:
-        """Run one SQL statement in this client's database and schema; return its rows."""
+        """Run one SQL statement in this client's database and schema; return its rows.
+
+        A statement still running when the SQL API answers comes back as 202 with
+        its handle. Its status is then read until it ends, for up to poll_timeout,
+        so an empty result always means a finished statement.
+
+        Returns:
+            The statement's rows, as dictionaries keyed by lower-case column name.
+
+        Raises:
+            TimeoutError: If the statement is still running after poll_timeout.
+            ValueError: If a 202 answer has no valid statement handle.
+        """
         resp = self._send(
             "POST",
             f"{self.base_url}/api/v2/statements",
             json={"statement": statement, "database": self.database, "schema": self.schema},
         )
+        deadline = time.monotonic() + self.poll_timeout
+        delay = self.poll_interval
+        while resp.status_code == 202:
+            handle = (resp.json() or {}).get("statementHandle")
+            if not isinstance(handle, str) or not _QUERY_ID_RE.fullmatch(handle):
+                raise ValueError("the SQL API answered 202 without a valid statement handle")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"statement {handle} did not finish within {self.poll_timeout}s; it keeps running"
+                )
+            delay = self._sleep_with_backoff(delay, deadline)
+            resp = self._send(
+                "GET", f"{self.base_url}/api/v2/statements/{handle}", explain_database=False
+            )
         body = resp.json()
         columns = [
             str(column.get("name", "")).lower()
@@ -4292,7 +4342,8 @@ class CortexTrainingClient:
         with tempfile.TemporaryDirectory(prefix="cortex-training-model-") as folder:
             cursor = connection.cursor()
             try:
-                cursor.execute(f"GET {_sql_string_literal(uri)} 'file://{folder}/'")
+                target = "file://" + Path(folder).as_posix() + "/"
+                cursor.execute(f"GET {_sql_string_literal(uri)} {_sql_string_literal(target)}")
             finally:
                 cursor.close()
             path = Path(folder) / Path(_registry.MODEL_SPEC_PATH).name
@@ -4311,8 +4362,9 @@ class CortexTrainingClient:
 
         Returns:
             A list of dictionaries with model, version, kind, base_model,
-            source_job, source_checkpoint, created_on, and comment. An unreadable
-            version spec leaves kind and base_model empty.
+            source_job, source_checkpoint, created_on, and comment. A version
+            whose spec can't be read has empty kind and base_model and an error
+            saying so, and stays in the list even when kind is given.
 
         Raises:
             ValueError: If kind is neither FULL nor LORA.
@@ -4336,48 +4388,64 @@ class CortexTrainingClient:
                         continue
                     if connection is None:
                         connection = self._open_experiment_artifact_connection()
+                    unreadable = None
                     try:
                         spec = self._model_version_spec(connection, name, version.get("name"))
-                    except Exception:  # noqa: BLE001 - one unreadable spec must not hide the rest
+                    except Exception as exc:  # noqa: BLE001 - one unreadable spec must not hide the rest
                         logger.warning("could not read the spec of %s/%s", name, version.get("name"))
                         spec = {_registry.OUT_KIND: None, _registry.OUT_BASE_MODEL: None}
-                    if wanted_kind is not None and spec[_registry.OUT_KIND] != wanted_kind:
+                        unreadable = (
+                            f"could not read {_registry.MODEL_SPEC_PATH}, so kind and base_model "
+                            f"are unknown: {_redact_secrets(str(exc)).strip()}"
+                        )
+                    # An unknown kind may be the one asked for, so the version stays listed.
+                    if (
+                        wanted_kind is not None
+                        and unreadable is None
+                        and spec[_registry.OUT_KIND] != wanted_kind
+                    ):
                         continue
-                    found.append(
-                        {
-                            _registry.OUT_MODEL: name,
-                            _registry.OUT_VERSION: version.get("name"),
-                            _registry.OUT_KIND: spec[_registry.OUT_KIND],
-                            _registry.OUT_BASE_MODEL: spec[_registry.OUT_BASE_MODEL],
-                            _registry.OUT_SOURCE_JOB: metadata.get(_registry.METADATA_SOURCE_JOB),
-                            _registry.OUT_SOURCE_CHECKPOINT: metadata.get(
-                                _registry.METADATA_SOURCE_CHECKPOINT
-                            ),
-                            _registry.OUT_CREATED_ON: version.get("created_on"),
-                            _registry.OUT_COMMENT: version.get("comment"),
-                        }
-                    )
+                    row = {
+                        _registry.OUT_MODEL: name,
+                        _registry.OUT_VERSION: version.get("name"),
+                        _registry.OUT_KIND: spec[_registry.OUT_KIND],
+                        _registry.OUT_BASE_MODEL: spec[_registry.OUT_BASE_MODEL],
+                        _registry.OUT_SOURCE_JOB: metadata.get(_registry.METADATA_SOURCE_JOB),
+                        _registry.OUT_SOURCE_CHECKPOINT: metadata.get(
+                            _registry.METADATA_SOURCE_CHECKPOINT
+                        ),
+                        _registry.OUT_CREATED_ON: version.get("created_on"),
+                        _registry.OUT_COMMENT: version.get("comment"),
+                    }
+                    if unreadable is not None:
+                        row[_registry.OUT_ERROR] = unreadable
+                    found.append(row)
         finally:
             if connection is not None:
                 connection.close()
         return found
 
     def _model_deployments_using(self, model: str, version: str | None) -> list[dict[str, Any]]:
-        """Named model deployments that use ``model`` (and ``version``, if given).
+        """Named model deployments in the model's own schema that use ``model`` (and ``version``).
 
+        ``SHOW MODEL DEPLOYMENTS`` names a deployment's model without its schema,
+        so only the model's own schema is read, where that name means this model.
         Failed or ended ones are included, since they still block the drop.
-        EVALUATION deployments keep no record, so they are not found.
+        EVALUATION deployments keep no record, so they are not found. Snowflake
+        still refuses the drop while a deployment in another schema uses the target.
 
         Returns:
             The named deployment records that still reference the target.
         """
-        wanted_model = _registry.last_identifier(model)
+        model_schema, wanted_model = _registry.model_schema_and_name(
+            model, self.database, self.schema
+        )
         wanted_version = _registry.unquote_identifier(version) if version else None
         using = []
-        for row in self._sql_rows("SHOW MODEL DEPLOYMENTS IN SCHEMA"):
+        for row in self._sql_rows(f"SHOW MODEL DEPLOYMENTS IN SCHEMA {model_schema}"):
             if str(row.get("status", "")).upper() in _registry.ENDED_MODEL_DEPLOYMENT_STATUSES:
                 continue
-            if _registry.last_identifier(str(row.get("model") or "")) != wanted_model:
+            if str(row.get("model") or "") != wanted_model:
                 continue
             if wanted_version is not None and str(row.get("version") or "") != wanted_version:
                 continue
@@ -4407,7 +4475,13 @@ class CortexTrainingClient:
             A dictionary with model, version, deployments, and dropped. When a
             named deployment still references the target and force is false,
             dropped is false and warning explains how to proceed. Failed and
-            ended deployment records also block the drop.
+            ended deployment records also block the drop. When Snowflake refuses
+            the drop because a named deployment still uses the target (error
+            402156), dropped is false and warning says so too.
+
+        Raises:
+            HTTPError: If Snowflake refuses the drop for another reason, such as
+                dropping a model's only version.
         """
         model = _registry.require_model_name(model)
         if version is not None:
@@ -4418,18 +4492,26 @@ class CortexTrainingClient:
             _registry.OUT_VERSION: version,
             _registry.OUT_DEPLOYMENTS: deployments,
         }
+        in_use_warning = (
+            "model deployments still serve this model. Snowflake refuses to drop a model or "
+            "version that a named model deployment uses: drop those deployments first "
+            "(cortex-training model-deployment drop)."
+        )
         if deployments and not force:
             result[_registry.OUT_DROPPED] = False
-            result[_registry.OUT_WARNING] = (
-                "model deployments still serve this model. Snowflake refuses to drop a model or "
-                "version that a named model deployment uses: drop those deployments first "
-                "(cortex-training model-deployment drop)."
-            )
+            result[_registry.OUT_WARNING] = in_use_warning
             return result
-        if version is None:
-            self._sql_rows(f"DROP MODEL {model}")
-        else:
-            self._sql_rows(f"ALTER MODEL {model} DROP VERSION {version}")
+        try:
+            if version is None:
+                self._sql_rows(f"DROP MODEL {model}")
+            else:
+                self._sql_rows(f"ALTER MODEL {model} DROP VERSION {version}")
+        except requests.HTTPError as exc:
+            if _response_error_code(exc.response) != _registry.MODEL_DEPLOYMENT_IN_USE_ERROR_CODE:
+                raise
+            result[_registry.OUT_DROPPED] = False
+            result[_registry.OUT_WARNING] = in_use_warning
+            return result
         result[_registry.OUT_DROPPED] = True
         return result
 

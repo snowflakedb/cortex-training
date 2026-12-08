@@ -428,6 +428,21 @@ def _add_model_common_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_registration_timeout_arg(parser: argparse.ArgumentParser) -> None:
+    """Add ``--timeout`` for the commands that wait for a registration."""
+    parser.add_argument(
+        "--timeout",
+        dest="registration_timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help=(
+            "Seconds to wait for the registration to finish before giving up "
+            "(default: 5700, the registration's own 90-minute timeout plus 5 minutes)."
+        ),
+    )
+
+
 def _add_model_parsers(subparsers) -> None:
     """Add the ``model`` command group: register, wait, cancel, list, drop."""
     model = subparsers.add_parser(
@@ -442,8 +457,9 @@ def _add_model_parsers(subparsers) -> None:
         description=(
             "Register a completed weights-only checkpoint as a Snowflake Model "
             "Registry version. Without --model and --version the version is "
-            "JOB_<job>/CP_<checkpoint>, in the job's database and schema. Prints "
-            "the registration's operation ID; --wait waits for it to finish."
+            "JOB_<job>/CP_<checkpoint>, in the job's database and schema; a "
+            "checkpoint ID that already starts with cp_ gets no second prefix. "
+            "Prints the registration's operation ID; --wait waits for it to finish."
         ),
     )
     _add_model_common_args(register)
@@ -459,19 +475,24 @@ def _add_model_parsers(subparsers) -> None:
     register.add_argument(
         "--wait", action="store_true", help="Wait until the registration finishes."
     )
-    _add_model_deployment_timeout_arg(register)
+    _add_registration_timeout_arg(register)
 
     wait = commands.add_parser(
         "wait", help="Wait for a registration to finish and print its result."
     )
     _add_model_common_args(wait)
-    _add_model_deployment_timeout_arg(wait)
+    _add_registration_timeout_arg(wait)
     wait.add_argument("operation", metavar="OPERATION", help="The registration's operation ID.")
 
     cancel = commands.add_parser(
-        "cancel", help="Cancel a running registration. Nothing of it is left behind."
+        "cancel",
+        help=(
+            "Cancel a running registration and wait for its final status. A cancelled "
+            "registration leaves nothing behind; one that already finished keeps its version."
+        ),
     )
     _add_model_common_args(cancel)
+    _add_registration_timeout_arg(cancel)
     cancel.add_argument("operation", metavar="OPERATION", help="The registration's operation ID.")
 
     list_versions = commands.add_parser(
@@ -494,10 +515,11 @@ def _add_model_parsers(subparsers) -> None:
         help="Drop a registered model, or one version with MODEL/VERSION.",
         description=(
             "Drop a registered model, or one of its versions (MODEL/VERSION). "
-            "If named model deployments still serve it, nothing is dropped and "
-            "they are listed: Snowflake refuses the drop until they are dropped. "
-            "EVALUATION deployments are not checked; they keep no record of the "
-            "version they serve."
+            "If named model deployments in the model's schema still serve it, "
+            "nothing is dropped and they are listed. Snowflake refuses the drop "
+            "while any named deployment uses it, in any schema; the command then "
+            "reports that nothing was dropped. EVALUATION deployments are not "
+            "checked; they keep no record of the version they serve."
         ),
     )
     _add_model_common_args(drop)
@@ -2722,6 +2744,13 @@ def _cmd_model_deployment(
     raise ValueError(f"unknown model-deployment command: {command}")
 
 
+def _registration_running_message(operation: str) -> str:
+    return (
+        f"registration {operation} keeps running; run `cortex-training model wait "
+        f"{operation}` to keep waiting, or `cortex-training model cancel {operation}` to stop it"
+    )
+
+
 def _registration_exit_code(result: Mapping[str, Any]) -> int:
     """0 for a finished or already-made version, 1 for a failed or cancelled one."""
     return 1 if result.get("status") in ("FAILED", "CANCELLED") else 0
@@ -2737,17 +2766,54 @@ def _cmd_model_register(args: argparse.Namespace, client, stdout: TextIO) -> int
         comment=args.comment,
     )
     if args.wait and result.get("operation"):
+        operation = result["operation"]
         try:
-            result = client.wait_for_registration(result["operation"])
+            result = client.wait_for_registration(operation, timeout=args.registration_timeout)
         except KeyboardInterrupt:
             _print_json(result, stdout, compact=args.compact)
             stdout.flush()
-            raise _InterruptedCommand(
-                f"registration {result['operation']} keeps running; "
-                f"check it with `model wait {result['operation']}`"
-            ) from None
+            raise _InterruptedCommand(_registration_running_message(operation)) from None
+        except Exception as exc:
+            # Keep the operation ID visible so a failed wait can be resumed or cancelled.
+            _print_json(result, stdout, compact=args.compact)
+            stdout.flush()
+            exc.registration_hint = _registration_running_message(operation)
+            raise
+        result = _registered_after_lost_race(client, args, result)
     _print_json(result, stdout, compact=args.compact)
     return _registration_exit_code(result)
+
+
+def _registered_after_lost_race(client, args: argparse.Namespace, result: dict) -> dict:
+    """``result``, or ALREADY_REGISTERED when it lost a race to a registration of this checkpoint.
+
+    A registration that another one beat fails with 002002 or 092917, while the
+    version may still be this checkpoint's.
+    """
+    from cortex_training import model_registry as registry
+
+    error = result.get(registry.OUT_ERROR) or ""
+    if result.get(registry.OUT_STATUS) != registry.OPERATION_FAILED or not any(
+        code in error for code in registry.LOST_RACE_ERROR_CODES
+    ):
+        return result
+    model = registry.qualify_model_name(
+        args.model or registry.default_model_name(args.job_id), client.database, client.schema
+    )
+    try:
+        found = client.find_registered_version(model, args.job_id, args.checkpoint_id)
+    except Exception:  # noqa: BLE001 - the registration's own failure is the answer
+        logger.warning("could not check whether %s has a version from this checkpoint", model)
+        return result
+    if found is None or (
+        args.model_version is not None and found != registry.unquote_identifier(args.model_version)
+    ):
+        return result
+    return {
+        registry.OUT_OPERATION: result.get(registry.OUT_OPERATION),
+        registry.OUT_STATUS: registry.OPERATION_ALREADY_REGISTERED,
+        registry.OUT_MESSAGE: f"Version {found} of model {model} is already registered from this checkpoint",
+    }
 
 
 def _cmd_model(args: argparse.Namespace, client, stdout: TextIO) -> int:
@@ -2758,13 +2824,14 @@ def _cmd_model(args: argparse.Namespace, client, stdout: TextIO) -> int:
     if command == "register":
         return _cmd_model_register(args, client, stdout)
     if command == "wait":
-        result = client.wait_for_registration(args.operation)
+        result = client.wait_for_registration(args.operation, timeout=args.registration_timeout)
         _print_json(result, stdout, compact=args.compact)
         return _registration_exit_code(result)
     if command == "cancel":
-        result = client.cancel_registration(args.operation)
+        result = client.cancel_registration(args.operation, timeout=args.registration_timeout)
         _print_json(result, stdout, compact=args.compact)
-        return 0
+        # Only a cancelled registration did what was asked; a finished one keeps its version.
+        return 0 if result.get("status") == "CANCELLED" else 1
     if command == "list":
         rows = client.list_registered_versions(job_id=args.job_id, kind=args.kind)
         _print_json({"versions": rows}, stdout, compact=args.compact)
@@ -3050,6 +3117,9 @@ def _resumable_download(args: argparse.Namespace | None) -> bool:
 def _print_resume_hint(args: argparse.Namespace | None, exc: BaseException, stderr: TextIO) -> None:
     if _resumable_download(args) and getattr(exc, "download_progress_saved", False):
         print(_FAILED_RESUME_HINT, file=stderr)
+    registration_hint = getattr(exc, "registration_hint", None)
+    if registration_hint:
+        print(registration_hint, file=stderr)
 
 
 def _is_connector_error(exc: BaseException) -> bool:

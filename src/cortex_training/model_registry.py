@@ -72,6 +72,18 @@ MODEL_SPEC_PATH = "model/model.yaml"
 # The error a cancelled statement ends with.
 CANCELLED_ERROR_CODE = "000604"
 
+# The errors a registration ends with when another registration made the model
+# (002002) or the version (092917) first. The version may come from this checkpoint.
+LOST_RACE_ERROR_CODES = ("002002", "092917")
+
+# The error Snowflake refuses a drop with while a named model deployment uses the
+# model or version.
+MODEL_DEPLOYMENT_IN_USE_ERROR_CODE = "402156"
+
+# How long a registration wait lasts by default: the registration statement's own
+# 90-minute timeout, plus 5 minutes.
+REGISTRATION_WAIT_SECONDS = 95 * 60.0
+
 # ``SHOW MODEL DEPLOYMENTS`` statuses that no longer block a drop. A FAILED or
 # TERMINATED deployment still blocks it until the deployment is dropped.
 ENDED_MODEL_DEPLOYMENT_STATUSES = frozenset({"DROPPED", "DELETED"})
@@ -121,18 +133,6 @@ def unquote_identifier(name: str) -> str:
     if len(name) >= 2 and name.startswith('"') and name.endswith('"'):
         return name[1:-1].replace('""', '"')
     return name.upper()
-
-
-def last_identifier(qualified: str) -> str:
-    """The last part of ``[[database.]schema.]name``, in stored form."""
-    quoted = False
-    start = 0
-    for index, char in enumerate(qualified):
-        if char == '"':
-            quoted = not quoted
-        elif char == "." and not quoted:
-            start = index + 1
-    return unquote_identifier(qualified[start:])
 
 
 _SPEC_FIELD = re.compile(r'^\s*(kind|base_model)\s*:\s*"?([^"\n#]*?)"?\s*$', re.MULTILINE)
@@ -204,11 +204,15 @@ def qualify_model_name(name: str, database: str, schema: str) -> str:
     return ".".join(parts)
 
 
+def model_schema_and_name(name: str, database: str, schema: str) -> tuple[str, str]:
+    """The ``database.schema`` that ``name`` is in, and its name in stored form.
+
+    A part ``name`` leaves out is filled in from ``database`` and ``schema``.
+    """
+    parts = _name_parts(qualify_model_name(name, database, schema))
+    return ".".join(parts[:-1]), unquote_identifier(parts[-1])
+
+
 def default_model_name(job_id: str) -> str:
     """The model a registration names when given none: ``JOB_<job>``, hyphens removed, upper-cased."""
     return "JOB_" + job_id.replace("-", "").upper()
-
-
-def sql_string_literal(value: str) -> str:
-    """Quote ``value`` as a single-quoted SQL string literal."""
-    return "'" + value.replace("\\", "\\\\").replace("'", "''") + "'"
