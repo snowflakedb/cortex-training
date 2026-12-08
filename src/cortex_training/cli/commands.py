@@ -2695,7 +2695,7 @@ def _cmd_model_deployment_create(
     }
     try:
         output = client.create_model_deployment(
-            raw_spec, progress=_artifact_progress_writer(stderr), **registration
+            raw_spec, _progress=_artifact_progress_writer(stderr), **registration
         )
     except KeyboardInterrupt as exc:
         # Ctrl+C during the registration wait: the registration keeps running,

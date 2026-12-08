@@ -60,8 +60,8 @@ class DeploymentClient:
     def __init__(self):
         self.calls = []
 
-    def create_model_deployment(self, spec, *, progress=None, **registration):
-        assert callable(progress)
+    def create_model_deployment(self, spec, *, _progress=None, **registration):
+        assert callable(_progress)
         self.calls.append(("create", spec, registration))
         return {"deployment": "sf-ct-x", "status": "PENDING", "base_url": self.model_deployment_base_url}
 
@@ -208,7 +208,7 @@ def test_production_checkpoint_is_registered_then_deployed_from_the_version():
     out = instance.create_model_deployment(production_checkpoint_spec(), model="M", version="V3")
 
     instance.register_checkpoint_for_deployment.assert_called_once_with(
-        JOB_ID, "cp-1", model="M", version="V3", progress=None
+        JOB_ID, "cp-1", model="M", version="V3", _progress=None
     )
     instance.create_job_from_body.assert_not_called()
     body = instance._session.post.call_args.kwargs["json"]
@@ -435,7 +435,7 @@ def test_register_for_deployment_names_the_operation_before_it_waits():
         lines.append("<wait>") or {"operation": operation, "status": "SUCCEEDED"}
     )
 
-    instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="V2", progress=lines.append)
+    instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="V2", _progress=lines.append)
 
     assert lines == [
         f"registering checkpoint cp-1 into version V2 of DB.SCH.M; operation {OPERATION}\n",
