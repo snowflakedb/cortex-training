@@ -1334,10 +1334,12 @@ weight sync.
 #### DP size compatibility
 
 If the target sub-job has a different `n_gpus` than the checkpoint's source
-sub-job (changing DP size), the target sub-job **must** have been created with
-`load_optimizer_states: false` in its `SubJobConfig`. The optimizer states are
-DP-sharded and cannot be resized. This is a **creation-time** setting; it cannot
-be changed at runtime. The server will reject incompatible loads.
+sub-job (changing DP size), the load keeps the optimizer states: the server
+re-splits the saved ZeRO stage 1 or 2 optimizer partitions across the new GPUs.
+If it cannot re-split a checkpoint's optimizer states, the load fails with an
+error. To load the weights with a fresh optimizer instead, create the target
+sub-job with `load_optimizer_states: false` in its `SubJobConfig`. This is a
+**creation-time** setting; it cannot be changed at runtime.
 
 ### 6.5 Create-time checkpoint initialization
 
@@ -1382,8 +1384,8 @@ the checkpoint has been saved.
 For training initialization from a Cortex Training `resumable` checkpoint, set
 `training_config.load_optimizer_states=false` (see
 [section 8.2](#82-trainingconfig)) to restore weights only with a fresh
-optimizer. This is required when the new job changes data-parallel size, since
-the DP-sharded optimizer cannot be resized.
+optimizer. A change of data-parallel size does not require it; see
+[DP size compatibility](#dp-size-compatibility).
 
 ### 6.6 Generate - `POST /{job_id}/generate`
 
@@ -2059,10 +2061,10 @@ Optional typed fields:
 `load_optimizer_states` controls checkpoint resume behavior for this training
 sub-job. When `false`, resuming a `resumable` checkpoint (via
 `source_checkpoint_info` or the runtime `/load` endpoint) restores model weights
-only and starts the optimizer fresh. Set it `false` to change data-parallel size
-while keeping expert parallelism, because the DP-sharded optimizer cannot be
-resized; a `true`/default resume against a different DP/world size fails fast
-with an actionable error. `None` (omitted) uses the server default (`true`).
+only and starts the optimizer fresh. A `true`/default resume at another
+data-parallel size keeps the optimizer states (see
+[DP size compatibility](#dp-size-compatibility)). `None` (omitted) uses the
+server default (`true`).
 
 `extra_training` is merged as open passthrough data, without overriding typed
 keys. `ds_config.zero_optimization.stage` must be 0, 1, or 2: ZeRO-3 is not

@@ -1362,7 +1362,7 @@ class TrainingConfig(BaseModel):
         multiplex_job_id: The sub-job, as `{job_id}:{sub_job_type}:{index}`, in another job
             whose GPUs this sub-job shares.
         load_optimizer_states: Whether to load optimizer states when you resume from a
-            checkpoint. Set it to `False` when the number of GPUs changes.
+            checkpoint. Set it to `False` to start the optimizer fresh.
     """
 
     optimizer: dict = PydanticField(description="Optimizer config dict (e.g. {name: AdamW, lr: 1e-4}).")
@@ -1371,7 +1371,7 @@ class TrainingConfig(BaseModel):
     n_gpus: int = PydanticField(gt=0, description="Number of GPUs (data-parallel size).")
     gradient_clipping: float | None = PydanticField(default=None, description="Optional gradient clipping threshold.")
     multiplex_job_id: str | None = PydanticField(default=None, description="Optional multiplex job identifier.")
-    load_optimizer_states: bool | None = PydanticField(default=None, description="Whether to load optimizer states from checkpoints. Set to False when changing DP size.")
+    load_optimizer_states: bool | None = PydanticField(default=None, description="Whether to load optimizer states from checkpoints.")
 
     model_config = ConfigDict(extra="allow", validate_assignment=True)
 
@@ -1579,9 +1579,8 @@ class SubJobConfig(BaseModel):
             multiplex_job_id: The sub-job, as `{job_id}:{sub_job_type}:{index}`, in another job
                 whose GPUs this sub-job shares.
             load_optimizer_states: Whether to load optimizer states when you resume from a
-                checkpoint. Set it to `False` when you load across different numbers of GPUs
-                (`n_gpus`), because the optimizer states are split across GPUs and can't be resized.
-                If you omit it, the service default is `True`. You can set it only when you create
+                checkpoint, including one saved with a different number of GPUs (`n_gpus`). Set it
+                to `False` to start the optimizer fresh. If you omit it, the service default is `True`. You can set it only when you create
                 the job.
             extra_training: More training settings, such as `model_provider`, `ds_config`, and
                 `peft_config`. Keys that have their own argument are ignored. The settings are
@@ -7794,10 +7793,10 @@ class CortexTrainingClient:
     ) -> str:
         """Submit a checkpoint load into an existing job, and return its request ID.
 
-        Poll for the result with `poll_request`. If the target sub-job has a different number of
-        GPUs (`n_gpus`) than the job the checkpoint was saved from, you must have created the job
-        with `load_optimizer_states=False`, because the optimizer states can't be resized. That
-        setting can't be changed after you create the job.
+        Poll for the result with `poll_request`. A load into a sub-job with a different number of
+        GPUs (`n_gpus`) than the job the checkpoint was saved from keeps the optimizer states,
+        unless you created the job with `load_optimizer_states=False`. That setting can't be
+        changed after you create the job.
 
         Args:
             job_id: The job to load the checkpoint into.
