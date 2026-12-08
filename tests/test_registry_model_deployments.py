@@ -517,6 +517,49 @@ def test_dropping_a_production_deployment_uses_the_deployments_route():
 
 
 
+def production_job() -> dict:
+    return {
+        "job_id": DEPLOYMENT_JOB_ID,
+        "status": "JOB_STATE_RUNNING",
+        "sub_jobs": [
+            {
+                "job_type": "sampling",
+                "model_name": "Qwen/Qwen3-0.6B",
+                "inference_config": {"deployment_class": "PRODUCTION", "num_replicas": 1.0, "n_gpus": 1.0, "max_seq_len": 2048.0},
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"code": "517601", "message": f"Deployment sf-ct-{DEPLOYMENT_JOB_ID} is not found or not authorized in SCH"},
+        {"code": "002003", "message": "SQL compilation error: Model deployment 'BOT' does not exist or not authorized."},
+    ],
+)
+def test_dropping_a_production_deployment_the_role_does_not_own_says_so(body, monkeypatch):
+    monkeypatch.setattr(client_module.time, "sleep", lambda *_: None)
+    instance = client()
+    instance.get_job = MagicMock(return_value=production_job())
+    instance.cancel_job = MagicMock()
+    instance._session = MagicMock()
+    response = requests.Response()
+    response.status_code = 404
+    response.headers["Content-Type"] = "application/json"
+    response._content = json.dumps(body).encode()
+    instance._session.delete.return_value = response
+
+    with pytest.raises(RuntimeError) as raised:
+        instance.drop_model_deployment(f"sf-ct-{DEPLOYMENT_JOB_ID}")
+
+    assert str(raised.value) == (
+        f"model deployment sf-ct-{DEPLOYMENT_JOB_ID} was not found in DB.SCH, or the current role "
+        "does not own it: dropping a PRODUCTION deployment needs OWNERSHIP of its MODEL DEPLOYMENT"
+    )
+    instance.cancel_job.assert_not_called()
+
+
 def test_an_external_stage_deployment_can_be_listed():
     job = {
         "job_id": DEPLOYMENT_JOB_ID,

@@ -3878,6 +3878,8 @@ source. `n_gpus` is `min_replicas * gpus_per_replica`.
 
 A `registry_model` source, `{"type": "registry_model", "model": "[[db.]schema.]name", "version": "V1"}`,
 serves a registered Model Registry version ([section 16](#16-registered-model-versions)).
+The client sends the model fully qualified: a name without a database or schema gets the
+client's `database` and `schema` (the CLI's `--database` and `--schema`) filled in.
 It is sent to `POST /deployments` instead, as
 `{"deployment": {class, min_replicas, gpu_type}, "source": {"type": "registry_model",
 "registry_model": {"name", "version"}}, "inference": {"max_seq_len"}}`; the server reads the
@@ -3897,7 +3899,9 @@ not register implicitly. `drop` ends a `PRODUCTION` deployment
 with `DELETE /deployments/sf-ct-<UUID>`, since job cancel refuses it. It sends
 the DELETE whatever the status: a failed or ended `PRODUCTION` deployment keeps
 its MODEL DEPLOYMENT record until then, and the server refuses to drop a model
-a record names.
+a record names. The server answers 404 both for a deployment that is gone and
+for one whose record the caller's role does not own; `drop` reports that as
+"not found, or the current role does not own it".
 
 ### 14.3 Statuses
 

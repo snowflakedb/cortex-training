@@ -1394,7 +1394,10 @@ cortex-training model-deployment create --spec production-checkpoint.json --wait
 ```
 
 `model-deployment drop` ends a `PRODUCTION` deployment through the
-deployments route, which also frees its name; job cancel refuses it. A
+deployments route, which also frees its name; job cancel refuses it. Only a
+role that owns the deployment's MODEL DEPLOYMENT can drop it; for any other
+role, `drop` says the deployment was not found or the current role does not
+own it. A
 `PRODUCTION` deployment that has already failed or ended keeps its record, and
 the record keeps its model from being dropped, so `drop` removes it too.
 

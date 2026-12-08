@@ -5092,7 +5092,8 @@ class CortexTrainingClient:
             ValueError: If `deployment_id` isn't an `sf-ct-<UUID>` ID with a lowercase UUID, or
                 it isn't a model deployment.
             RuntimeError: If a request fails, other than for a deployment that no longer exists.
-                The message keeps the service's error code and message.
+                The message keeps the service's error code and message. For a `PRODUCTION`
+                deployment that can't be found or that the current role doesn't own, it says so.
         """  # noqa: DOC501 - the decorator turns the HTTPError raised here into the RuntimeError
         job_id = _job_id_from_deployment_id(deployment_id)
         try:
@@ -5108,7 +5109,18 @@ class CortexTrainingClient:
         ) == PRODUCTION_DEPLOYMENT_CLASS:
             # Only the deployments route ends a PRODUCTION deployment. Send it
             # whatever the status: a failed or ended one still blocks its model's drop.
-            self._send("DELETE", f"{self._prefix}/deployments/{deployment_id}")
+            try:
+                self._send("DELETE", f"{self._prefix}/deployments/{deployment_id}")
+            except requests.HTTPError as exc:
+                if getattr(exc.response, "status_code", None) != 404:
+                    raise
+                # The service answers 404 alike for a deployment that's gone and for one
+                # whose record the current role may not drop.
+                raise RuntimeError(
+                    f"model deployment {deployment_id} was not found in "
+                    f"{self.database}.{self.schema}, or the current role does not own it: "
+                    "dropping a PRODUCTION deployment needs OWNERSHIP of its MODEL DEPLOYMENT"
+                ) from exc
             return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: True}
         if status in {DEPLOYMENT_STATUS_FAILED, DEPLOYMENT_STATUS_TERMINATED}:
             return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: False, OUT_STATUS: status}
