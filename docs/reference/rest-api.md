@@ -3201,7 +3201,9 @@ as the ones for `prompt_group_ids`, before it splits the rows.
 
 #### Keys sent in both `kwargs` and `context`
 
-When a key is in both places:
+A request sent as one flat object, without the `kwargs` wrapper, follows the
+same rules, with its top-level keys in the place of `kwargs`. When a key is in
+both places:
 
 - `loss_mask`, `prompt_group_ids`, and every other `context` key: a non-null
   `kwargs` value wins, except that a `kwargs` value that isn't a tensor yields
