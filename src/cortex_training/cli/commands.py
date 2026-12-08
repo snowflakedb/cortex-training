@@ -1045,6 +1045,13 @@ def build_parser(
         dest="model_version",
         help="Version name for the registered checkpoint (default CP_<checkpoint>).",
     )
+    deployment_create.add_argument(
+        "--gateway",
+        help=(
+            "For a PRODUCTION deployment: the AI Gateway to call it through. The "
+            "output then shows that gateway's address (from SHOW AI GATEWAYS)."
+        ),
+    )
     _add_model_deployment_timeout_arg(deployment_create)
 
     deployment_list = deployment_commands.add_parser(
@@ -2690,6 +2697,7 @@ def _cmd_model_deployment_create(
             ("register", args.register),
             ("model", args.model),
             ("version", args.model_version),
+            ("gateway", args.gateway),
         )
         if value
     }

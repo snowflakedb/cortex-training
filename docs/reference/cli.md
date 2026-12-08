@@ -1398,7 +1398,10 @@ A `PRODUCTION` deployment is called through an AI Gateway, not the schema's
 the deployment's full name `DB.SCHEMA.NAME` to send as the request's `model`,
 and a `base_url` of `https://<account host>/api/v2/aigateways/<your AI Gateway>/v1`.
 Replace the placeholder with your gateway: run `SHOW AI GATEWAYS`, take its
-`base_url` column, and add `/v1`. The gateway must allow the deployment's
+`base_url` column, and add `/v1`. Or pass `--gateway NAME`: `create` then reads
+that gateway's address from `SHOW AI GATEWAYS` before it creates anything, and
+prints it as `base_url`. A gateway that the current role can't see fails with a
+clear error, and nothing is created. The gateway must allow the deployment's
 name. `create --wait` keeps these fields; `describe`, `list`, and `wait` still
 show the schema URL for a `PRODUCTION` deployment.
 

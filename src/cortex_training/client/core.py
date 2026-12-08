@@ -2147,6 +2147,10 @@ _AI_GATEWAY_NOTE = (
     "Call this deployment through an AI Gateway that allows it, with model set as shown. "
     "Run SHOW AI GATEWAYS; the base_url column is your gateway's address. Add /v1 to it."
 )
+_AI_GATEWAY_NAMED_NOTE = (
+    "Call this deployment through AI Gateway {gateway}, with model set as shown. "
+    "The gateway must allow this model."
+)
 
 
 def _model_deployment_description(
@@ -4097,6 +4101,7 @@ class CortexTrainingClient:
         register: bool = False,
         model: str | None = None,
         version: str | None = None,
+        gateway: str | None = None,
         _progress: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         """Create a model deployment and return its metadata.
@@ -4114,17 +4119,23 @@ class CortexTrainingClient:
                 schema.name, or database.schema.name. Defaults to JOB_<job>.
             version: The version name for checkpoint registration. Defaults to
                 CP_<checkpoint>.
+            gateway: For a PRODUCTION deployment, the AI Gateway to call it
+                through. Its address is read from SHOW AI GATEWAYS before
+                anything is created.
 
         Returns:
             The deployment's metadata, including deployment, status, model_source,
             replicas, gpus_per_replica, and base_url. A PRODUCTION deployment is
             called through an AI Gateway instead: its model is the deployment's
-            fully qualified name, its base_url has a placeholder for the
-            gateway, and note says how to find the gateway's address.
+            fully qualified name, and its base_url is the gateway's address, or
+            has a placeholder for the gateway when gateway is not given. note
+            says how to call it.
 
         Raises:
             ValueError: If the spec isn't valid, register is used with a source
-                other than a checkpoint, or the source job has no model name.
+                other than a checkpoint, the source job has no model name, gateway
+                is given for an EVALUATION deployment, or the gateway is not
+                visible to the current role.
             RuntimeError: If registration or deployment creation fails. When the
                 deployment request fails after a registration, the message names
                 the registered model and version, which another call reuses.
@@ -4139,6 +4150,12 @@ class CortexTrainingClient:
         spec = ModelDeploymentSpec.from_dict(
             dict(raw_spec) if isinstance(raw_spec, Mapping) else raw_spec
         )
+        gateway_url = None
+        if gateway is not None:
+            if spec.deployment_class != PRODUCTION_DEPLOYMENT_CLASS:
+                raise ValueError(f"gateway is only for {PRODUCTION_DEPLOYMENT_CLASS} deployments")
+            # Before anything is registered or created, so a wrong name costs nothing.
+            gateway_url = self._ai_gateway_base_url(gateway)
         # Names the registered version once a checkpoint source is registered.
         registered_note: str | None = None
         if spec.source_type == SOURCE_TYPE_CHECKPOINT and (
@@ -4188,7 +4205,9 @@ class CortexTrainingClient:
                 if spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS:
                     # The response names the deployment as stored; the spec's name is the fallback.
                     metadata.update(
-                        self._production_endpoint(response.get("name") or spec.deployment_name)
+                        self._production_endpoint(
+                            response.get("name") or spec.deployment_name, gateway, gateway_url
+                        )
                     )
                 return metadata
             if spec.source_type == SOURCE_TYPE_CHECKPOINT:
@@ -4210,19 +4229,45 @@ class CortexTrainingClient:
             spec, deployment_id, self.model_deployment_base_url
         )
 
-    def _production_endpoint(self, name: str) -> dict[str, str]:
+    def _production_endpoint(
+        self, name: str, gateway: str | None = None, gateway_url: str | None = None
+    ) -> dict[str, str]:
         """Where a PRODUCTION deployment named ``name`` is called, and the model to send.
 
         An unquoted name is stored upper-cased, so the model is written that way.
+        Without a gateway, the base_url has a placeholder for the gateway's name.
 
         Returns:
             The model, base_url, and note that create returns for the deployment.
         """
+        model = _registry.qualify_model_name(name.upper(), self.database, self.schema)
+        if gateway_url is None:
+            return {
+                OUT_MODEL: model,
+                OUT_BASE_URL: f"{self.base_url}/api/v2/aigateways/{_AI_GATEWAY_PLACEHOLDER}/v1",
+                OUT_NOTE: _AI_GATEWAY_NOTE,
+            }
         return {
-            OUT_MODEL: _registry.qualify_model_name(name.upper(), self.database, self.schema),
-            OUT_BASE_URL: f"{self.base_url}/api/v2/aigateways/{_AI_GATEWAY_PLACEHOLDER}/v1",
-            OUT_NOTE: _AI_GATEWAY_NOTE,
+            OUT_MODEL: model,
+            OUT_BASE_URL: f"{gateway_url.rstrip('/')}/v1",
+            OUT_NOTE: _AI_GATEWAY_NAMED_NOTE.format(gateway=gateway),
         }
+
+    def _ai_gateway_base_url(self, gateway: str) -> str:
+        """Return the address SHOW AI GATEWAYS reports for ``gateway``.
+
+        Raises:
+            ValueError: If ``gateway`` is not one SQL identifier, or no AI Gateway
+                of that name is visible to the current role.
+        """
+        wanted = _registry.unquote_identifier(_registry.require_version_name(gateway))
+        for row in self._sql_rows("SHOW AI GATEWAYS"):
+            if row.get("name") == wanted and row.get("base_url"):
+                return str(row["base_url"])
+        raise ValueError(
+            f"AI Gateway {gateway} not found, or not visible to the current role. "
+            "Run SHOW AI GATEWAYS; the base_url column is your gateway's address."
+        )
 
     def _checkpoint_source_model_name(self, job_id: str) -> str:
         """Return the model a checkpoint's source job trained.

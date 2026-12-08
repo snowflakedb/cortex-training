@@ -245,6 +245,90 @@ def test_a_production_create_returns_the_ai_gateway_model_and_address(response, 
     assert out["deployment"] == f"sf-ct-{DEPLOYMENT_JOB_ID}"
 
 
+SHOWN_GATEWAY_URL = "https://org-acct.snowflakecomputing.com/api/v2/aigateways/my_gw"
+
+
+def gateway_row(name: str = "MY_GW", base_url: str = SHOWN_GATEWAY_URL) -> dict:
+    return {"name": name, "base_url": base_url, "privatelink_base_url": "https://pl.example/x"}
+
+
+@pytest.mark.parametrize("gateway", ["my_gw", "MY_GW"])
+def test_a_production_create_with_a_gateway_returns_its_address(gateway):
+    instance = client()
+    instance._session = MagicMock()
+    instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID, "name": "SUPPORT_BOT"})
+    instance._sql_rows = MagicMock(return_value=[gateway_row("OTHER", "https://x/other"), gateway_row()])
+
+    out = instance.create_model_deployment(production_registry_spec(), gateway=gateway)
+
+    instance._sql_rows.assert_called_once_with("SHOW AI GATEWAYS")
+    assert out["model"] == "DB.SCH.SUPPORT_BOT"
+    assert out["base_url"] == f"{SHOWN_GATEWAY_URL}/v1"
+    assert gateway in out["note"]
+
+
+def test_a_quoted_gateway_name_matches_as_stored():
+    instance = client()
+    instance._session = MagicMock()
+    instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID})
+    instance._sql_rows = MagicMock(return_value=[gateway_row("MY_GW", "https://x/upper"), gateway_row("my_gw")])
+
+    out = instance.create_model_deployment(production_registry_spec(), gateway='"my_gw"')
+
+    assert out["base_url"] == f"{SHOWN_GATEWAY_URL}/v1"
+
+
+@pytest.mark.parametrize("rows", [[], [gateway_row("OTHER")]])
+def test_an_unknown_gateway_fails_before_anything_is_created(rows):
+    instance = client()
+    instance._session = MagicMock()
+    instance._sql_rows = MagicMock(return_value=rows)
+    instance.register_checkpoint_for_deployment = MagicMock()
+
+    with pytest.raises(ValueError, match="AI Gateway my_gw not found, or not visible to the current role") as raised:
+        instance.create_model_deployment(production_checkpoint_spec(), gateway="my_gw")
+
+    assert "Run SHOW AI GATEWAYS" in str(raised.value)
+    instance.register_checkpoint_for_deployment.assert_not_called()
+    instance._session.post.assert_not_called()
+
+
+def test_a_gateway_is_only_for_production():
+    instance = client()
+    instance._session = MagicMock()
+    instance._sql_rows = MagicMock()
+
+    with pytest.raises(ValueError, match="gateway is only for PRODUCTION deployments"):
+        instance.create_model_deployment(registry_spec(), gateway="my_gw")
+
+    instance._sql_rows.assert_not_called()
+    instance._session.post.assert_not_called()
+
+
+def test_a_gateway_name_that_is_not_an_identifier_is_refused():
+    instance = client()
+    instance._sql_rows = MagicMock()
+
+    with pytest.raises(ValueError):
+        instance.create_model_deployment(production_registry_spec(), gateway="my gw; drop")
+
+    instance._sql_rows.assert_not_called()
+
+
+def test_cli_create_passes_the_gateway(tmp_path):
+    instance = client()
+    instance._session = MagicMock()
+    instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID, "name": "SUPPORT_BOT"})
+    instance._sql_rows = MagicMock(return_value=[gateway_row()])
+    path = tmp_path / "production.json"
+    path.write_text(json.dumps(production_registry_spec()))
+
+    code, stdout, _ = run_cli(instance, "model-deployment", "create", "--spec", str(path), "--gateway", "my_gw")
+
+    assert code == 0
+    assert json.loads(stdout)["base_url"] == f"{SHOWN_GATEWAY_URL}/v1"
+
+
 def test_an_evaluation_create_output_is_unchanged():
     instance = client()
     instance._session = MagicMock()

@@ -3913,7 +3913,10 @@ that name. Nothing links a deployment to a gateway, so `create` returns
 `POST /deployments` response, or the spec's name upper-cased), a `base_url` of
 `{account base URL}/api/v2/aigateways/<your AI Gateway>/v1` with that literal
 placeholder, and a `note`: `SHOW AI GATEWAYS` lists each gateway's address in
-its `base_url` column, to which `/v1` is added. `describe`, `list`, and `wait`
+its `base_url` column, to which `/v1` is added. With `gateway` given, the client
+runs `SHOW AI GATEWAYS` first and returns that gateway's `base_url` plus `/v1`
+instead; a gateway the current role can't see is an error, raised before
+anything is registered or created. `describe`, `list`, and `wait`
 read the job, which does not keep the name, so they still show the schema
 route's `base_url` for a `PRODUCTION` deployment; `create --wait` keeps the
 gateway fields from `create`.
