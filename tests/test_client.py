@@ -5646,6 +5646,148 @@ class TestPromptTensorPacking:
             assert _wire_load(kwargs["data"])["prompts"] == [[1, 2], [3, 4]]
 
 
+# ─── CortexTrainingClient — image and video prompts ──────────────────────────
+
+_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + bytes(range(16))
+_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + bytes(range(16))
+_MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00" + bytes(range(16))
+
+
+def _sent_bytes(tensor) -> bytes:
+    assert tensor.dtype == torch.uint8
+    assert tensor.dim() == 1
+    return bytes(tensor.tolist())
+
+
+class TestImageAndVideoPrompts:
+    def test_generate_sends_chunks_in_order(self):
+        c = _make_client(post_json={"request_id": "g-media"})
+        prompt = nc.ModelInput(
+            chunks=[
+                nc.EncodedTextChunk(tokens=[9707, 11, 1879]),
+                nc.ImageChunk(data=_PNG, format="png"),
+                nc.EncodedTextChunk(tokens=[3555, 279]),
+                nc.VideoChunk(data=_MP4, format="mp4"),
+                nc.EncodedTextChunk(tokens=[13]),
+            ]
+        )
+        assert c.generate("j1", prompts=["hi", [1, 2], prompt]) == "g-media"
+
+        prompts = _wire_load(c._session.post.call_args.kwargs["data"])["prompts"]
+        assert prompts[0] == "hi"
+        assert prompts[1].tolist() == [1, 2]
+        chunks = prompts[2]["chunks"]
+        assert [chunk["type"] for chunk in chunks] == [
+            "encoded_text",
+            "image",
+            "encoded_text",
+            "video",
+            "encoded_text",
+        ]
+        assert chunks[0]["tokens"].dtype == torch.int32
+        assert chunks[0]["tokens"].tolist() == [9707, 11, 1879]
+        assert set(chunks[1]) == {"type", "data", "format"}
+        assert chunks[1]["format"] == "png"
+        assert _sent_bytes(chunks[1]["data"]) == _PNG
+        assert chunks[2]["tokens"].tolist() == [3555, 279]
+        assert chunks[3]["format"] == "mp4"
+        assert _sent_bytes(chunks[3]["data"]) == _MP4
+        assert chunks[4]["tokens"].tolist() == [13]
+
+    def test_generate_keeps_per_prompt_params_aligned(self):
+        c = _make_client(post_json={"request_id": "g-aligned"})
+        images = nc.ModelInput(
+            chunks=[
+                nc.ImageChunk(data=_JPEG, format="jpeg"),
+                nc.ImageChunk(data=_PNG, format="png"),
+                nc.EncodedTextChunk(tokens=[5]),
+            ]
+        )
+        c.generate(
+            "j1",
+            prompts=[images, "b"],
+            sampling_params=[{"max_tokens": 4}, None],
+            routing_key=["rk-1", None],
+            strict=True,
+        )
+        body = _wire_load(c._session.post.call_args.kwargs["data"])
+        assert body["sampling_params"] == [{"max_tokens": 4}, None]
+        assert body["routing_key"] == ["rk-1", None]
+        assert body["strict"] is True
+        first, second = body["prompts"][0]["chunks"][:2]
+        assert (first["format"], _sent_bytes(first["data"])) == ("jpeg", _JPEG)
+        assert (second["format"], _sent_bytes(second["data"])) == ("png", _PNG)
+        assert body["prompts"][1] == "b"
+
+    def test_one_model_input_is_one_prompt(self):
+        c = _make_client(post_json={"request_id": "g-one"})
+        c.generate("j1", prompts=nc.ModelInput(chunks=[nc.ImageChunk(data=_PNG, format="png")]))
+        prompts = _wire_load(c._session.post.call_args.kwargs["data"])["prompts"]
+        assert len(prompts) == 1
+        assert _sent_bytes(prompts[0]["chunks"][0]["data"]) == _PNG
+
+    def test_env_var_keeps_media_in_the_tensor_section(self, monkeypatch):
+        monkeypatch.setenv(nc.DISABLE_TENSOR_PROMPTS_ENV, "1")
+        c = _make_client(post_json={"request_id": "g-raw-media"})
+        prompt = nc.ModelInput(
+            chunks=[nc.EncodedTextChunk(tokens=[1, 2]), nc.VideoChunk(data=_MP4, format="mp4")]
+        )
+        c.generate("j1", prompts=[[3, 4], prompt])
+        prompts = _wire_load(c._session.post.call_args.kwargs["data"])["prompts"]
+        assert prompts[0] == [3, 4]
+        assert prompts[1]["chunks"][0] == {"type": "encoded_text", "tokens": [1, 2]}
+        assert _sent_bytes(prompts[1]["chunks"][1]["data"]) == _MP4
+
+    def test_oversized_media_prompt_is_split_and_survives(self):
+        c = _make_client()
+        c._MAX_GENERATE_BYTES = 64 * 1024
+        from cortex_training import wire
+
+        def reply(*args, **kwargs):
+            chunk = wire.read_byte_chunk_metadata(kwargs["data"])
+            if chunk["chunk_idx"] < chunk["total_chunks"] - 1:
+                return _make_response({"chunk_cached": True})
+            return _make_response({"request_id": "g-big"})
+
+        c._session.post.side_effect = reply
+        big_png = _PNG + bytes(range(256)) * 400
+        prompt = nc.ModelInput(chunks=[nc.ImageChunk(data=big_png, format="png")])
+
+        assert c.generate("j1", prompts=[prompt]) == "g-big"
+        sent = [call.kwargs["data"] for call in c._session.post.call_args_list]
+        assert len(sent) > 1
+        assert wire.read_byte_chunk_metadata(sent[0])["operation"] == "generate"
+        frame = wire.decode_byte_chunks(sent, kind="request")
+        chunk = _wire_load(frame)["prompts"][0]["chunks"][0]
+        assert _sent_bytes(chunk["data"]) == big_png
+
+    @pytest.mark.parametrize(
+        ("build", "error", "match"),
+        [
+            (lambda: nc.ImageChunk(data=_PNG, format="gif"), ValueError, "image format"),
+            (lambda: nc.VideoChunk(data=_MP4, format="webm"), ValueError, "video format"),
+            (lambda: nc.ImageChunk(data=b"", format="png"), ValueError, "empty"),
+            (lambda: nc.ImageChunk(data="not bytes", format="png"), TypeError, "bytes"),
+            (lambda: nc.ImageChunk(data=_JPEG, format="png"), ValueError, "declared 'png'"),
+            (lambda: nc.VideoChunk(data=_PNG, format="mp4"), ValueError, "declared 'mp4'"),
+            (lambda: nc.ModelInput(chunks=[]), ValueError, "at least one chunk"),
+            (lambda: nc.EncodedTextChunk(tokens=[]), ValueError, "at least one token"),
+            (lambda: nc.EncodedTextChunk(tokens=[1, 2.5]), ValueError, "integer token id"),
+            (lambda: nc.ModelInput(chunks=[{"type": "image"}]), TypeError, "EncodedTextChunk"),
+        ],
+    )
+    def test_bad_chunks_are_rejected(self, build, error, match):
+        with pytest.raises(error, match=match):
+            build()
+
+    def test_generate_stream_rejects_model_input_before_sending(self):
+        c = _make_client(post_json={"request_id": "s-media"})
+        prompt = nc.ModelInput(chunks=[nc.ImageChunk(data=_PNG, format="png")])
+        with pytest.raises(TypeError, match="ModelInput"):
+            c.generate_stream("j1", prompts=["a", prompt])
+        c._session.post.assert_not_called()
+
+
 # ─── CortexTrainingClient — request polling ──────────────────────────────────
 
 
