@@ -3855,7 +3855,7 @@ Client-side checks (all others are left to the server):
 |---|---|
 | every object | no unknown keys; an error names both unknown and missing keys, so a typo such as `min_replica` is reported as such |
 | `deployment.class` | `"EVALUATION"` or `"PRODUCTION"`; `PRODUCTION` needs a `checkpoint` or `registry_model` source and `gpus_per_replica` 1 |
-| `deployment.name` | optional, `PRODUCTION` only; a non-empty string |
+| `deployment.name` | required for `PRODUCTION`, refused for `EVALUATION`; an unquoted identifier (a letter or `_`, then letters, digits, `_` or `$`), at most 255 characters. Checked before a checkpoint source is registered |
 | `source.type` | `base_model`, `checkpoint`, or `registry_model`; every source field a non-empty string |
 | `registry_model` source | `model` and `version` required; `gpus_per_replica` must be `1` |
 | counts | positive integers (`true`/`false` and fractions rejected) |

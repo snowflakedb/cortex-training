@@ -1366,8 +1366,11 @@ A `PRODUCTION` deployment with a checkpoint source registers the checkpoint
 first: it registers it as `JOB_<job>/CP_<checkpoint>` (or `--model` /
 `--version`), waits for the registration, and deploys that version, in one
 command. Registering the same checkpoint again reuses its version. A
-`PRODUCTION` deployment may set `deployment.name`, uses `gpus_per_replica` 1,
-and cannot use a `base_model` source. An `EVALUATION` deployment with a
+`PRODUCTION` deployment needs `deployment.name`, uses `gpus_per_replica` 1,
+and cannot use a `base_model` source. The name is an unquoted identifier: a
+letter or underscore, then letters, digits, underscores, or `$`, at most 255
+characters (`SUPPORT_BOT`, not `support-bot` or `"Support Bot"`). `create`
+checks it before it registers anything. An `EVALUATION` deployment with a
 checkpoint source still serves the checkpoint directly; `--register` makes it
 register first too.
 

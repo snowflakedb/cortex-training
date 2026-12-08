@@ -23,6 +23,7 @@ it must not import the client at module level. See
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -55,8 +56,13 @@ DEPLOYMENT_CLASS = "class"
 DEPLOYMENT_MIN_REPLICAS = "min_replicas"
 DEPLOYMENT_GPUS_PER_REPLICA = "gpus_per_replica"
 DEPLOYMENT_GPU_TYPE = "gpu_type"
-# Optional name of a PRODUCTION deployment (its MODEL DEPLOYMENT record).
+# The name of a PRODUCTION deployment (its MODEL DEPLOYMENT record), which
+# every PRODUCTION deployment needs. The server takes only an unquoted SQL
+# identifier of at most 255 characters; this copies that rule so a bad name
+# fails before a checkpoint source is registered.
 DEPLOYMENT_NAME = "name"
+DEPLOYMENT_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+MAX_DEPLOYMENT_NAME_LENGTH = 255
 # Keys inside spec.source, and its three source types. A checkpoint source names
 # no model: the server already knows the source job's model, so the client
 # reads it. A registry_model source names a registered Model Registry version
@@ -245,7 +251,8 @@ class ModelDeploymentSpec:
         registry_model: For a registered source, the model name, optionally qualified
             with its schema and database.
         registry_version: For a registered source, the model version name.
-        deployment_name: An optional name for a PRODUCTION deployment.
+        deployment_name: The name of a PRODUCTION deployment. `None` for an EVALUATION
+            deployment.
     """
 
     # None for a checkpoint source until create reads it from the source job.
@@ -261,7 +268,7 @@ class ModelDeploymentSpec:
     # A registry_model source's model ([[database.]schema.]name) and version.
     registry_model: str | None = None
     registry_version: str | None = None
-    # A PRODUCTION deployment's optional name.
+    # A PRODUCTION deployment's name; None for EVALUATION.
     deployment_name: str | None = None
 
     @classmethod
@@ -286,8 +293,9 @@ class ModelDeploymentSpec:
                 `checkpoint` has `job_id` and `checkpoint_id` instead of `model`, and the
                 checkpoint must be a completed `weights-only` checkpoint. A `registry_model`
                 source has `model` and `version`. PRODUCTION needs a checkpoint or
-                registered source and accepts an optional `deployment.name`.
-                Registered sources and PRODUCTION require `gpus_per_replica` 1.
+                registered source and a `deployment.name`: a letter or underscore, then
+                letters, digits, underscores, or `$`, at most 255 characters, with no
+                quotes. Registered sources and PRODUCTION require `gpus_per_replica` 1.
 
         Returns:
             The validated spec.
@@ -333,8 +341,16 @@ class ModelDeploymentSpec:
                     f"{SPEC_DEPLOYMENT}.{DEPLOYMENT_NAME} is only for "
                     f"{PRODUCTION_DEPLOYMENT_CLASS} deployments"
                 )
-            if not isinstance(deployment_name, str) or not deployment_name.strip():
-                raise ValueError(f"{SPEC_DEPLOYMENT}.{DEPLOYMENT_NAME} must be a non-empty string")
+            if (
+                not isinstance(deployment_name, str)
+                or len(deployment_name) > MAX_DEPLOYMENT_NAME_LENGTH
+                or not DEPLOYMENT_NAME_RE.fullmatch(deployment_name)
+            ):
+                raise ValueError(
+                    f"{SPEC_DEPLOYMENT}.{DEPLOYMENT_NAME} must be an unquoted identifier: a "
+                    "letter or underscore, then letters, digits, underscores, or $, at most "
+                    f"{MAX_DEPLOYMENT_NAME_LENGTH} characters"
+                )
 
         source = _strict_object(
             spec[SPEC_SOURCE],
@@ -387,6 +403,11 @@ class ModelDeploymentSpec:
             raise ValueError(
                 f"a {PRODUCTION_DEPLOYMENT_CLASS} deployment needs a "
                 f"'{SOURCE_TYPE_CHECKPOINT}' or '{SOURCE_TYPE_REGISTRY_MODEL}' source"
+            )
+        if production and deployment_name is None:
+            raise ValueError(
+                f"{SPEC_DEPLOYMENT}.{DEPLOYMENT_NAME} is required for "
+                f"{PRODUCTION_DEPLOYMENT_CLASS} deployments"
             )
         model_name = None if registry else string_fields.get(SOURCE_MODEL)
         registry_model = string_fields.get(SOURCE_MODEL) if registry else None
@@ -465,7 +486,7 @@ class ModelDeploymentSpec:
             deployment_class=deployment_class,
             registry_model=registry_model,
             registry_version=registry_version,
-            deployment_name=deployment_name.strip() if deployment_name else None,
+            deployment_name=deployment_name,
         )
 
     @property

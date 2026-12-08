@@ -142,10 +142,13 @@ def test_a_deployments_route_job_can_be_listed_and_described():
 
 def checkpoint_spec_file(tmp_path: Path, deployment_class: str = "EVALUATION") -> Path:
     path = tmp_path / "spec.json"
+    deployment = {"class": deployment_class, "min_replicas": 1, "gpus_per_replica": 1, "gpu_type": "H200"}
+    if deployment_class == "PRODUCTION":
+        deployment["name"] = "SUPPORT_BOT"
     path.write_text(
         json.dumps(
             {
-                "deployment": {"class": deployment_class, "min_replicas": 1, "gpus_per_replica": 1, "gpu_type": "H200"},
+                "deployment": deployment,
                 "source": {"type": "checkpoint", "job_id": JOB_ID, "checkpoint_id": "cp-1"},
                 "inference": {"max_seq_len": 2048},
             }
@@ -179,7 +182,14 @@ def test_cli_deployment_create_production_needs_no_flag(tmp_path):
 
 def production_checkpoint_spec(**deployment) -> dict:
     return {
-        "deployment": {"class": "PRODUCTION", "min_replicas": 2, "gpus_per_replica": 1, "gpu_type": "H200", **deployment},
+        "deployment": {
+            "class": "PRODUCTION",
+            "name": "SUPPORT_BOT",
+            "min_replicas": 2,
+            "gpus_per_replica": 1,
+            "gpu_type": "H200",
+            **deployment,
+        },
         "source": {"type": "checkpoint", "job_id": JOB_ID, "checkpoint_id": "cp-1"},
         "inference": {"max_seq_len": 8192},
     }
@@ -193,7 +203,7 @@ def test_production_checkpoint_is_registered_then_deployed_from_the_version():
     instance._session = MagicMock()
     instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID})
 
-    out = instance.create_model_deployment(production_checkpoint_spec(name="SUPPORT_BOT"), model="M", version="V3")
+    out = instance.create_model_deployment(production_checkpoint_spec(), model="M", version="V3")
 
     instance.register_checkpoint_for_deployment.assert_called_once_with(JOB_ID, "cp-1", model="M", version="V3")
     instance.create_job_from_body.assert_not_called()
@@ -214,6 +224,7 @@ def test_evaluation_checkpoint_still_deploys_straight_from_the_checkpoint():
     instance.create_job_from_body = MagicMock(return_value={"job_id": DEPLOYMENT_JOB_ID})
     spec = production_checkpoint_spec()
     spec["deployment"]["class"] = "EVALUATION"
+    del spec["deployment"]["name"]
 
     instance.create_model_deployment(spec)
 
@@ -235,6 +246,53 @@ def test_production_spec_rules():
     assert ModelDeploymentSpec.from_dict(production_checkpoint_spec(name="SUPPORT_BOT")).to_public_spec()[
         "deployment"
     ]["name"] == "SUPPORT_BOT"
+
+
+@pytest.mark.parametrize("name", ["SUPPORT_BOT", "_bot", "bot$2", "B" * 255])
+def test_a_production_name_is_an_unquoted_identifier(name):
+    spec = ModelDeploymentSpec.from_dict(production_checkpoint_spec(name=name))
+    assert spec.deployment_name == name
+
+
+def test_a_production_deployment_needs_a_name():
+    spec = production_checkpoint_spec()
+    del spec["deployment"]["name"]
+    with pytest.raises(ValueError, match="deployment.name is required for PRODUCTION"):
+        ModelDeploymentSpec.from_dict(spec)
+
+
+@pytest.mark.parametrize(
+    "name", ["support-bot", '"Support Bot"', "2bot", "", " BOT", "B" * 256, 7]
+)
+def test_a_production_name_must_be_an_unquoted_identifier(name):
+    with pytest.raises(ValueError, match="deployment.name must be an unquoted identifier"):
+        ModelDeploymentSpec.from_dict(production_checkpoint_spec(name=name))
+
+
+@pytest.mark.parametrize("name", [None, "support-bot", "B" * 256])
+def test_a_bad_production_name_fails_before_registration(name):
+    instance = client()
+    instance._session = MagicMock()
+    instance.register_checkpoint = MagicMock()
+    spec = production_checkpoint_spec(name=name)
+    if name is None:
+        del spec["deployment"]["name"]
+
+    with pytest.raises(ValueError, match="deployment.name"):
+        instance.create_model_deployment(spec)
+
+    instance.register_checkpoint.assert_not_called()
+    instance._session.post.assert_not_called()
+
+
+def test_cli_dry_run_refuses_a_production_spec_without_a_name(tmp_path):
+    path = tmp_path / "spec.json"
+    spec = production_checkpoint_spec()
+    del spec["deployment"]["name"]
+    path.write_text(json.dumps(spec))
+    code, _, stderr = run_cli(None, "model-deployment", "create", "--spec", str(path), "--dry-run")
+    assert code == 1
+    assert "deployment.name is required for PRODUCTION" in stderr
 
 
 
