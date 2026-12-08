@@ -2684,11 +2684,9 @@ def _cmd_model_deployment_create(
             raise
         _print_json(running, stdout, compact=args.compact)
         stdout.flush()
-        operation = running["operation"]
         raise _InterruptedCommand(
-            f"registration {operation} keeps running; check it with `model wait {operation}` "
-            f"or stop it with `model cancel {operation}`. Once it succeeds, run this command "
-            "again to deploy the registered version"
+            _registration_running_message(running["operation"])
+            + ". Once it succeeds, run this command again to deploy the registered version"
         ) from None
     if args.wait:
         deployment_id = output[OUT_DEPLOYMENT]

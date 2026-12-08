@@ -400,7 +400,9 @@ def test_cli_ctrl_c_during_registration_names_the_operation(tmp_path):
     assert code == 130
     assert json.loads(stdout) == {"operation": OPERATION, "status": "RUNNING", "model": "DB.SCH.M", "version": "V2"}
     assert f"registration {OPERATION} keeps running" in stderr
-    assert f"`model wait {OPERATION}`" in stderr and f"`model cancel {OPERATION}`" in stderr
+    assert f"`cortex-training model wait {OPERATION}`" in stderr
+    assert f"`cortex-training model cancel {OPERATION}`" in stderr
+    assert "run this command again to deploy the registered version" in stderr
     instance._session.post.assert_not_called()
 
 
