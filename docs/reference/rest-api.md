@@ -3190,6 +3190,101 @@ The result's `metrics["weighted_cross_entropy_objective_sum"]` is
 `L_surrogate`, not `L`; read it rather than `avg_loss`, whose scale depends on
 how the server combines its ranks' losses.
 
+### 10.6 Row assignment across data-parallel ranks
+
+The service splits the rows of each training request (a forward/backward
+request, or a `forward` operation on a training sub-job) across the training
+sub-job's `world_size / sp_size` data-parallel ranks, and returns results in
+request order. The assignment decides which rows share a rank. It doesn't
+change the objective, because the service derives request-wide counts, such
+as the ones for `prompt_group_ids`, before it splits the rows.
+
+#### Keys sent in both `kwargs` and `context`
+
+When a key is in both places:
+
+- `loss_mask`, `prompt_group_ids`, and every other `context` key: a non-null
+  `kwargs` value wins, except that a `kwargs` value that isn't a tensor yields
+  to a `context` tensor. The request-wide counts and the prompt grouping
+  below are derived from the same values the training step uses. Earlier
+  service versions let a `context` value replace the `kwargs` value.
+- `balance_batch`: the first boolean wins, `kwargs` first.
+- `max_response_len`, `max_token_len_per_gpu`, `rollout_n`, and
+  `zorro_train_max_rollouts`: the first non-null value wins, `kwargs` first.
+- `zorro_train_enable`: the request is a prompt-group step (described below)
+  when either place sets it to `true`.
+
+#### `balance_batch`
+
+| `balance_batch` | Assignment |
+|---|---|
+| omitted, `null`, or `true` | Balanced, as described below |
+| `false` | Arrival order |
+
+Arrival order keeps rows in request order and cuts them into contiguous
+ranges. When the row count isn't a multiple of the rank count, the first
+`rows % ranks` ranks get one extra row. In every mode, the service rejects a
+request with fewer rows than data-parallel ranks.
+
+The keys `load_balancer`, `zorro_load_balancer`, and
+`zorro_train_load_balancer` are ignored, whatever their value. To keep arrival
+order, send `balance_batch: false`.
+
+#### Balanced assignment without prompt groups
+
+Each row costs the square of its valid token count. Rows are placed costliest
+first on the rank with the lowest total cost, and each rank holds as many rows
+as it would in arrival order. A row's valid tokens are the sum of its
+`attention_mask`. Without an `attention_mask`, they're the leading run of
+`position_ids` that advances by one from the row's first position. Without
+either, a request with `processing` uses the row's `loss_mask` sum, and any
+other request uses the padded width.
+
+#### `prompt_group_ids`
+
+With balancing on, a 1-D integer `prompt_group_ids` tensor with one ID per row
+keeps each group's rows on one rank. Groups are packed by their summed row
+cost into ranks that each hold the same number of rows. The service keeps
+arrival order instead when:
+
+- the IDs are a floating-point, complex, or boolean tensor;
+- the IDs aren't 1-D, or there isn't one ID per row; or
+- whole groups can't fill equal ranks: the row count isn't a multiple of the
+  rank count, a group has more rows than a rank holds, or no packing is found
+  within the search budget.
+
+The service doesn't fall back to per-row length balancing in these cases. IDs
+that aren't a tensor, after the precedence above, are ignored, and rows are
+balanced by length.
+
+#### `zorro_train_enable`
+
+A request with `zorro_train_enable: true` and balancing on keeps each prompt
+group on one rank. Rows are grouped by an integer `prompt_group_ids` tensor
+when there is one, and otherwise by identical prompt tokens: the first
+`S - max_response_len` columns of `input_ids`. A group with more rows than
+`zorro_train_max_rollouts` (or `rollout_n` when that's absent) is cut into
+contiguous chunks of at most that many rows. The rows run the ordinary
+forward pass in the layout the client sent.
+
+The request fails before the model runs when:
+
+- the training sub-job's `sp_size` is greater than 1;
+- `max_response_len` or `max_token_len_per_gpu` is missing, or both
+  `rollout_n` and `zorro_train_max_rollouts` are missing;
+- `input_ids` isn't 2-D, or there's no `attention_mask`, for example on a
+  request that states token validity only through `position_ids`;
+- `max_token_len_per_gpu` is smaller than the prompt width plus
+  `max_response_len` times the group row limit above;
+- the row count isn't a multiple of the rank count, a group has more rows than
+  a rank holds, or no packing is found within the search budget; or
+- the request has no more rows than ranks and a group has more than one row,
+  so one row per rank would split it.
+
+Creating the job doesn't check these, because `zorro_train_enable` is a
+per-request key. With `balance_batch: false`, none of these checks applies and
+the rows keep arrival order.
+
 ---
 
 ## 11. Result summary
