@@ -4120,24 +4120,32 @@ call while the first still runs starts a second registration.
 with the Snowflake Connector's `get_query_status` (the SQL API cannot return a
 finished `CREATE MODEL`'s result), and `cancel_registration` calls
 `POST /api/v2/statements/{operation}/cancel`. A failed or cancelled
-registration leaves no model or version.
+registration leaves no model or version. `ABORTING` counts as still running
+until it becomes `ABORTED`. An operation ID that Snowflake still doesn't know
+after a minute (`NO_DATA`) makes the wait fail; `get_registration` reports it
+as `NOT_FOUND`.
 
 `list_registered_versions` runs `SHOW MODELS` (keeping `model_type =
 CORTEX_TRAINING`) and `SHOW VERSIONS`, whose `metadata` holds `source_job`,
 `source_checkpoint`, and `registration_query_id`, and reads `kind` and
 `base_model` from each version's `model/model.yaml`. A version whose
-`model.yaml` can't be read keeps empty `kind` and `base_model`, gets an
-`error`, and stays in a `kind`-filtered list.
-`drop_registered_model` first reads `SHOW MODEL DEPLOYMENTS IN SCHEMA` for the
-model's own schema, matching the model's full name, and drops nothing while a
-named deployment there still serves the model or version, unless `force`; it
-then runs `DROP MODEL` or `ALTER MODEL ... DROP VERSION`.
-The server itself refuses both while a named deployment in any schema uses the
-model (`402156`, "Model is being used by MODEL DEPLOYMENT"); the client then
+`model.yaml` is missing or can't be read keeps empty `kind` and `base_model`,
+gets an `error`, and stays in a `kind`-filtered list. `created_on` is turned
+from the SQL API's seconds into an ISO 8601 time in UTC.
+`drop_registered_model` first checks with `SHOW MODELS` that the model is a
+`CORTEX_TRAINING` model. Unless `force`, it then reads `SHOW MODEL DEPLOYMENTS
+IN ACCOUNT FOR MODEL ... [VERSION ...]`, which finds deployments by the model's
+ID, and drops nothing while a named deployment still serves the model or
+version. It then runs `DROP MODEL` or `ALTER MODEL ... DROP VERSION`, resent
+only if the first one never reached Snowflake. The client's database and
+schema are quoted in this SQL when they need it.
+The server itself refuses both while a named deployment uses the model
+(`402156`, "Model is being used by MODEL DEPLOYMENT"); the client then
 returns `dropped: false` with a `warning`. The server also refuses dropping a
 model's only version (`092958`) or its default version (`092922`).
 A statement that the SQL API answers with 202 (still running) is read again
 until it ends, for up to `poll_timeout`, so an empty result always means a
-finished statement.
+finished statement. A large result comes in pages (partitions), and every page
+is read.
 A cancelled registration's statement ends with error `000604`, which the
 client reports as `CANCELLED`.

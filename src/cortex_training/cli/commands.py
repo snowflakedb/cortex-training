@@ -514,12 +514,13 @@ def _add_model_parsers(subparsers) -> None:
         "drop",
         help="Drop a registered model, or one version with MODEL/VERSION.",
         description=(
-            "Drop a registered model, or one of its versions (MODEL/VERSION). "
-            "If named model deployments in the model's schema still serve it, "
-            "nothing is dropped and they are listed. Snowflake refuses the drop "
-            "while any named deployment uses it, in any schema; the command then "
-            "reports that nothing was dropped. EVALUATION deployments are not "
-            "checked; they keep no record of the version they serve."
+            "Drop a registered Cortex Training model, or one of its versions "
+            "(MODEL/VERSION). Other types of models are not dropped. If named "
+            "model deployments still serve it, in any schema, nothing is dropped "
+            "and they are listed. Snowflake also refuses the drop while a named "
+            "deployment uses it; the command then reports that nothing was "
+            "dropped. EVALUATION deployments are not checked; they keep no record "
+            "of the version they serve."
         ),
     )
     _add_model_common_args(drop)
@@ -2797,17 +2798,20 @@ def _registered_after_lost_race(client, args: argparse.Namespace, result: dict) 
         code in error for code in registry.LOST_RACE_ERROR_CODES
     ):
         return result
-    model = registry.qualify_model_name(
-        args.model or registry.default_model_name(args.job_id), client.database, client.schema
-    )
+    model = args.model or registry.default_model_name(args.job_id)
+    # The version this registration tried to make: the one asked for, or the server's default.
+    if args.model_version is not None:
+        version = registry.unquote_identifier(args.model_version)
+    else:
+        version = registry.default_version_name(args.checkpoint_id)
     try:
-        found = client.find_registered_version(model, args.job_id, args.checkpoint_id)
+        found = client.find_registered_version(
+            model, args.job_id, args.checkpoint_id, version=version
+        )
     except Exception:  # noqa: BLE001 - the registration's own failure is the answer
         logger.warning("could not check whether %s has a version from this checkpoint", model)
         return result
-    if found is None or (
-        args.model_version is not None and found != registry.unquote_identifier(args.model_version)
-    ):
+    if found is None:
         return result
     return {
         registry.OUT_OPERATION: result.get(registry.OUT_OPERATION),

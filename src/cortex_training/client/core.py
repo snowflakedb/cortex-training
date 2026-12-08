@@ -4246,17 +4246,27 @@ class CortexTrainingClient:
 
         Raises:
             TimeoutError: If the timeout expires. The registration keeps running.
+            ValueError: If Snowflake still knows no statement with this operation
+                ID after a minute, such as for a mistyped ID.
         """
         _require_query_id(operation)
         if timeout is None:
             timeout = _registry.REGISTRATION_WAIT_SECONDS
-        deadline = time.monotonic() + timeout
+        started = time.monotonic()
+        deadline = started + timeout
         delay = self.poll_interval
         connection = self._open_experiment_artifact_connection()
         try:
             while True:
                 result = self._registration_status(connection, operation)
-                if result[_registry.OUT_STATUS] != _registry.OPERATION_RUNNING:
+                status = result[_registry.OUT_STATUS]
+                if status == _registry.OPERATION_NOT_FOUND:
+                    # A new statement can take a moment to appear; a wrong ID never does.
+                    if time.monotonic() - started >= _registry.REGISTRATION_NOT_FOUND_SECONDS:
+                        raise ValueError(
+                            f"no registration {operation} was found; check the operation ID"
+                        )
+                elif status != _registry.OPERATION_RUNNING:
                     return result
                 if time.monotonic() >= deadline:
                     raise TimeoutError(
@@ -4292,24 +4302,32 @@ class CortexTrainingClient:
         )
         return self.wait_for_registration(operation, timeout=timeout)
 
-    def _sql_rows(self, statement: str) -> list[dict[str, Any]]:
+    def _sql_rows(self, statement: str, *, retry_on=_is_transient) -> list[dict[str, Any]]:
         """Run one SQL statement in this client's database and schema; return its rows.
 
         A statement still running when the SQL API answers comes back as 202 with
         its handle. Its status is then read until it ends, for up to poll_timeout,
-        so an empty result always means a finished statement.
+        so an empty result always means a finished statement. A large result comes
+        in pages (partitions), and every page is read.
+
+        Args:
+            statement: The SQL statement.
+            retry_on: Which failures resend the statement. A statement that changes
+                something passes ``_is_connect_error``, so it is resent only when
+                the first one never reached Snowflake.
 
         Returns:
             The statement's rows, as dictionaries keyed by lower-case column name.
 
         Raises:
             TimeoutError: If the statement is still running after poll_timeout.
-            ValueError: If a 202 answer has no valid statement handle.
+            ValueError: If an answer has no valid statement handle where one is needed.
         """
         resp = self._send(
             "POST",
             f"{self.base_url}/api/v2/statements",
             json={"statement": statement, "database": self.database, "schema": self.schema},
+            retry_on=retry_on,
         )
         deadline = time.monotonic() + self.poll_timeout
         delay = self.poll_interval
@@ -4326,11 +4344,23 @@ class CortexTrainingClient:
                 "GET", f"{self.base_url}/api/v2/statements/{handle}", explain_database=False
             )
         body = resp.json()
-        columns = [
-            str(column.get("name", "")).lower()
-            for column in ((body.get("resultSetMetaData") or {}).get("rowType") or [])
-        ]
-        return [dict(zip(columns, row)) for row in (body.get("data") or [])]
+        metadata = body.get("resultSetMetaData") or {}
+        columns = [str(column.get("name", "")).lower() for column in (metadata.get("rowType") or [])]
+        rows = list(body.get("data") or [])
+        pages = len(metadata.get("partitionInfo") or [])
+        if pages > 1:
+            handle = body.get("statementHandle")
+            if not isinstance(handle, str) or not _QUERY_ID_RE.fullmatch(handle):
+                raise ValueError("the SQL API answered in pages without a valid statement handle")
+            for page in range(1, pages):
+                resp = self._send(
+                    "GET",
+                    f"{self.base_url}/api/v2/statements/{handle}",
+                    params={"partition": page},
+                    explain_database=False,
+                )
+                rows.extend(resp.json().get("data") or [])
+        return [dict(zip(columns, row)) for row in rows]
 
     def _model_version_spec(self, connection: Any, model: str, version: str) -> dict[str, Any]:
         """Read ``kind`` and ``base_model`` from one version's ``model/model.yaml``."""
@@ -4347,7 +4377,10 @@ class CortexTrainingClient:
             finally:
                 cursor.close()
             path = Path(folder) / Path(_registry.MODEL_SPEC_PATH).name
-            text = path.read_text(encoding="utf-8") if path.exists() else ""
+            # GET of a missing file copies nothing and raises nothing.
+            if not path.exists():
+                raise FileNotFoundError(f"the version has no {_registry.MODEL_SPEC_PATH}")
+            text = path.read_text(encoding="utf-8")
         return _registry.parse_model_spec(text)
 
     @_track_operation("list_registered_versions")
@@ -4414,7 +4447,7 @@ class CortexTrainingClient:
                         _registry.OUT_SOURCE_CHECKPOINT: metadata.get(
                             _registry.METADATA_SOURCE_CHECKPOINT
                         ),
-                        _registry.OUT_CREATED_ON: version.get("created_on"),
+                        _registry.OUT_CREATED_ON: _registry.readable_time(version.get("created_on")),
                         _registry.OUT_COMMENT: version.get("comment"),
                     }
                     if unreadable is not None:
@@ -4425,39 +4458,54 @@ class CortexTrainingClient:
                 connection.close()
         return found
 
-    def _model_deployments_using(self, model: str, version: str | None) -> list[dict[str, Any]]:
-        """Named model deployments in the model's own schema that use ``model`` (and ``version``).
+    def _sql_model_name(self, model: str) -> str:
+        """``model`` as ``database.schema.name`` for SQL, with this client's parts quoted if needed."""
+        return _registry.qualify_model_name(
+            model, _registry.sql_name_part(self.database), _registry.sql_name_part(self.schema)
+        )
 
-        ``SHOW MODEL DEPLOYMENTS`` names a deployment's model without its schema,
-        so only the model's own schema is read, where that name means this model.
-        Failed or ended ones are included, since they still block the drop.
-        EVALUATION deployments keep no record, so they are not found. Snowflake
-        still refuses the drop while a deployment in another schema uses the target.
+    def _model_deployments_using(self, model: str, version: str | None) -> list[dict[str, Any]]:
+        """Named model deployments, in any schema, that use ``model`` (and ``version``, if given).
+
+        Snowflake looks the deployments up by the model's ID, so a model of the
+        same name elsewhere doesn't match. Failed or ended ones are included,
+        since they still block the drop. EVALUATION deployments keep no record,
+        so they are not found.
 
         Returns:
             The named deployment records that still reference the target.
         """
-        model_schema, wanted_model = _registry.model_schema_and_name(
-            model, self.database, self.schema
+        statement = f"SHOW MODEL DEPLOYMENTS IN ACCOUNT FOR MODEL {model}"
+        if version is not None:
+            statement += f" VERSION {version}"
+        return [
+            {
+                "name": row.get("name"),
+                "status": row.get("status"),
+                "model": row.get("model"),
+                "version": row.get("version"),
+            }
+            for row in self._sql_rows(statement)
+            if str(row.get("status", "")).upper() not in _registry.ENDED_MODEL_DEPLOYMENT_STATUSES
+        ]
+
+    def _require_cortex_training_model(self, model: str) -> None:
+        """Refuse to go on unless ``model`` is a ``CORTEX_TRAINING`` model.
+
+        Raises:
+            ValueError: If the model doesn't exist, or is another type of model.
+        """
+        model_schema, name = _registry.model_schema_and_name(model, self.database, self.schema)
+        rows = self._sql_rows(
+            f"SHOW MODELS LIKE {_sql_string_literal(name)} IN SCHEMA {model_schema}"
         )
-        wanted_version = _registry.unquote_identifier(version) if version else None
-        using = []
-        for row in self._sql_rows(f"SHOW MODEL DEPLOYMENTS IN SCHEMA {model_schema}"):
-            if str(row.get("status", "")).upper() in _registry.ENDED_MODEL_DEPLOYMENT_STATUSES:
-                continue
-            if str(row.get("model") or "") != wanted_model:
-                continue
-            if wanted_version is not None and str(row.get("version") or "") != wanted_version:
-                continue
-            using.append(
-                {
-                    "name": row.get("name"),
-                    "status": row.get("status"),
-                    "model": row.get("model"),
-                    "version": row.get("version"),
-                }
+        found = [row for row in rows if row.get("name") == name]
+        if not found:
+            raise ValueError(f"model {model} was not found")
+        if str(found[0].get("model_type", "")).upper() != _registry.MODEL_TYPE_CORTEX_TRAINING:
+            raise ValueError(
+                f"model {model} is not a Cortex Training model, so this command doesn't drop it"
             )
-        return using
 
     @_track_operation("drop_registered_model")
     def drop_registered_model(
@@ -4468,8 +4516,8 @@ class CortexTrainingClient:
         Args:
             model: The model, as name, schema.name, or database.schema.name.
             version: The version to drop. Omit it to drop the whole model.
-            force: Send the drop even when named deployments reference the model
-                or version. Snowflake still refuses to drop a referenced model.
+            force: Skip the check for named deployments and send the drop.
+                Snowflake still refuses to drop a model a named deployment uses.
 
         Returns:
             A dictionary with model, version, deployments, and dropped. When a
@@ -4480,13 +4528,16 @@ class CortexTrainingClient:
             402156), dropped is false and warning says so too.
 
         Raises:
+            ValueError: If the model doesn't exist or is not a Cortex Training
+                model; only Cortex Training models are dropped.
             HTTPError: If Snowflake refuses the drop for another reason, such as
                 dropping a model's only version.
         """
-        model = _registry.require_model_name(model)
+        model = self._sql_model_name(_registry.require_model_name(model))
         if version is not None:
             version = _registry.require_version_name(version)
-        deployments = self._model_deployments_using(model, version)
+        self._require_cortex_training_model(model)
+        deployments = [] if force else self._model_deployments_using(model, version)
         result: dict[str, Any] = {
             _registry.OUT_MODEL: model,
             _registry.OUT_VERSION: version,
@@ -4497,15 +4548,16 @@ class CortexTrainingClient:
             "version that a named model deployment uses: drop those deployments first "
             "(cortex-training model-deployment drop)."
         )
-        if deployments and not force:
+        if deployments:
             result[_registry.OUT_DROPPED] = False
             result[_registry.OUT_WARNING] = in_use_warning
             return result
+        statement = (
+            f"DROP MODEL {model}" if version is None else f"ALTER MODEL {model} DROP VERSION {version}"
+        )
         try:
-            if version is None:
-                self._sql_rows(f"DROP MODEL {model}")
-            else:
-                self._sql_rows(f"ALTER MODEL {model} DROP VERSION {version}")
+            # A drop that timed out may have worked, so it is resent only if it never arrived.
+            self._sql_rows(statement, retry_on=_is_connect_error)
         except requests.HTTPError as exc:
             if _response_error_code(exc.response) != _registry.MODEL_DEPLOYMENT_IN_USE_ERROR_CODE:
                 raise
@@ -4515,25 +4567,31 @@ class CortexTrainingClient:
         result[_registry.OUT_DROPPED] = True
         return result
 
-    def find_registered_version(self, model: str, job_id: str, checkpoint_id: str) -> str | None:
+    def find_registered_version(
+        self, model: str, job_id: str, checkpoint_id: str, *, version: str | None = None
+    ) -> str | None:
         """Find a model version registered from a training checkpoint.
 
         Args:
             model: The model, as name, schema.name, or database.schema.name.
             job_id: The training job that owns the checkpoint.
             checkpoint_id: The checkpoint used to register the version.
+            version: Only this version counts, in its stored form. By default
+                any version registered from the checkpoint does.
 
         Returns:
             The matching version name, or None if no version matches.
         """
-        model = _registry.require_model_name(model)
-        for version in self._sql_rows(f"SHOW VERSIONS IN MODEL {model}"):
-            metadata = _registry.version_metadata(version.get("metadata"))
+        model = self._sql_model_name(_registry.require_model_name(model))
+        for row in self._sql_rows(f"SHOW VERSIONS IN MODEL {model}"):
+            if version is not None and row.get("name") != version:
+                continue
+            metadata = _registry.version_metadata(row.get("metadata"))
             if (
                 metadata.get(_registry.METADATA_SOURCE_JOB) == job_id
                 and metadata.get(_registry.METADATA_SOURCE_CHECKPOINT) == checkpoint_id
             ):
-                return version.get("name")
+                return row.get("name")
         return None
 
     @staticmethod

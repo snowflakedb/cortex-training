@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
+from datetime import timezone
 from typing import Any
 
 # The Model Registry type every registered checkpoint version has.
@@ -43,6 +45,8 @@ OPERATION_FAILED = "FAILED"
 OPERATION_CANCELLED = "CANCELLED"
 # ``:register`` answered 200: this checkpoint already made that version.
 OPERATION_ALREADY_REGISTERED = "ALREADY_REGISTERED"
+# Snowflake knows no statement with this operation ID.
+OPERATION_NOT_FOUND = "NOT_FOUND"
 
 # Keys of the output this client returns.
 OUT_OPERATION = "operation"
@@ -84,14 +88,20 @@ MODEL_DEPLOYMENT_IN_USE_ERROR_CODE = "402156"
 # 90-minute timeout, plus 5 minutes.
 REGISTRATION_WAIT_SECONDS = 95 * 60.0
 
+# How long a wait keeps asking about an operation ID Snowflake doesn't know
+# before it decides the ID is wrong.
+REGISTRATION_NOT_FOUND_SECONDS = 60.0
+
 # ``SHOW MODEL DEPLOYMENTS`` statuses that no longer block a drop. A FAILED or
 # TERMINATED deployment still blocks it until the deployment is dropped.
 ENDED_MODEL_DEPLOYMENT_STATUSES = frozenset({"DROPPED", "DELETED"})
 
 # Connector QueryStatus names, grouped by the operation state they mean.
 _SUCCEEDED_QUERY_STATUSES = frozenset({"SUCCESS"})
-_CANCELLED_QUERY_STATUSES = frozenset({"ABORTED", "ABORTING"})
+# ABORTING is a cancel still in progress, so it counts as running.
+_CANCELLED_QUERY_STATUSES = frozenset({"ABORTED"})
 _FAILED_QUERY_STATUSES = frozenset({"FAILED_WITH_ERROR", "FAILED_WITH_INCIDENT", "DISCONNECTED"})
+_NOT_FOUND_QUERY_STATUSES = frozenset({"NO_DATA"})
 
 
 def operation_state(query_status_name: str) -> str:
@@ -103,6 +113,8 @@ def operation_state(query_status_name: str) -> str:
         return OPERATION_CANCELLED
     if name in _FAILED_QUERY_STATUSES:
         return OPERATION_FAILED
+    if name in _NOT_FOUND_QUERY_STATUSES:
+        return OPERATION_NOT_FOUND
     return OPERATION_RUNNING
 
 
@@ -145,6 +157,19 @@ def parse_model_spec(text: str) -> dict[str, str | None]:
         if found[key] is None and value.strip():
             found[key] = value.strip()
     return found
+
+
+def readable_time(raw: Any) -> Any:
+    """A SQL API timestamp (seconds since 1970, maybe followed by a zone offset) as ISO 8601 UTC.
+
+    ``"1795121757.934"`` becomes ``"2026-11-19T20:55:57.934+00:00"``. Anything else is
+    returned as it is.
+    """
+    try:
+        seconds = float(str(raw).split()[0])
+    except (IndexError, ValueError):
+        return raw
+    return datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="milliseconds")
 
 
 def version_metadata(raw: Any) -> dict[str, Any]:
@@ -211,6 +236,30 @@ def model_schema_and_name(name: str, database: str, schema: str) -> tuple[str, s
     """
     parts = _name_parts(qualify_model_name(name, database, schema))
     return ".".join(parts[:-1]), unquote_identifier(parts[-1])
+
+
+_UNQUOTED_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+
+
+def sql_name_part(name: str) -> str:
+    """``name`` as one part of a SQL name: as it is when SQL accepts it unquoted, else quoted.
+
+    ``my-db`` becomes ``"my-db"``; ``MYDB``, ``mydb`` and ``"My DB"`` stay as they are.
+    """
+    name = name.strip()
+    if _UNQUOTED_NAME.fullmatch(name) or (len(name) >= 2 and name[0] == name[-1] == '"'):
+        return name
+    return '"' + name.replace('"', '""') + '"'
+
+
+def default_version_name(checkpoint_id: str) -> str:
+    """The version a registration names when given none, as the server picks it.
+
+    ``CP_<checkpoint>``, hyphens removed and upper-cased; an ID that already starts
+    with ``cp_`` gets no second prefix (``cp_ep3`` becomes ``CP_EP3``).
+    """
+    name = checkpoint_id.replace("-", "").upper()
+    return name if name.startswith("CP_") else "CP_" + name
 
 
 def default_model_name(job_id: str) -> str:

@@ -207,6 +207,41 @@ def test_wait_defaults_to_the_registration_timeout_plus_margin(monkeypatch):
         instance.wait_for_registration(OPERATION)
 
 
+def test_a_wrong_operation_id_fails_after_a_minute(monkeypatch):
+    """Snowflake answers NO_DATA for an ID it doesn't know."""
+    instance = client()
+    instance._open_experiment_artifact_connection = lambda: FakeConnection(["NO_DATA"])
+    clock = iter([0.0, 0.0, 61.0])
+    monkeypatch.setattr(core_module.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(core_module.time, "sleep", lambda _seconds: None)
+
+    with pytest.raises(ValueError, match="no registration .* was found"):
+        instance.wait_for_registration(OPERATION)
+
+
+def test_a_new_statement_may_show_no_data_at_first():
+    instance = client()
+    instance._open_experiment_artifact_connection = lambda: FakeConnection(["NO_DATA", "RUNNING", "SUCCESS"])
+
+    assert instance.wait_for_registration(OPERATION)["status"] == "SUCCEEDED"
+
+
+def test_aborting_is_still_running_until_aborted():
+    instance = client()
+    connection = FakeConnection(["ABORTING", "ABORTING", "ABORTED"], error="000604: SQL execution canceled")
+    instance._open_experiment_artifact_connection = lambda: connection
+
+    assert instance.wait_for_registration(OPERATION)["status"] == "CANCELLED"
+    assert connection.statuses == ["ABORTED"]  # both ABORTING answers were read past
+
+
+def test_get_registration_reports_an_unknown_id_as_not_found():
+    instance = client()
+    instance._open_experiment_artifact_connection = lambda: FakeConnection(["NO_DATA"])
+
+    assert instance.get_registration(OPERATION)["status"] == "NOT_FOUND"
+
+
 def test_a_lost_race_says_how_to_check_the_version():
     instance = client()
     instance._open_experiment_artifact_connection = lambda: FakeConnection(
@@ -296,7 +331,8 @@ class SpecConnection:
                 outer.gets.append(statement)
                 version = statement.split("/versions/")[1].split("/")[0]
                 folder = statement.split("'file://")[1].rstrip("/'")
-                Path(folder, "model.yaml").write_text(outer.specs[version])
+                if outer.specs[version] is not None:
+                    Path(folder, "model.yaml").write_text(outer.specs[version])
 
             def close(self):
                 pass
@@ -316,9 +352,9 @@ def test_list_shows_kind_base_model_and_source_and_filters():
             ),
             "SHOW VERSIONS IN MODEL M": versions_result(
                 [
-                    ["V1", "2026-11-19", None, metadata()],
-                    ["V2", "2026-11-19", "lora", metadata(checkpoint="cp-2")],
-                    ["V3", "2026-11-19", None, metadata(job="other-job")],
+                    ["V1", "1795121757.934", None, metadata()],
+                    ["V2", "1795121757.934", "lora", metadata(checkpoint="cp-2")],
+                    ["V3", "1795121757.934", None, metadata(job="other-job")],
                 ]
             ),
         }
@@ -336,7 +372,7 @@ def test_list_shows_kind_base_model_and_source_and_filters():
             "base_model": "Qwen/Qwen3-0.6B",
             "source_job": JOB_ID,
             "source_checkpoint": "cp-2",
-            "created_on": "2026-11-19",
+            "created_on": "2026-11-19T20:55:57.934+00:00",  # the SQL API sends seconds
             "comment": "lora",
         }
     ]
@@ -354,10 +390,24 @@ def deployments_result(rows):
     return sql_result(["name", "status", "model", "version"], rows)
 
 
+def models_result(name="M", model_type="CORTEX_TRAINING"):
+    return sql_result(["name", "model_type"], [[name, model_type]])
+
+
+def refusal(code, message):
+    """An HTTP error answer from the SQL API, as ``_send`` raises it."""
+    refused = http_response(422, {"code": code, "message": message})
+    refused.raise_for_status.side_effect = requests.HTTPError(response=refused)
+    return refused
+
+
 def test_drop_is_held_back_while_a_named_deployment_serves_the_version():
     instance = client()
     instance._session, statements = sql_router(
-        {"SHOW MODEL DEPLOYMENTS": deployments_result([["SUPPORT_BOT", "RUNNING", "M", "V1"]])}
+        {
+            "SHOW MODELS": models_result(),
+            "SHOW MODEL DEPLOYMENTS": deployments_result([["SUPPORT_BOT", "RUNNING", "M", "V1"]]),
+        }
     )
 
     result = instance.drop_registered_model("M", "V1")
@@ -365,67 +415,145 @@ def test_drop_is_held_back_while_a_named_deployment_serves_the_version():
     assert result["dropped"] is False
     assert result["deployments"][0]["name"] == "SUPPORT_BOT"
     assert "drop those deployments first" in result["warning"]
-    assert statements == ["SHOW MODEL DEPLOYMENTS IN SCHEMA DB.SCH"]
+    assert statements == [
+        "SHOW MODELS LIKE 'M' IN SCHEMA DB.SCH",
+        "SHOW MODEL DEPLOYMENTS IN ACCOUNT FOR MODEL DB.SCH.M VERSION V1",
+    ]
 
 
-def test_drop_reads_the_deployments_of_the_models_own_schema():
-    """SHOW MODEL DEPLOYMENTS names the model without its schema, so only its own schema is read."""
-    instance = client()  # the client's schema is SCH
+def test_drop_looks_deployments_up_by_the_model_in_any_schema():
+    """Snowflake matches deployments by the model's ID, so the check reads the whole account."""
+    instance = client()
     instance._session, statements = sql_router(
         {
-            "SHOW MODEL DEPLOYMENTS IN SCHEMA DB.S2": deployments_result([["BOT", "RUNNING", "M", "V1"]]),
-            "SHOW MODEL DEPLOYMENTS IN SCHEMA DB.SCH": deployments_result([["OTHER", "RUNNING", "M", "V1"]]),
+            "SHOW MODELS": models_result(),
+            "SHOW MODEL DEPLOYMENTS": deployments_result([]),
+            "DROP MODEL": sql_result(["status"], [["ok"]]),
         }
     )
 
-    result = instance.drop_registered_model("S2.M", "V1")
+    result = instance.drop_registered_model("S2.M")
 
-    assert result["dropped"] is False
-    assert [d["name"] for d in result["deployments"]] == ["BOT"]
-    assert statements == ["SHOW MODEL DEPLOYMENTS IN SCHEMA DB.S2"]
+    assert result["dropped"] is True
+    assert statements == [
+        "SHOW MODELS LIKE 'M' IN SCHEMA DB.S2",
+        "SHOW MODEL DEPLOYMENTS IN ACCOUNT FOR MODEL DB.S2.M",
+        "DROP MODEL DB.S2.M",
+    ]
 
 
-def test_drop_matches_a_quoted_name_in_its_stored_form():
-    instance = client()
-    instance._session, _ = sql_router(
+def test_drop_quotes_names_that_sql_does_not_take_bare():
+    instance = CortexTrainingClient(
+        base_url="http://test.local", database="my-db", schema="SCH", poll_interval=0.001, poll_timeout=0.05
+    )
+    instance._session, statements = sql_router(
         {
-            "SHOW MODEL DEPLOYMENTS": deployments_result(
-                [["A", "RUNNING", "my.m", "V1"], ["B", "RUNNING", "MY.M", "V1"]]
-            )
+            "SHOW MODELS": models_result("my.m"),
+            "SHOW MODEL DEPLOYMENTS": deployments_result([]),
+            "ALTER MODEL": sql_result(["status"], [["ok"]]),
         }
     )
 
-    result = instance.drop_registered_model('"my.m"', "V1")
+    instance.drop_registered_model('"my.m"', "V1")
 
-    assert [d["name"] for d in result["deployments"]] == ["A"]
+    assert statements == [
+        """SHOW MODELS LIKE 'my.m' IN SCHEMA "my-db".SCH""",
+        """SHOW MODEL DEPLOYMENTS IN ACCOUNT FOR MODEL "my-db".SCH."my.m" VERSION V1""",
+        """ALTER MODEL "my-db".SCH."my.m" DROP VERSION V1""",
+    ]
+
+
+def test_drop_with_force_skips_the_deployment_check():
+    instance = client()
+    instance._session, statements = sql_router(
+        {"SHOW MODELS": models_result(), "ALTER MODEL": sql_result(["status"], [["ok"]])}
+    )
+
+    result = instance.drop_registered_model("M", "V1", force=True)
+
+    assert result["dropped"] is True and result["deployments"] == []
+    assert not any(s.startswith("SHOW MODEL DEPLOYMENTS") for s in statements)
+    assert statements[-1] == "ALTER MODEL DB.SCH.M DROP VERSION V1"
+
+
+def test_drop_ignores_ended_deployments_but_not_failed_ones():
+    instance = client()
+    instance._session, statements = sql_router(
+        {
+            "SHOW MODELS": models_result(),
+            "SHOW MODEL DEPLOYMENTS": deployments_result(
+                [["OLD", "DROPPED", "M", "V1"], ["OTHER", "FAILED", "M", "V2"]]
+            ),
+        }
+    )
+
+    result = instance.drop_registered_model("M")
+
+    assert [d["name"] for d in result["deployments"]] == ["OTHER"]
+    assert result["dropped"] is False  # OTHER failed, but its record still names M
+
+
+@pytest.mark.parametrize(
+    "models,message",
+    [
+        (models_result("M", "USER_MODEL"), "not a Cortex Training model"),
+        (sql_result(["name", "model_type"], [["M2", "CORTEX_TRAINING"]]), "was not found"),
+    ],
+)
+def test_drop_refuses_a_model_that_is_not_a_cortex_training_model(models, message):
+    """``LIKE`` also matches other names, so only the exact name counts."""
+    instance = client()
+    instance._session, statements = sql_router({"SHOW MODELS": models})
+
+    with pytest.raises(ValueError, match=message):
+        instance.drop_registered_model("M", force=True)
+    assert statements == ["SHOW MODELS LIKE 'M' IN SCHEMA DB.SCH"]
 
 
 def test_drop_reports_snowflakes_in_use_refusal():
-    """A deployment the check can't see, such as one in another schema, still stops the drop."""
+    """A deployment the check can't see still stops the drop."""
     instance = client()
-    refused = http_response(422, {"code": "402156", "message": "Model is being used by MODEL DEPLOYMENT"})
-    refused.raise_for_status.side_effect = requests.HTTPError(response=refused)
     instance._session, statements = sql_router(
-        {"SHOW MODEL DEPLOYMENTS": deployments_result([]), "ALTER MODEL": refused}
+        {
+            "SHOW MODELS": models_result(),
+            "ALTER MODEL": refusal("402156", "Model is being used by MODEL DEPLOYMENT"),
+        }
     )
 
-    result = instance.drop_registered_model("M", "V1")
+    result = instance.drop_registered_model("M", "V1", force=True)
 
     assert result["dropped"] is False
     assert "drop those deployments first" in result["warning"]
-    assert statements[-1] == "ALTER MODEL M DROP VERSION V1"
+    assert statements[-1] == "ALTER MODEL DB.SCH.M DROP VERSION V1"
 
 
 def test_drop_raises_other_errors():
     instance = client()
-    refused = http_response(422, {"code": "092958", "message": "cannot drop the only version"})
-    refused.raise_for_status.side_effect = requests.HTTPError(response=refused)
     instance._session, _ = sql_router(
-        {"SHOW MODEL DEPLOYMENTS": deployments_result([]), "ALTER MODEL": refused}
+        {"SHOW MODELS": models_result(), "ALTER MODEL": refusal("092958", "cannot drop the only version")}
     )
 
     with pytest.raises(requests.HTTPError):
-        instance.drop_registered_model("M", "V1")
+        instance.drop_registered_model("M", "V1", force=True)
+
+
+def test_a_drop_is_not_sent_again_after_a_timeout():
+    """A drop whose answer timed out may have worked, so it is not resent."""
+    instance = client()
+    instance._session, statements = sql_router({"SHOW MODELS": models_result()})
+    routed = instance._session.post.side_effect
+
+    def post(url, **kwargs):
+        if kwargs["json"]["statement"].startswith("ALTER"):
+            statements.append(kwargs["json"]["statement"])
+            raise requests.ReadTimeout("read timed out")
+        return routed(url, **kwargs)
+
+    instance._session.post.side_effect = post
+
+    with pytest.raises(requests.ReadTimeout):
+        instance.drop_registered_model("M", "V1", force=True)
+    assert statements.count("ALTER MODEL DB.SCH.M DROP VERSION V1") == 1
 
 
 def test_a_still_running_statement_is_read_until_it_ends():
@@ -455,46 +583,44 @@ def test_a_statement_still_running_after_poll_timeout_raises():
         instance._sql_rows("DROP MODEL M")
 
 
+def test_every_page_of_a_large_result_is_read():
+    instance = client()
+    first = {
+        **sql_result(["name"], [["A"]]),
+        "statementHandle": OPERATION,
+    }
+    first["resultSetMetaData"]["partitionInfo"] = [{"rowCount": 1}, {"rowCount": 2}, {"rowCount": 1}]
+    instance._session, _ = sql_router({"SHOW MODELS": first})
+    instance._session.get.side_effect = [
+        http_response(200, {"data": [["B"], ["C"]]}),
+        http_response(200, {"data": [["D"]]}),
+    ]
+
+    rows = instance._sql_rows("SHOW MODELS IN SCHEMA")
+
+    assert [r["name"] for r in rows] == ["A", "B", "C", "D"]
+    assert [c.kwargs["params"] for c in instance._session.get.call_args_list] == [
+        {"partition": 1},
+        {"partition": 2},
+    ]
+
+
+def test_a_paged_result_without_a_statement_handle_is_refused():
+    instance = client()
+    first = sql_result(["name"], [["A"]])
+    first["resultSetMetaData"]["partitionInfo"] = [{"rowCount": 1}, {"rowCount": 1}]
+    instance._session, _ = sql_router({"SHOW MODELS": first})
+
+    with pytest.raises(ValueError, match="statement handle"):
+        instance._sql_rows("SHOW MODELS IN SCHEMA")
+
+
 def test_a_202_without_a_statement_handle_is_refused():
     instance = client()
     instance._session, _ = sql_router({"DROP MODEL": http_response(202, {})})
 
     with pytest.raises(ValueError, match="statement handle"):
         instance._sql_rows("DROP MODEL M")
-
-
-def test_drop_with_force_drops_and_still_warns():
-    instance = client()
-    instance._session, statements = sql_router(
-        {
-            "SHOW MODEL DEPLOYMENTS": deployments_result([["SUPPORT_BOT", "RUNNING", "M", "V1"]]),
-            "ALTER MODEL": sql_result(["status"], [["ok"]]),
-        }
-    )
-
-    result = instance.drop_registered_model("M", "V1", force=True)
-
-    assert result["dropped"] is True
-    assert statements[-1] == "ALTER MODEL M DROP VERSION V1"
-
-
-def test_drop_ignores_ended_and_other_deployments():
-    instance = client()
-    instance._session, statements = sql_router(
-        {
-            "SHOW MODEL DEPLOYMENTS": deployments_result(
-                [["OLD", "DROPPED", "M", "V1"], ["OTHER", "FAILED", "M", "V2"], ["X", "RUNNING", "N", "V1"]]
-            ),
-            "DROP MODEL": sql_result(["status"], [["ok"]]),
-            "ALTER MODEL": sql_result(["status"], [["ok"]]),
-        }
-    )
-
-    first = instance.drop_registered_model("M", "V1", force=False)
-    assert first["deployments"] == [] and first["dropped"] is True
-    result = instance.drop_registered_model("DB.SCH.M")
-    assert result["dropped"] is False  # OTHER failed, but its record still names M
-    assert statements[-1].startswith("SHOW MODEL DEPLOYMENTS")
 
 
 def test_drop_refuses_a_name_that_is_not_an_identifier():
@@ -516,6 +642,8 @@ def test_find_registered_version_matches_job_and_checkpoint():
     )
     assert instance.find_registered_version("JOB_X", JOB_ID, "cp-1") == "CP_1"
     assert instance.find_registered_version("JOB_X", JOB_ID, "cp-9") is None
+    assert instance.find_registered_version("JOB_X", JOB_ID, "cp-1", version="CP_1") == "CP_1"
+    assert instance.find_registered_version("JOB_X", JOB_ID, "cp-1", version="V1") is None  # V1 is cp-0's
 
 
 # ---------------------------------------------------------------- CLI
@@ -553,8 +681,8 @@ class RegistryClient:
         self.calls.append(("cancel", operation, timeout))
         return {"operation": operation, "status": self.cancelled}
 
-    def find_registered_version(self, model, job_id, checkpoint_id):
-        self.calls.append(("find", model, job_id, checkpoint_id))
+    def find_registered_version(self, model, job_id, checkpoint_id, *, version=None):
+        self.calls.append(("find", model, job_id, checkpoint_id, version))
         return self.registered
 
     def list_registered_versions(self, *, job_id=None, kind=None):
@@ -619,21 +747,23 @@ def test_cli_register_wait_reports_a_lost_race_this_checkpoint_won():
     code, out, _ = run_cli(fake, "model", "register", "--job", JOB_ID, "--checkpoint", "cp-1", "--wait")
     assert code == 0
     assert json.loads(out)["status"] == "ALREADY_REGISTERED"
-    assert ("find", "DB.SCH." + registry.default_model_name(JOB_ID), JOB_ID, "cp-1") in fake.calls
+    # Without --version the registration was making the server's default version.
+    assert ("find", registry.default_model_name(JOB_ID), JOB_ID, "cp-1", "CP_CP1") in fake.calls  # cp-1 -> CP1 -> CP_CP1, as the server names it
 
 
 @pytest.mark.parametrize(
     "error,registered,version",
     [
         ("092917: Version V1 already exists", None, "V1"),  # another checkpoint made it
-        ("092917: Version V1 already exists", "OTHER", "V1"),  # this checkpoint made another one
+        ("092917: Version CP_CP1 already exists", None, None),  # the default: another checkpoint made it
         ("517614: copied 5 of 6 checkpoint files", "V1", "V1"),  # not a race
     ],
 )
 def test_cli_register_wait_keeps_other_failures(error, registered, version):
     fake = RegistryClient(final="FAILED", error=error, registered=registered)
+    version_args = ["--version", version] if version else []
     code, out, _ = run_cli(
-        fake, "model", "register", "--job", JOB_ID, "--checkpoint", "cp-1", "--version", version, "--wait"
+        fake, "model", "register", "--job", JOB_ID, "--checkpoint", "cp-1", *version_args, "--wait"
     )
     assert code == 1 and json.loads(out)["status"] == "FAILED"
 
@@ -715,6 +845,24 @@ def test_list_keeps_going_when_one_spec_cannot_be_read():
     assert "error" not in rows[1]
 
 
+def test_a_missing_spec_is_reported_as_unreadable():
+    """GET of a missing file copies nothing and raises nothing; that is not an empty spec."""
+    instance = client()
+    instance._session, _ = sql_router(
+        {
+            "SHOW MODELS": sql_result(["name", "model_type"], [["M", "CORTEX_TRAINING"]]),
+            "SHOW VERSIONS IN MODEL M": versions_result([["V1", "x", None, metadata()]]),
+        }
+    )
+    connection = SpecConnection({"V1": None})  # the GET writes no file
+    instance._open_experiment_artifact_connection = lambda: connection
+
+    rows = instance.list_registered_versions(kind="LORA")
+
+    assert [(r["version"], r["kind"]) for r in rows] == [("V1", None)]
+    assert "has no model/model.yaml" in rows[0]["error"]
+
+
 def test_a_kind_filter_keeps_a_version_whose_spec_cannot_be_read():
     instance = client()
     instance._session, _ = sql_router(
@@ -741,3 +889,23 @@ def test_the_spec_get_quotes_backslashes_and_the_local_folder():
     statement = connection.gets[0]
     assert '"a\\\\b"' in statement  # the backslash is doubled inside the SQL string
     assert statement.endswith("/'") and " 'file://" in statement
+
+
+@pytest.mark.parametrize(
+    "checkpoint,version",
+    [("cp_ep3", "CP_EP3"), ("ep3", "CP_EP3"), ("cp-1", "CP_CP1"), ("step-10", "CP_STEP10")],
+)
+def test_the_default_version_name_matches_the_servers(checkpoint, version):
+    """Hyphens removed and upper-cased, then CP_ unless it is already there."""
+    assert registry.default_version_name(checkpoint) == version
+
+
+def test_sql_api_timestamps_become_iso_times():
+    assert registry.readable_time("1795121757.934") == "2026-11-19T20:55:57.934+00:00"
+    assert registry.readable_time("1795121757.934 1440") == "2026-11-19T20:55:57.934+00:00"
+    assert registry.readable_time(None) is None
+
+
+@pytest.mark.parametrize("name,quoted", [("my-db", '"my-db"'), ("MYDB", "MYDB"), ("mydb", "mydb"), ('"My DB"', '"My DB"')])
+def test_name_parts_are_quoted_only_when_sql_needs_it(name, quoted):
+    assert registry.sql_name_part(name) == quoted

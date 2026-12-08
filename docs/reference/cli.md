@@ -1336,17 +1336,18 @@ A failed or cancelled registration leaves no model or version behind.
 
 `list` shows every registered version in the schema with its `kind` (`FULL`
 or `LORA`), `base_model`, `source_job`, `source_checkpoint`, `created_on`,
-and `comment`. `--job` and `--kind` filter the rows. A version whose spec
-can't be read has empty `kind` and `base_model` and an `error`, and stays in a
-`--kind` list.
+and `comment`; `created_on` is an ISO 8601 time in UTC. `--job` and `--kind`
+filter the rows. A version whose spec is missing or can't be read has empty
+`kind` and `base_model` and an `error`, and stays in a `--kind` list.
 
-`drop MODEL` drops a model and `drop MODEL/VERSION` one version. If a named
-model deployment in the model's schema still serves it, nothing is dropped and
-`drop` exits `1`, listing those deployments: Snowflake refuses to drop a model
-or version that a named deployment uses, so drop the deployment first.
-`--force` skips this check and sends the drop anyway. When Snowflake refuses
-the drop (error `402156`, for example for a deployment in another schema),
-`drop` prints `dropped: false` with a warning and exits `1`. EVALUATION
+`drop MODEL` drops a model and `drop MODEL/VERSION` one version. It drops only
+Cortex Training models (type `CORTEX_TRAINING`); another type of model is
+refused. If a named model deployment in any schema still serves it, nothing is
+dropped and `drop` exits `1`, listing those deployments: Snowflake refuses to
+drop a model or version that a named deployment uses, so drop the deployment
+first. `--force` skips this check and sends the drop anyway. When Snowflake
+refuses the drop (error `402156`), `drop` prints `dropped: false` with a
+warning and exits `1`. EVALUATION
 deployments keep no record of the version they serve, so they are not
 checked. This is intended: an evaluation deployment is short-lived and loads
 its weights when it starts. After the version is dropped, a new deployment of
