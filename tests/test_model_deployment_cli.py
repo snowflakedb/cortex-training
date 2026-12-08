@@ -28,7 +28,7 @@ class DeploymentClient:
         self.log_request = None
         self.metrics_request = None
 
-    def create_model_deployment(self, spec):
+    def create_model_deployment(self, spec, progress=None):
         self.created_spec = spec
         return {
             "deployment": DEPLOYMENT_ID,
@@ -616,6 +616,7 @@ def test_unknown_model_deployment_subcommand_is_rejected():
         cli._cmd_model_deployment(
             argparse.Namespace(model_deployment_command="bogus"),
             DeploymentClient(),
+            io.StringIO(),
             io.StringIO(),
             io.StringIO(),
         )

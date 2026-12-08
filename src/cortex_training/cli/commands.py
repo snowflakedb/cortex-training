@@ -2651,8 +2651,13 @@ def _cmd_model_deployment_create(
     client,
     stdout: TextIO,
     stdin: TextIO,
+    stderr: TextIO,
 ) -> int:
-    """Run ``model-deployment create``, optionally waiting for ``READY``."""
+    """Run ``model-deployment create``, optionally waiting for ``READY``.
+
+    A checkpoint registered first is named on stderr as soon as its operation
+    starts, so stdout keeps only the deployment summary.
+    """
     raw_spec = _read_json_object(args.spec_file, stdin)
     if args.dry_run:
         spec = ModelDeploymentSpec.from_dict(raw_spec)
@@ -2667,7 +2672,24 @@ def _cmd_model_deployment_create(
         )
         if value
     }
-    output = client.create_model_deployment(raw_spec, **registration)
+    try:
+        output = client.create_model_deployment(
+            raw_spec, progress=_artifact_progress_writer(stderr), **registration
+        )
+    except KeyboardInterrupt as exc:
+        # Ctrl+C during the registration wait: the registration keeps running,
+        # and no deployment was created yet.
+        running = getattr(exc, "registration", None)
+        if not running:
+            raise
+        _print_json(running, stdout, compact=args.compact)
+        stdout.flush()
+        operation = running["operation"]
+        raise _InterruptedCommand(
+            f"registration {operation} keeps running; check it with `model wait {operation}` "
+            f"or stop it with `model cancel {operation}`. Once it succeeds, run this command "
+            "again to deploy the registered version"
+        ) from None
     if args.wait:
         deployment_id = output[OUT_DEPLOYMENT]
         try:
@@ -2761,11 +2783,12 @@ def _cmd_model_deployment(
     client,
     stdout: TextIO,
     stdin: TextIO,
+    stderr: TextIO,
 ) -> int:
     """Dispatch a ``model-deployment`` subcommand to its handler."""
     command = args.model_deployment_command
     if command == "create":
-        return _cmd_model_deployment_create(args, client, stdout, stdin)
+        return _cmd_model_deployment_create(args, client, stdout, stdin, stderr)
     if command == "list":
         return _cmd_model_deployment_list(args, client, stdout)
     if command == "describe":
@@ -3040,7 +3063,7 @@ def _run_command(
     if args.command == "download-metrics":
         return _cmd_download_metrics(args, client, stdout, stderr)
     if args.command == "model-deployment":
-        return _cmd_model_deployment(args, client, stdout, stdin)
+        return _cmd_model_deployment(args, client, stdout, stdin, stderr)
     if args.command == "model":
         return _cmd_model(args, client, stdout)
     raise ValueError(f"unknown command: {args.command}")

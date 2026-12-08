@@ -1365,7 +1365,13 @@ filling in `--database` and `--schema`.
 A `PRODUCTION` deployment with a checkpoint source registers the checkpoint
 first: it registers it as `JOB_<job>/CP_<checkpoint>` (or `--model` /
 `--version`), waits for the registration, and deploys that version, in one
-command. Registering the same checkpoint again reuses its version. A
+command. Registering the same checkpoint again reuses its version. While it
+waits, stderr names the model, version, and registration operation; stdout
+keeps only the deployment summary. Ctrl+C during that wait prints the operation
+as JSON and leaves the registration running: check it with `model wait`, stop
+it with `model cancel`, or run `create` again once it succeeds. If the
+deployment request then fails, the error names the registered version, which
+the next `create` reuses. A
 `PRODUCTION` deployment needs `deployment.name`, uses `gpus_per_replica` 1,
 and cannot use a `base_model` source. The name is an unquoted identifier: a
 letter or underscore, then letters, digits, underscores, or `$`, at most 255

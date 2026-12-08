@@ -4086,6 +4086,7 @@ class CortexTrainingClient:
         register: bool = False,
         model: str | None = None,
         version: str | None = None,
+        progress: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         """Create a model deployment and return its metadata.
 
@@ -4102,6 +4103,8 @@ class CortexTrainingClient:
                 schema.name, or database.schema.name. Defaults to JOB_<job>.
             version: The version name for checkpoint registration. Defaults to
                 CP_<checkpoint>.
+            progress: Called with a line naming the model, version, and
+                registration operation when a checkpoint is registered first.
 
         Returns:
             The deployment's metadata, including deployment, status, model_source,
@@ -4110,7 +4113,9 @@ class CortexTrainingClient:
         Raises:
             ValueError: If the spec isn't valid, register is used with a source
                 other than a checkpoint, or the source job has no model name.
-            RuntimeError: If registration or deployment creation fails.
+            RuntimeError: If registration or deployment creation fails. When the
+                deployment request fails after a registration, the message names
+                the registered model and version, which another call reuses.
             TimeoutError: If registration exceeds poll_timeout. Registration
                 keeps running.
         """  # noqa: DOC501 - raised through _sanitized_model_deployment_request_error, which returns it
@@ -4122,11 +4127,21 @@ class CortexTrainingClient:
         spec = ModelDeploymentSpec.from_dict(
             dict(raw_spec) if isinstance(raw_spec, Mapping) else raw_spec
         )
+        # Names the registered version once a checkpoint source is registered.
+        registered_note: str | None = None
         if spec.source_type == SOURCE_TYPE_CHECKPOINT and (
             register or spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS
         ):
             registered_model, registered_version = self.register_checkpoint_for_deployment(
-                spec.source_job_id, spec.checkpoint_id, model=model, version=version
+                spec.source_job_id,
+                spec.checkpoint_id,
+                model=model,
+                version=version,
+                progress=progress,
+            )
+            registered_note = (
+                f"checkpoint {spec.checkpoint_id} is registered as version "
+                f"{registered_version} of {registered_model}"
             )
             spec = replace(
                 spec,
@@ -4164,7 +4179,14 @@ class CortexTrainingClient:
                 )
             response = self.create_job_from_body(spec._to_create_job_body())
         except requests.exceptions.RequestException as exc:
-            raise _sanitized_model_deployment_request_error(exc, None) from exc
+            error = _sanitized_model_deployment_request_error(exc, None)
+            if registered_note is not None:
+                # The version stays registered; creating the deployment again reuses it.
+                error.args = (
+                    f"{error.args[0]}\n{registered_note}; creating the deployment again reuses it",
+                    *error.args[1:],
+                )
+            raise error from exc
         deployment_id = _deployment_id_from_job_id(response.get(JOB_FIELD_JOB_ID))
         return _pending_model_deployment_metadata(
             spec, deployment_id, self.model_deployment_base_url
@@ -4668,6 +4690,7 @@ class CortexTrainingClient:
         *,
         model: str | None = None,
         version: str | None = None,
+        progress: Callable[[str], None] | None = None,
     ) -> tuple[str, str]:
         """Register a checkpoint and return the model and version to deploy.
 
@@ -4678,6 +4701,8 @@ class CortexTrainingClient:
                 Defaults to JOB_<job>, with hyphens removed and letters uppercased.
             version: The target version name. Defaults to CP_<checkpoint>, with
                 hyphens removed and letters uppercased.
+            progress: Called with a line naming the model, version, and
+                registration operation as soon as they're known.
 
         Returns:
             A pair containing the fully qualified model name and the registered
@@ -4688,21 +4713,38 @@ class CortexTrainingClient:
                 isn't one registered from this checkpoint once registration finishes.
             TimeoutError: If registration exceeds poll_timeout. Registration
                 keeps running.
+            KeyboardInterrupt: If the wait is interrupted. Registration keeps
+                running, and the exception's registration attribute holds its
+                operation, status, model, and version.
         """
-        result = self.register_checkpoint(job_id, checkpoint_id, model=model, version=version)
-        if result.get(_registry.OUT_OPERATION):
-            result = self.wait_for_registration(result[_registry.OUT_OPERATION])
-            if result[_registry.OUT_STATUS] != _registry.OPERATION_SUCCEEDED:
-                message = f"registering checkpoint {checkpoint_id} {result[_registry.OUT_STATUS].lower()}"
-                if result.get(_registry.OUT_ERROR):
-                    message += f": {result[_registry.OUT_ERROR]}"
-                raise RuntimeError(message)
         target = _registry.qualify_model_name(
             model or _registry.default_model_name(job_id), self.database, self.schema
         )
         # The server makes or reuses the version by the name asked for, so only that one is
         # deployed. Without a name, the version the checkpoint made is found after registration.
         wanted = _registry.unquote_identifier(version) if version and version.strip() else None
+        into = f"version {wanted} of {target}" if wanted else target
+        result = self.register_checkpoint(job_id, checkpoint_id, model=model, version=version)
+        operation = result.get(_registry.OUT_OPERATION)
+        if operation:
+            if progress is not None:
+                progress(f"registering checkpoint {checkpoint_id} into {into}; operation {operation}\n")
+            try:
+                result = self.wait_for_registration(operation)
+            except KeyboardInterrupt as exc:
+                # The registration keeps running; this tells the caller which one.
+                exc.registration = {  # type: ignore[attr-defined]
+                    _registry.OUT_OPERATION: operation,
+                    _registry.OUT_STATUS: _registry.OPERATION_RUNNING,
+                    _registry.OUT_MODEL: target,
+                    _registry.OUT_VERSION: wanted,
+                }
+                raise
+            if result[_registry.OUT_STATUS] != _registry.OPERATION_SUCCEEDED:
+                message = f"registering checkpoint {checkpoint_id} {result[_registry.OUT_STATUS].lower()}"
+                if result.get(_registry.OUT_ERROR):
+                    message += f": {result[_registry.OUT_ERROR]}"
+                raise RuntimeError(message)
         found = self.find_registered_version(
             target, job_id, checkpoint_id, version=wanted
         )
@@ -4715,6 +4757,8 @@ class CortexTrainingClient:
             raise RuntimeError(
                 f"checkpoint {checkpoint_id} was registered, but its version of {target} was not found"
             )
+        if progress is not None:
+            progress(f"checkpoint {checkpoint_id} is registered as version {found} of {target}\n")
         return target, found
 
     @staticmethod

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+import requests
 
 import cortex_training.cli.commands as cli
 from cortex_training import model_registry as registry
@@ -59,7 +60,8 @@ class DeploymentClient:
     def __init__(self):
         self.calls = []
 
-    def create_model_deployment(self, spec, **registration):
+    def create_model_deployment(self, spec, *, progress=None, **registration):
+        assert callable(progress)
         self.calls.append(("create", spec, registration))
         return {"deployment": "sf-ct-x", "status": "PENDING", "base_url": self.model_deployment_base_url}
 
@@ -205,7 +207,9 @@ def test_production_checkpoint_is_registered_then_deployed_from_the_version():
 
     out = instance.create_model_deployment(production_checkpoint_spec(), model="M", version="V3")
 
-    instance.register_checkpoint_for_deployment.assert_called_once_with(JOB_ID, "cp-1", model="M", version="V3")
+    instance.register_checkpoint_for_deployment.assert_called_once_with(
+        JOB_ID, "cp-1", model="M", version="V3", progress=None
+    )
     instance.create_job_from_body.assert_not_called()
     body = instance._session.post.call_args.kwargs["json"]
     assert instance._session.post.call_args.args[0].endswith("/deployments")
@@ -334,6 +338,86 @@ def test_register_for_deployment_refuses_a_named_version_from_another_checkpoint
 
     with pytest.raises(RuntimeError, match="version V2 of DB.SCH.M was not found, or was not registered from checkpoint cp-1"):
         instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="V2")
+
+
+def registering_client() -> CortexTrainingClient:
+    """A client whose checkpoint registration starts and, once waited for, succeeds as V2 of M."""
+    instance = client()
+    instance.register_checkpoint = MagicMock(return_value={"operation": OPERATION, "status": "RUNNING"})
+    instance.wait_for_registration = MagicMock(return_value={"operation": OPERATION, "status": "SUCCEEDED"})
+    instance._sql_rows = MagicMock(return_value=[version_row("V2")])
+    return instance
+
+
+def test_register_for_deployment_names_the_operation_before_it_waits():
+    instance = registering_client()
+    lines = []
+    instance.wait_for_registration.side_effect = lambda operation: (
+        lines.append("<wait>") or {"operation": operation, "status": "SUCCEEDED"}
+    )
+
+    instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="V2", progress=lines.append)
+
+    assert lines == [
+        f"registering checkpoint cp-1 into version V2 of DB.SCH.M; operation {OPERATION}\n",
+        "<wait>",
+        "checkpoint cp-1 is registered as version V2 of DB.SCH.M\n",
+    ]
+
+
+def production_spec_file(tmp_path: Path) -> Path:
+    path = tmp_path / "production.json"
+    path.write_text(json.dumps(production_checkpoint_spec()))
+    return path
+
+
+def test_cli_create_names_the_registration_on_stderr_and_keeps_stdout_json(tmp_path):
+    instance = registering_client()
+    instance._session = MagicMock()
+    instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID})
+
+    code, stdout, stderr = run_cli(
+        instance, "model-deployment", "create", "--spec", str(production_spec_file(tmp_path)),
+        "--model", "M", "--version", "V2",
+    )
+
+    assert code == 0
+    assert f"registering checkpoint cp-1 into version V2 of DB.SCH.M; operation {OPERATION}" in stderr
+    assert "checkpoint cp-1 is registered as version V2 of DB.SCH.M" in stderr
+    assert json.loads(stdout)["deployment"] == f"sf-ct-{DEPLOYMENT_JOB_ID}"
+
+
+def test_cli_ctrl_c_during_registration_names_the_operation(tmp_path):
+    instance = registering_client()
+    instance.wait_for_registration.side_effect = KeyboardInterrupt
+    instance._session = MagicMock()
+
+    code, stdout, stderr = run_cli(
+        instance, "model-deployment", "create", "--spec", str(production_spec_file(tmp_path)),
+        "--model", "M", "--version", "V2",
+    )
+
+    assert code == 130
+    assert json.loads(stdout) == {"operation": OPERATION, "status": "RUNNING", "model": "DB.SCH.M", "version": "V2"}
+    assert f"registration {OPERATION} keeps running" in stderr
+    assert f"`model wait {OPERATION}`" in stderr and f"`model cancel {OPERATION}`" in stderr
+    instance._session.post.assert_not_called()
+
+
+def test_a_failed_deploy_after_registration_names_the_registered_version():
+    instance = registering_client()
+    response = requests.Response()
+    response.status_code = 409
+    response.headers["Content-Type"] = "application/json"
+    response._content = json.dumps({"code": "510200", "message": "Model deployment SUPPORT_BOT already exists"}).encode()
+    instance._send = MagicMock(side_effect=requests.exceptions.HTTPError(response=response))
+
+    with pytest.raises(RuntimeError) as raised:
+        instance.create_model_deployment(production_checkpoint_spec(), model="M", version="V2")
+
+    message = str(raised.value)
+    assert "HTTP 409" in message and "already exists" in message
+    assert "checkpoint cp-1 is registered as version V2 of DB.SCH.M; creating the deployment again reuses it" in message
 
 
 def test_register_for_deployment_stops_on_a_failed_registration():
