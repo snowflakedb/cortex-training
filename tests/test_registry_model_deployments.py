@@ -309,6 +309,33 @@ def test_register_for_deployment_waits_then_finds_the_version():
 
 
 
+def version_row(name: str, checkpoint: str = "cp-1") -> dict:
+    return {"name": name, "metadata": json.dumps({"source_job": JOB_ID, "source_checkpoint": checkpoint})}
+
+
+def test_register_for_deployment_deploys_the_version_asked_for():
+    """The checkpoint already made CP_1; --version v2 makes V2, and V2 is what gets deployed."""
+    instance = client()
+    instance.register_checkpoint = MagicMock(return_value={"operation": OPERATION, "status": "RUNNING"})
+    instance.wait_for_registration = MagicMock(return_value={"operation": OPERATION, "status": "SUCCEEDED"})
+    instance._sql_rows = MagicMock(return_value=[version_row("CP_1"), version_row("V2")])
+
+    assert instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="v2") == (
+        "DB.SCH.M",
+        "V2",
+    )
+    instance._sql_rows.assert_called_once_with("SHOW VERSIONS IN MODEL DB.SCH.M")
+
+
+def test_register_for_deployment_refuses_a_named_version_from_another_checkpoint():
+    instance = client()
+    instance.register_checkpoint = MagicMock(return_value={"status": "ALREADY_REGISTERED"})
+    instance._sql_rows = MagicMock(return_value=[version_row("CP_1"), version_row("V2", checkpoint="cp-0")])
+
+    with pytest.raises(RuntimeError, match="version V2 of DB.SCH.M was not found, or was not registered from checkpoint cp-1"):
+        instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="V2")
+
+
 def test_register_for_deployment_stops_on_a_failed_registration():
     instance = client()
     instance.register_checkpoint = MagicMock(return_value={"operation": OPERATION, "status": "RUNNING"})

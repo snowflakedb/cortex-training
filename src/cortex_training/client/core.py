@@ -4684,8 +4684,8 @@ class CortexTrainingClient:
             version name. A version already registered from the checkpoint is reused.
 
         Raises:
-            RuntimeError: If registration fails, is canceled, or its version
-                can't be found after registration finishes.
+            RuntimeError: If registration fails or is canceled, or if the version
+                isn't one registered from this checkpoint once registration finishes.
             TimeoutError: If registration exceeds poll_timeout. Registration
                 keeps running.
         """
@@ -4700,7 +4700,17 @@ class CortexTrainingClient:
         target = _registry.qualify_model_name(
             model or _registry.default_model_name(job_id), self.database, self.schema
         )
-        found = self.find_registered_version(target, job_id, checkpoint_id)
+        # The server makes or reuses the version by the name asked for, so only that one is
+        # deployed. Without a name, the version the checkpoint made is found after registration.
+        wanted = _registry.unquote_identifier(version) if version and version.strip() else None
+        found = self.find_registered_version(
+            target, job_id, checkpoint_id, version=wanted
+        )
+        if found is None and wanted:
+            raise RuntimeError(
+                f"version {wanted} of {target} was not found, or was not registered from "
+                f"checkpoint {checkpoint_id} of job {job_id}"
+            )
         if found is None:
             raise RuntimeError(
                 f"checkpoint {checkpoint_id} was registered, but its version of {target} was not found"
