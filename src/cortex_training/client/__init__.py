@@ -37,16 +37,20 @@ from cortex_training.client.core import ChunkGroupRestartError
 from cortex_training.client.core import CortexTrainingClient
 from cortex_training.client.core import DatabaseAccessError
 from cortex_training.client.core import DownloadCancelled
+from cortex_training.client.core import EncodedTextChunk
 from cortex_training.client.core import GenerateHandle
 from cortex_training.client.core import Hardware
+from cortex_training.client.core import ImageChunk
 from cortex_training.client.core import InferenceConfig
 from cortex_training.client.core import JobType
 from cortex_training.client.core import ModelDeploymentSpec
 from cortex_training.client.core import ModelDeploymentWaitError
 from cortex_training.client.core import ModelDeploymentWaitTimeout
+from cortex_training.client.core import ModelInput
 from cortex_training.client.core import NoChunksError
 from cortex_training.client.core import SubJobConfig
 from cortex_training.client.core import TrainingConfig
+from cortex_training.client.core import VideoChunk
 from cortex_training.client.core import build_forward_backward_kwargs
 from cortex_training.client.core import build_forward_backward_payload
 from cortex_training.client.core import create_job_body_from_job
@@ -68,17 +72,21 @@ __all__ = [
     "CortexTrainingClient",
     "DatabaseAccessError",
     "DownloadCancelled",
+    "EncodedTextChunk",
     "GenerateHandle",
     "Hardware",
+    "ImageChunk",
     "InferenceConfig",
     "InvalidPageToken",
     "JobType",
     "ModelDeploymentSpec",
     "ModelDeploymentWaitError",
     "ModelDeploymentWaitTimeout",
+    "ModelInput",
     "NoChunksError",
     "SubJobConfig",
     "TrainingConfig",
+    "VideoChunk",
     "build_forward_backward_kwargs",
     "build_forward_backward_payload",
     "create_job_body_from_job",

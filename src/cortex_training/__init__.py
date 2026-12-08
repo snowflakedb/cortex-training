@@ -25,17 +25,21 @@ from .client import ChunkGroupRestartError
 from .client import CortexTrainingClient
 from .client import DatabaseAccessError
 from .client import DownloadCancelled
+from .client import EncodedTextChunk
 from .client import GenerateHandle
 from .client import NoChunksError
 from .client import Hardware
+from .client import ImageChunk
 from .client import InferenceConfig
 from .client import InvalidPageToken
 from .client import JobType
 from .client import ModelDeploymentSpec
 from .client import ModelDeploymentWaitError
 from .client import ModelDeploymentWaitTimeout
+from .client import ModelInput
 from .client import SubJobConfig
 from .client import TrainingConfig
+from .client import VideoChunk
 from .client import build_forward_backward_kwargs
 from .client import build_forward_backward_payload
 from .client import create_job_body_from_job
@@ -52,7 +56,11 @@ __all__ = [
     "ChunkGroupConflictError",
     "DatabaseAccessError",
     "DownloadCancelled",
+    "EncodedTextChunk",
     "GenerateHandle",
+    "ImageChunk",
+    "ModelInput",
+    "VideoChunk",
     "NoChunksError",
     "InvalidPageToken",
     "serialize_forward_backward_args",
