@@ -3888,8 +3888,12 @@ version's folders, not its name.
 A `PRODUCTION` deployment always goes to `POST /deployments` with a
 `registry_model` source. With a `checkpoint` source the client first calls
 `:register` ([section 16](#16-registered-model-versions)), waits for it, and
-finds the new version by its `source_job` / `source_checkpoint` metadata; the
-server does not register implicitly. `drop` ends a `PRODUCTION` deployment
+finds the version by its `source_job` / `source_checkpoint` metadata: the
+version with the requested name, which that metadata must name, or without a
+name the first version it names. A registration that fails while its version
+still came from this checkpoint, such as a rerun that lost the race to the
+first registration, deploys that version instead of failing. The server does
+not register implicitly. `drop` ends a `PRODUCTION` deployment
 with `DELETE /deployments/sf-ct-<UUID>`, since job cancel refuses it. It sends
 the DELETE whatever the status: a failed or ended `PRODUCTION` deployment keeps
 its MODEL DEPLOYMENT record until then, and the server refuses to drop a model

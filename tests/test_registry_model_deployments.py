@@ -426,8 +426,70 @@ def test_register_for_deployment_stops_on_a_failed_registration():
     instance.wait_for_registration = MagicMock(
         return_value={"operation": OPERATION, "status": "FAILED", "error": "517614: copied 5 of 6"}
     )
+    instance.find_registered_version = MagicMock(return_value=None)
     with pytest.raises(RuntimeError, match="failed: 517614"):
         instance.register_checkpoint_for_deployment(JOB_ID, "cp-1")
+
+
+def test_register_for_deployment_accepts_an_already_registered_wait():
+    instance = registering_client()
+    instance.wait_for_registration.return_value = {"operation": OPERATION, "status": "ALREADY_REGISTERED"}
+
+    assert instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="V2") == (
+        "DB.SCH.M",
+        "V2",
+    )
+
+
+LOST_RACE = {"operation": OPERATION, "status": "FAILED", "error": "002002 (42710): Object 'V2' already exists."}
+
+
+def test_register_for_deployment_deploys_the_version_a_lost_race_left():
+    """A rerun's registration loses to the first one, which made V2 from this checkpoint."""
+    instance = registering_client()
+    instance.wait_for_registration.return_value = LOST_RACE
+    instance._sql_rows.return_value = [version_row("CP_1"), version_row("V2")]
+
+    assert instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="V2") == (
+        "DB.SCH.M",
+        "V2",
+    )
+
+
+def test_register_for_deployment_deploys_the_checkpoints_version_after_a_lost_race_without_a_name():
+    instance = registering_client()
+    instance.wait_for_registration.return_value = LOST_RACE
+    instance.find_registered_version = MagicMock(return_value="CP_1")
+
+    assert instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M") == ("DB.SCH.M", "CP_1")
+    instance.find_registered_version.assert_called_once_with("DB.SCH.M", JOB_ID, "cp-1", version=None)
+
+
+def test_register_for_deployment_raises_a_failure_whose_version_is_from_another_checkpoint():
+    instance = registering_client()
+    instance.wait_for_registration.return_value = LOST_RACE
+    instance._sql_rows.return_value = [version_row("V2", checkpoint="cp-0")]
+
+    with pytest.raises(RuntimeError, match="registering checkpoint cp-1 failed: 002002"):
+        instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="V2")
+
+
+def test_register_for_deployment_keeps_the_failure_when_the_lookup_fails():
+    instance = registering_client()
+    instance.wait_for_registration.return_value = LOST_RACE
+    instance._sql_rows.side_effect = RuntimeError("SHOW VERSIONS refused")
+
+    with pytest.raises(RuntimeError, match="registering checkpoint cp-1 failed: 002002"):
+        instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="V2")
+
+
+def test_register_for_deployment_does_not_look_up_a_cancelled_registration():
+    instance = registering_client()
+    instance.wait_for_registration.return_value = {"operation": OPERATION, "status": "CANCELLED"}
+
+    with pytest.raises(RuntimeError, match="registering checkpoint cp-1 cancelled"):
+        instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="V2")
+    instance._sql_rows.assert_not_called()
 
 
 

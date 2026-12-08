@@ -4116,7 +4116,7 @@ class CortexTrainingClient:
             RuntimeError: If registration or deployment creation fails. When the
                 deployment request fails after a registration, the message names
                 the registered model and version, which another call reuses.
-            TimeoutError: If registration exceeds poll_timeout. Registration
+            TimeoutError: If the registration wait times out. Registration
                 keeps running.
         """  # noqa: DOC501 - raised through _sanitized_model_deployment_request_error, which returns it
         raw_spec = (
@@ -4711,7 +4711,9 @@ class CortexTrainingClient:
         Raises:
             RuntimeError: If registration fails or is canceled, or if the version
                 isn't one registered from this checkpoint once registration finishes.
-            TimeoutError: If registration exceeds poll_timeout. Registration
+                A failed registration whose version this checkpoint made anyway,
+                such as one that lost a race to a rerun, doesn't raise.
+            TimeoutError: If the registration wait times out. Registration
                 keeps running.
             KeyboardInterrupt: If the wait is interrupted. Registration keeps
                 running, and the exception's registration attribute holds its
@@ -4740,14 +4742,24 @@ class CortexTrainingClient:
                     _registry.OUT_VERSION: wanted,
                 }
                 raise
-            if result[_registry.OUT_STATUS] != _registry.OPERATION_SUCCEEDED:
-                message = f"registering checkpoint {checkpoint_id} {result[_registry.OUT_STATUS].lower()}"
-                if result.get(_registry.OUT_ERROR):
-                    message += f": {result[_registry.OUT_ERROR]}"
-                raise RuntimeError(message)
-        found = self.find_registered_version(
-            target, job_id, checkpoint_id, version=wanted
-        )
+        status = result[_registry.OUT_STATUS]
+        finished = status in (_registry.OPERATION_SUCCEEDED, _registry.OPERATION_ALREADY_REGISTERED)
+        named = wanted
+        found = None
+        if finished:
+            found = self.find_registered_version(target, job_id, checkpoint_id, version=named)
+        elif status == _registry.OPERATION_FAILED:
+            # A registration that lost a race to another registration of this checkpoint fails,
+            # but the version it asked for exists and is this checkpoint's, so it is deployed.
+            try:
+                found = self.find_registered_version(target, job_id, checkpoint_id, version=named)
+            except Exception:  # noqa: BLE001 - the registration's own failure is the answer
+                logger.warning("could not check whether %s has a version from this checkpoint", target)
+        if found is None and not finished:
+            message = f"registering checkpoint {checkpoint_id} {status.lower()}"
+            if result.get(_registry.OUT_ERROR):
+                message += f": {result[_registry.OUT_ERROR]}"
+            raise RuntimeError(message)
         if found is None and wanted:
             raise RuntimeError(
                 f"version {wanted} of {target} was not found, or was not registered from "
