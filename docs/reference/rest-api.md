@@ -3903,6 +3903,21 @@ a record names. The server answers 404 both for a deployment that is gone and
 for one whose record the caller's role does not own; `drop` reports that as
 "not found, or the current role does not own it".
 
+A `PRODUCTION` deployment is not served by `<prefix>/inference/v1`, which
+answers it with HTTP 403 `deployment_class_not_served`. It is called through an
+AI Gateway: `POST https://<account host>/api/v2/aigateways/<gateway>/v1/chat/completions`,
+with `model` set to the MODEL DEPLOYMENT's fully qualified name,
+`DB.SCHEMA.NAME`, where `NAME` is stored upper-cased. The gateway must allow
+that name. Nothing links a deployment to a gateway, so `create` returns
+`model` (built from the client's `database` and `schema` and the `name` in the
+`POST /deployments` response, or the spec's name upper-cased), a `base_url` of
+`{account base URL}/api/v2/aigateways/<your AI Gateway>/v1` with that literal
+placeholder, and a `note`: `SHOW AI GATEWAYS` lists each gateway's address in
+its `base_url` column, to which `/v1` is added. `describe`, `list`, and `wait`
+read the job, which does not keep the name, so they still show the schema
+route's `base_url` for a `PRODUCTION` deployment; `create --wait` keeps the
+gateway fields from `create`.
+
 ### 14.3 Statuses
 
 Deployment statuses are derived from the job status
@@ -4054,7 +4069,7 @@ rows are not exercised by a live test. The streaming example
 
 | Item | Behavior |
 |---|---|
-| Path | `POST {base_url}/chat/completions`, with `base_url` = `<prefix>/inference/v1` ([section 14.1](#141-deployment-ids)) |
+| Path | `POST {base_url}/chat/completions`, with `base_url` = `<prefix>/inference/v1` ([section 14.1](#141-deployment-ids)). A `PRODUCTION` deployment is called through an AI Gateway instead ([section 14.2](#142-deployment-spec)) |
 | Auth | `Authorization: Bearer <PAT>` and `X-Snowflake-Authorization-Token-Type: PROGRAMMATIC_ACCESS_TOKEN` |
 | `model` | The deployment ID, `sf-ct-<UUID>`; responses echo it as `model` |
 | Length limit | `max_completion_tokens`. `max_tokens` is rejected with HTTP 400, `{"error": {"type": "invalid_request_error", "param": "max_tokens", "code": "unsupported_parameter"}}` |

@@ -43,6 +43,8 @@ from cortex_training._job_config import make_catalog_config
 from cortex_training.model_deployment import OUT_BASE_URL
 from cortex_training.model_deployment import OUT_DEPLOYMENT
 from cortex_training.model_deployment import OUT_FAILURE
+from cortex_training.model_deployment import OUT_MODEL
+from cortex_training.model_deployment import OUT_NOTE
 from cortex_training.model_deployment import OUT_STATUS
 from cortex_training.model_deployment import ModelDeploymentSpec
 
@@ -2636,15 +2638,33 @@ def _still_running_message(deployment_id: str) -> str:
 
 
 def _model_deployment_summary(metadata: dict) -> dict:
-    """What ``create`` and ``wait`` print: ID, status, base URL, and failure."""
+    """What ``create`` and ``wait`` print: ID, status, base URL, and failure.
+
+    A PRODUCTION deployment's ``create`` also prints the model to send and a
+    note on finding its AI Gateway.
+    """
     summary = {
         key: metadata[key]
-        for key in (OUT_DEPLOYMENT, OUT_STATUS, OUT_BASE_URL)
+        for key in (OUT_DEPLOYMENT, OUT_STATUS, OUT_BASE_URL, OUT_MODEL, OUT_NOTE)
         if key in metadata
     }
     if OUT_FAILURE in metadata:
         summary[OUT_FAILURE] = metadata[OUT_FAILURE]
     return summary
+
+
+def _with_gateway_endpoint(metadata: dict, created: dict) -> dict:
+    """``metadata`` read back, with the AI Gateway endpoint ``create`` gave a PRODUCTION deployment.
+
+    A read-back knows only the schema route, which doesn't serve PRODUCTION. The
+    gateway address replaces its base URL only while the deployment has one.
+    """
+    if OUT_MODEL not in created:
+        return metadata
+    merged = {**metadata, OUT_MODEL: created[OUT_MODEL], OUT_NOTE: created[OUT_NOTE]}
+    if OUT_BASE_URL in metadata:
+        merged[OUT_BASE_URL] = created[OUT_BASE_URL]
+    return merged
 
 
 def _cmd_model_deployment_create(
@@ -2691,8 +2711,9 @@ def _cmd_model_deployment_create(
         ) from None
     if args.wait:
         deployment_id = output[OUT_DEPLOYMENT]
+        created = output
         try:
-            output = client.wait_for_model_deployment(deployment_id)
+            output = _with_gateway_endpoint(client.wait_for_model_deployment(deployment_id), created)
         except KeyboardInterrupt:
             # Keep the deployment ID visible; the deployment keeps running and
             # is not dropped automatically.
@@ -2702,7 +2723,7 @@ def _cmd_model_deployment_create(
         except Exception as exc:
             # Keep the deployment ID visible so a failed wait can be retried or
             # dropped, with the last status the wait saw rather than PENDING.
-            output = getattr(exc, "deployment", None) or output
+            output = _with_gateway_endpoint(getattr(exc, "deployment", None) or output, created)
             _print_json(_model_deployment_summary(output), stdout, compact=args.compact)
             stdout.flush()
             raise

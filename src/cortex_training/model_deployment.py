@@ -161,6 +161,11 @@ OUT_FAILURE = "failure"
 OUT_FAILURE_CODE = "code"
 OUT_FAILURE_MESSAGE = "message"
 OUT_BASE_URL = "base_url"
+# A PRODUCTION deployment is called through an AI Gateway, not base_url's
+# schema route: ``model`` is its fully qualified name, and ``note`` says how to
+# find the gateway's address, which the client cannot know.
+OUT_MODEL = "model"
+OUT_NOTE = "note"
 OUT_DROPPED = "dropped"
 OUT_LOGS = "logs"
 OUT_METRICS = "metrics"

@@ -1393,6 +1393,15 @@ cortex-training model-deployment create --spec production-checkpoint.json --wait
 }
 ```
 
+A `PRODUCTION` deployment is called through an AI Gateway, not the schema's
+`.../inference/v1` URL, which refuses it. For one, `create` prints `model`,
+the deployment's full name `DB.SCHEMA.NAME` to send as the request's `model`,
+and a `base_url` of `https://<account host>/api/v2/aigateways/<your AI Gateway>/v1`.
+Replace the placeholder with your gateway: run `SHOW AI GATEWAYS`, take its
+`base_url` column, and add `/v1`. The gateway must allow the deployment's
+name. `create --wait` keeps these fields; `describe`, `list`, and `wait` still
+show the schema URL for a `PRODUCTION` deployment.
+
 `model-deployment drop` ends a `PRODUCTION` deployment through the
 deployments route, which also frees its name; job cancel refuses it. Only a
 role that owns the deployment's MODEL DEPLOYMENT can drop it; for any other

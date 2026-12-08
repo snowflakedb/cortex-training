@@ -219,6 +219,85 @@ def test_production_checkpoint_is_registered_then_deployed_from_the_version():
 
 
 
+GATEWAY_URL = "http://test.local/api/v2/aigateways/<your AI Gateway>/v1"
+
+
+def production_registry_spec(name: str = "SUPPORT_BOT") -> dict:
+    spec = registry_spec()
+    spec["deployment"].update({"class": "PRODUCTION", "name": name})
+    return spec
+
+
+@pytest.mark.parametrize(
+    ("response", "name"),
+    [({"name": "SUPPORT_BOT"}, "support_bot"), ({}, "support_bot"), ({}, "SUPPORT_BOT")],
+)
+def test_a_production_create_returns_the_ai_gateway_model_and_address(response, name):
+    instance = client()
+    instance._session = MagicMock()
+    instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID, **response})
+
+    out = instance.create_model_deployment(production_registry_spec(name))
+
+    assert out["model"] == "DB.SCH.SUPPORT_BOT"
+    assert out["base_url"] == GATEWAY_URL
+    assert "SHOW AI GATEWAYS" in out["note"]
+    assert out["deployment"] == f"sf-ct-{DEPLOYMENT_JOB_ID}"
+
+
+def test_an_evaluation_create_output_is_unchanged():
+    instance = client()
+    instance._session = MagicMock()
+    instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID})
+
+    out = instance.create_model_deployment(registry_spec())
+
+    assert set(out) == {
+        "deployment", "deployment_class", "status", "model_source", "max_seq_len",
+        "gpus_per_replica", "replicas", "gpu_type", "base_url",
+    }
+    assert out["base_url"] == instance.model_deployment_base_url
+
+
+def test_cli_create_wait_keeps_the_production_gateway_endpoint(tmp_path):
+    instance = client()
+    instance._session = MagicMock()
+    instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID, "name": "SUPPORT_BOT"})
+    instance.wait_for_model_deployment = MagicMock(
+        return_value={
+            "deployment": f"sf-ct-{DEPLOYMENT_JOB_ID}",
+            "status": "READY",
+            "base_url": instance.model_deployment_base_url,
+        }
+    )
+    path = tmp_path / "production.json"
+    path.write_text(json.dumps(production_registry_spec()))
+
+    code, stdout, _ = run_cli(instance, "model-deployment", "create", "--spec", str(path), "--wait")
+
+    assert code == 0
+    printed = json.loads(stdout)
+    assert printed["status"] == "READY"
+    assert printed["model"] == "DB.SCH.SUPPORT_BOT"
+    assert printed["base_url"] == GATEWAY_URL
+    assert "SHOW AI GATEWAYS" in printed["note"]
+
+
+def test_cli_create_wait_prints_an_evaluation_summary_unchanged(tmp_path):
+    instance = client()
+    instance._session = MagicMock()
+    instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID})
+    ready = {"deployment": f"sf-ct-{DEPLOYMENT_JOB_ID}", "status": "READY", "base_url": instance.model_deployment_base_url}
+    instance.wait_for_model_deployment = MagicMock(return_value=ready)
+    path = tmp_path / "evaluation.json"
+    path.write_text(json.dumps(registry_spec()))
+
+    code, stdout, _ = run_cli(instance, "model-deployment", "create", "--spec", str(path), "--wait")
+
+    assert code == 0
+    assert json.loads(stdout) == ready
+
+
 def test_evaluation_checkpoint_still_deploys_straight_from_the_checkpoint():
     instance = client()
     instance.register_checkpoint_for_deployment = MagicMock()

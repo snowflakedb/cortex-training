@@ -158,7 +158,9 @@ from cortex_training.model_deployment import OUT_GPU_TYPE
 from cortex_training.model_deployment import OUT_LOGS
 from cortex_training.model_deployment import OUT_MAX_SEQ_LEN
 from cortex_training.model_deployment import OUT_METRICS
+from cortex_training.model_deployment import OUT_MODEL
 from cortex_training.model_deployment import OUT_MODEL_SOURCE
+from cortex_training.model_deployment import OUT_NOTE
 from cortex_training.model_deployment import OUT_OWNER_ROLE
 from cortex_training.model_deployment import OUT_REPLICAS
 from cortex_training.model_deployment import OUT_SCHEMA
@@ -2138,6 +2140,15 @@ def _pending_model_deployment_metadata(
     }
 
 
+# The part of a PRODUCTION deployment's address the client cannot know: which
+# AI Gateway the customer calls it through.
+_AI_GATEWAY_PLACEHOLDER = "<your AI Gateway>"
+_AI_GATEWAY_NOTE = (
+    "Call this deployment through an AI Gateway that allows it, with model set as shown. "
+    "Run SHOW AI GATEWAYS; the base_url column is your gateway's address. Add /v1 to it."
+)
+
+
 def _model_deployment_description(
     metadata: Mapping[str, Any],
     *,
@@ -4108,7 +4119,10 @@ class CortexTrainingClient:
 
         Returns:
             The deployment's metadata, including deployment, status, model_source,
-            replicas, gpus_per_replica, and base_url.
+            replicas, gpus_per_replica, and base_url. A PRODUCTION deployment is
+            called through an AI Gateway instead: its model is the deployment's
+            fully qualified name, its base_url has a placeholder for the
+            gateway, and note says how to find the gateway's address.
 
         Raises:
             ValueError: If the spec isn't valid, register is used with a source
@@ -4170,9 +4184,15 @@ class CortexTrainingClient:
                     retry_on=_is_connect_error,
                 ).json()
                 deployment_id = _deployment_id_from_job_id(response.get(JOB_FIELD_JOB_ID))
-                return _pending_model_deployment_metadata(
+                metadata = _pending_model_deployment_metadata(
                     spec, deployment_id, self.model_deployment_base_url
                 )
+                if spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS:
+                    # The response names the deployment as stored; the spec's name is the fallback.
+                    metadata.update(
+                        self._production_endpoint(response.get("name") or spec.deployment_name)
+                    )
+                return metadata
             if spec.source_type == SOURCE_TYPE_CHECKPOINT:
                 spec = replace(
                     spec, model_name=self._checkpoint_source_model_name(spec.source_job_id)
@@ -4191,6 +4211,20 @@ class CortexTrainingClient:
         return _pending_model_deployment_metadata(
             spec, deployment_id, self.model_deployment_base_url
         )
+
+    def _production_endpoint(self, name: str) -> dict[str, str]:
+        """Where a PRODUCTION deployment named ``name`` is called, and the model to send.
+
+        An unquoted name is stored upper-cased, so the model is written that way.
+
+        Returns:
+            The model, base_url, and note that create returns for the deployment.
+        """
+        return {
+            OUT_MODEL: _registry.qualify_model_name(name.upper(), self.database, self.schema),
+            OUT_BASE_URL: f"{self.base_url}/api/v2/aigateways/{_AI_GATEWAY_PLACEHOLDER}/v1",
+            OUT_NOTE: _AI_GATEWAY_NOTE,
+        }
 
     def _checkpoint_source_model_name(self, job_id: str) -> str:
         """Return the model a checkpoint's source job trained.
