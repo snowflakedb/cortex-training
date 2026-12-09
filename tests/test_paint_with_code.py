@@ -459,9 +459,12 @@ def test_render_timeout_leaves_no_detached_browser(monkeypatch, tmp_path):
 
 
 def test_render_passes_a_watchdog_under_the_timeout(monkeypatch, tmp_path):
-    _fake_render_home(tmp_path, monkeypatch, 'printf "PNGB64:"; printf "$PAINT_RENDER_WATCHDOG_MS" | base64\n')
-    png, _ = paint.render_sketch("x", timeout=180)
-    assert int(png) == 170_000
+    watchdog = tmp_path / "watchdog"
+    _fake_render_home(
+        tmp_path, monkeypatch, f'printf "$PAINT_RENDER_WATCHDOG_MS" > {watchdog}; printf PNGB64:{_b64(PAINTED)}\n'
+    )
+    assert paint.render_sketch("x", timeout=180) == (PAINTED, {"render": "ok"})
+    assert int(watchdog.read_text()) == 170_000
 
 
 @pytest.mark.skipif(
@@ -475,6 +478,43 @@ def test_real_render_of_a_draw_that_never_returns_leaves_no_chromium():
     assert png is None and meta["render"] == "unavailable"
     time.sleep(2)
     assert _chromium_pids() - before == set()
+
+
+# Full-canvas noise from the seeded Math.random: a PNG of about 1 MB, far over a 64 KB pipe.
+NOISE = textwrap.dedent(
+    """\
+    function setup() {
+      createCanvas(600, 600, WEBGL);
+      noLoop();
+    }
+
+    function draw() {
+      const g = createGraphics(600, 600);
+      g.pixelDensity(1);
+      g.loadPixels();
+      for (let i = 0; i < g.pixels.length; i += 4) {
+        g.pixels[i] = Math.floor(Math.random() * 256);
+        g.pixels[i + 1] = Math.floor(Math.random() * 256);
+        g.pixels[i + 2] = Math.floor(Math.random() * 256);
+        g.pixels[i + 3] = 255;
+      }
+      g.updatePixels();
+      image(g, -width / 2, -height / 2, width, height);
+    }"""
+)
+
+
+@pytest.mark.skipif(
+    paint.render_modules() is None or paint.find_chromium() is None or paint.find_node() is None,
+    reason="needs node, chromium and the render packages",
+)
+def test_real_render_of_a_png_over_64_kb_is_intact():
+    png, meta = paint.render_sketch(NOISE)
+    assert meta == {"render": "ok"}
+    assert len(png) > 4 * 65536
+    image = Image.open(io.BytesIO(png))
+    image.load()
+    assert image.size == (600, 600)
 
 
 def _chromium_pids() -> set[int]:
@@ -492,9 +532,32 @@ def _chromium_pids() -> set[int]:
     return pids
 
 
+def _b64(data: bytes) -> str:
+    import base64
+
+    return base64.b64encode(data).decode()
+
+
 def test_render_reads_the_png_line(monkeypatch, tmp_path):
-    _fake_render_home(tmp_path, monkeypatch, "printf PNGB64:aGVsbG8=\n")
-    assert paint.render_sketch("x") == (b"hello", {"render": "ok"})
+    _fake_render_home(tmp_path, monkeypatch, f"printf PNGB64:{_b64(PAINTED)}\n")
+    assert paint.render_sketch("x") == (PAINTED, {"render": "ok"})
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "PNGB64:" + _b64(PAINTED)[:-1],  # cut: one more than a multiple of 4
+        "PNGB64:" + _b64(PAINTED)[: len(_b64(PAINTED)) // 8 * 4],  # cut on a base64 boundary
+        "PNGB64:" + _b64(PAINTED)[:-8] + "!!!!" + _b64(PAINTED)[-4:],  # not base64
+        "PNGB64:aGVsbG8=",  # not a PNG
+        "PNGB64:",  # empty
+        "no png line",
+    ],
+)
+def test_render_reply_that_is_not_a_whole_png_is_unavailable(monkeypatch, tmp_path, reply):
+    _fake_render_home(tmp_path, monkeypatch, f"printf '%s' '{reply}'\n")
+    png, meta = paint.render_sketch("x")
+    assert png is None and meta["render"] == "unavailable" and meta["stderr"]
 
 
 def test_sketch_error_is_a_failure_and_render_error_is_unavailable(monkeypatch, tmp_path):
@@ -801,3 +864,218 @@ def test_readme_installs_matplotlib_and_tensorboard_in_the_probe_python():
     readme = (paint.RENDER_SCRIPT.parent / "README.md").read_text()
     install = [line for line in readme.splitlines() if "pip install hpsv3==1.0.0" in line]
     assert install and all(word in install[0] for word in ("matplotlib", "tensorboard"))
+
+
+# ─── Beyond the published recipe ──────────────────────────────────────────────
+
+
+def _subject_of(prompt: str) -> str:
+    return next(
+        subject for subject, _ in paint.SUBJECTS if f" {subject} in watercolour" in prompt
+    )
+
+
+def test_published_prompts_and_answers_are_the_default():
+    task_ = _task(probe=lambda png: 0.0)
+    assert (task_.prompt_set, task_.probe_shaping, task_.color_weight) == ("published", "sigmoid", 0.0)
+    problems = task_.load()
+    assert problems.train == [(prompt, None) for prompt in paint.train_prompts()]
+    assert problems.test == [(prompt, None) for prompt in paint.eval_prompts()]
+    assert paint.train_prompts("published") == paint.train_prompts()
+
+    class Tokenizer:
+        def apply_chat_template(self, messages, **kwargs):
+            assert messages[0]["content"] == paint.SYSTEM_PROMPT
+            return [1]
+
+    task_.build_prompt("x", Tokenizer())
+
+
+def test_default_reward_and_shaping_are_unchanged():
+    for length, mu, wins in [(0.0, -3.0, 0.0), (0.4, 8.5, 0.0), (1.0, 2.0, 0.75)]:
+        old = round(0.05 + 0.05 * length + 0.30 / (1 + math.exp(-mu / 4)) + 0.60 * wins, 4)
+        assert paint.combine_reward(length, mu, wins) == old
+    task_ = _task(probe=lambda png: 4.0)
+    scored = task_.score_many([VALID, "no code here"])
+    assert task_.shape_group(scored) is scored
+    assert scored[0][0] == _expected(4.0, 0.0) and "colour" not in scored[0][1] and "_terms" not in scored[0][1]
+
+
+def test_varied_subjects_are_broad_and_the_held_out_split_is_by_subject():
+    categories = {category for _, category in paint.SUBJECTS}
+    assert len(paint.SUBJECTS) >= 40 and categories == {"flower", "animal", "still life", "landscape", "building"}
+    train_subjects, held_out = paint.split_subjects()
+    assert paint.split_subjects() == (train_subjects, held_out)  # seeded, deterministic
+    assert set(train_subjects) | set(held_out) == {subject for subject, _ in paint.SUBJECTS}
+    assert 0.15 <= len(held_out) / len(paint.SUBJECTS) <= 0.25
+    by_category = dict(paint.SUBJECTS)
+    assert {by_category[subject] for subject in held_out} == categories
+    train = paint.train_prompts("varied")
+    test = paint.eval_prompts("varied")
+    assert len(train) == paint.N_TRAIN and train == paint.train_prompts("varied")
+    assert test == paint.eval_prompts("varied")
+    train_seen = {_subject_of(prompt) for prompt in train}
+    eval_seen = {_subject_of(prompt) for prompt in test}
+    assert eval_seen == set(held_out)
+    assert not train_seen & eval_seen
+    assert train_seen <= set(train_subjects)
+
+
+def test_varied_prompts_frame_each_subject_for_its_category():
+    rose = paint.varied_prompt("rose", "crimson")
+    fox = paint.varied_prompt("red fox", "amber")
+    assert "one bloom" in rose and "stem and leaves" in rose
+    assert "bloom" not in fox and "stem" not in fox and "animal" in fox
+    for prompt in paint.train_prompts("varied") + paint.eval_prompts("varied"):
+        assert paint.prompt_palette(prompt) in paint.PALETTES
+    varied_system = paint.VARIED_SYSTEM_PROMPT.lower()
+    for part in ("flower", "petal", "bloom", "stem", "leaf", "leaves", "lobe", "species"):
+        assert part not in varied_system, part
+    # The same p5.brush technique guidance as the published system prompt.
+    for line in ("Use exactly this skeleton:", "These ten brush methods exist.", "brush.fillBleed between 0.2 and 0.3"):
+        assert line in paint.SYSTEM_PROMPT and line in paint.VARIED_SYSTEM_PROMPT
+    assert all(method in paint.VARIED_SYSTEM_PROMPT for method in paint.BRUSH_METHODS)
+
+    class Tokenizer:
+        def apply_chat_template(self, messages, **kwargs):
+            assert messages[0]["content"] == paint.VARIED_SYSTEM_PROMPT
+            return [1]
+
+    _task(probe=lambda png: 0.0, prompt_set="varied").build_prompt(fox, Tokenizer())
+    with pytest.raises(ValueError):
+        paint.train_prompts("other")
+
+
+def test_group_ranks_scale_to_unit_interval_with_average_ties():
+    assert paint.group_ranks([5.0]) == [0.5]
+    assert paint.group_ranks([1.0, 3.0, 2.0]) == [0.0, 1.0, 0.5]
+    assert paint.group_ranks([2.0, 1.0, 2.0, 4.0]) == [0.5, 0.0, 0.5, 1.0]
+    assert paint.group_ranks([7.0, 7.0]) == [0.5, 0.5]
+
+
+def test_group_rank_replaces_the_probe_term_over_kept_samples():
+    mus = iter([9.0, 8.5, 9.5])
+    task_ = _task(probe=lambda png: next(mus), probe_shaping="group_rank")
+    scored = [_score(task_) for _ in range(3)] + [(0.0, {"gate": "no valid sketch"}), (None, {"infra": "render"})]
+    shaped = task_.shape_group(scored)
+    length = paint.length_score(CODE)
+    for (reward, meta), rank in zip(shaped[:3], [0.5, 0.0, 1.0]):
+        assert meta["probe"] == rank
+        assert reward == round(0.05 + 0.05 * length + 0.30 * rank, 4)
+    assert shaped[3:] == scored[3:]
+    alone = task_.shape_group([scored[0]])
+    assert alone[0][0] == round(0.05 + 0.05 * length + 0.30 * 0.5, 4)
+
+
+def test_colour_score_prefers_the_named_palette():
+    image = Image.new("RGB", (100, 100), (240, 235, 225))
+    image.paste((200, 30, 40), (20, 20, 80, 80))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    red = buffer.getvalue()
+    crimson, indigo = paint.colour_score(red, "crimson"), paint.colour_score(red, "indigo")
+    assert 0.0 <= indigo < crimson <= 1.0
+    assert paint.colour_score(BLANK, "crimson") == 0.0
+
+
+def test_colour_term_adds_to_the_reward_with_the_prompts_palette():
+    task_ = _task(probe=lambda png: 4.0, color_weight=0.2)
+    problems = task_.load()
+    assert all(answer == paint.prompt_palette(prompt) for prompt, answer in problems.train)
+    reward, meta = task_.score_response(VALID, "indigo", result={}, max_tokens=None)
+    colour = paint.colour_score(PAINTED, "indigo")  # PAINTED is a blue square
+    assert meta["colour"] == round(colour, 3) and colour > paint.colour_score(PAINTED, "butter")
+    length = paint.length_score(CODE)
+    assert reward == round(0.05 + 0.05 * length + 0.30 / (1 + math.exp(-1.0)) + 0.2 * colour, 4)
+    assert task_.score_many([VALID], answers=["indigo"])[0] == (reward, meta)
+
+
+def _run_loop(monkeypatch, tmp_path, task_, texts, **config_kwargs):
+    from recipes.rl_quickstart.paint_with_code import train
+
+    client = _FakeClient(texts)
+    ml_logger = _Logger()
+
+    @contextlib.contextmanager
+    def fake_running_job(client_, body, job_id=None):
+        yield "job-1"
+
+    monkeypatch.setattr(train, "make_client", lambda *args, **kwargs: client)
+    monkeypatch.setattr(train, "setup_logging", lambda *args, **kwargs: ml_logger)
+    monkeypatch.setattr(train, "running_job", fake_running_job)
+    monkeypatch.setattr(train, "write_job_record", lambda *args: None)
+    monkeypatch.setattr(train, "load_tokenizer", lambda name: _FakeTokenizer())
+    monkeypatch.setattr(train, "save_example_checkpoints", lambda *args: {})
+    monkeypatch.setattr(train, "log_saved_checkpoints", lambda **kwargs: None)
+    config = train.Config(problems_per_batch=2, group_size=4, log_path=str(tmp_path), **config_kwargs)
+    train.run(config, task_)
+    return client, ml_logger
+
+
+def test_loop_defaults_keep_todays_advantages_and_metrics(monkeypatch, tmp_path):
+    pytest.importorskip("chz")
+    long = _fenced(CODE + "\n" + "// pad\n" * 400)
+    task_ = _task(probe=lambda png: 1.0)
+    client, ml_logger = _run_loop(monkeypatch, tmp_path, task_, [VALID, long, "no code here", VALID], max_steps=2)
+    rewards = [_expected(1.0, 0.0), _score(task_, long)[0], 0.0, _expected(1.0, 0.0)]
+    want = paint.group_advantages(rewards) * 2
+    context = client.batches[0]["context"]
+    got = [float(row[mask > 0][0]) for row, mask in zip(context["advantages"], context["loss_mask"])]
+    assert got == pytest.approx(want, rel=1e-6, abs=1e-6)
+    assert client.calls.count("generate") == 2
+    for _, row in ml_logger.rows:
+        assert not any(name.startswith(("eval/", "groups/")) for name in row)
+
+
+def test_loop_drops_low_std_groups_and_counts_them(monkeypatch, tmp_path):
+    pytest.importorskip("chz")
+    long = _fenced(CODE + "\n" + "// pad\n" * 400)
+    # Group 1 alternates a short and a long sketch (reward std about 0.007); group 2 differs only
+    # by a slightly longer sketch (std about 0.0006), which is not a constant group.
+    near = _fenced(CODE + "\n" + "// pad\n" * 40)
+    texts = [VALID, long, VALID, long, VALID, VALID, VALID, near]
+    task_ = _task(probe=lambda png: 1.0)
+    client, ml_logger = _run_loop(monkeypatch, tmp_path, task_, texts, max_steps=1, min_group_reward_std=0.005)
+    assert ml_logger.rows[0][1]["groups/dropped_low_std"] == 1
+    assert client.batches[0]["context"]["advantages"].shape[0] == 4
+    # Off (0.0): both groups train.
+    client, ml_logger = _run_loop(monkeypatch, tmp_path, _task(probe=lambda png: 1.0), texts, max_steps=1)
+    assert client.batches[0]["context"]["advantages"].shape[0] == 8
+
+
+def test_loop_logs_held_out_eval_every_n_steps(monkeypatch, tmp_path):
+    pytest.importorskip("chz")
+    task_ = _task(probe=lambda png: 2.0, prompt_set="varied")
+    client, ml_logger = _run_loop(
+        monkeypatch, tmp_path, task_, [VALID, "no code here"], max_steps=4, eval_every=2
+    )
+    # 4 training batches plus 2 evals, and the evals do not train.
+    assert client.calls.count("generate") == 6 and client.calls.count("forward_backward") == 4
+    has_eval = [step for step, row in ml_logger.rows if "eval/reward_mean" in row]
+    assert has_eval == [1, 3]
+    row = ml_logger.rows[1][1]
+    assert row["eval/gate_pass"] == 0.5
+    assert row["eval/mu_mean"] == 2.0
+    assert row["eval/reward_mean"] == pytest.approx((_expected(2.0, 0.0) + 0.0) / 2)
+
+
+def test_eval_judge_usage_is_logged_apart_from_the_steps(monkeypatch, tmp_path):
+    pytest.importorskip("chz")
+
+    class Judge:
+        calls = 0
+
+        def __call__(self, a, b):
+            Judge.calls += 1
+            return "A"
+
+        def take_usage(self):
+            calls, Judge.calls = Judge.calls, 0
+            return {"calls": calls}
+
+    task_ = _task(probe=lambda png: 2.0, judge=Judge(), references=lambda: [b"r"])
+    _, ml_logger = _run_loop(monkeypatch, tmp_path, task_, [VALID], max_steps=2, eval_every=1)
+    # Each training step: 2 prompts x 4 samples x 1 reference x 2 orders; each eval: 8 prompts x 2.
+    for _, row in ml_logger.rows:
+        assert row["judge/calls"] == 16.0
+        assert row["eval/judge/calls"] == 2.0 * len(paint.eval_prompts())

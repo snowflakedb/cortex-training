@@ -78,19 +78,26 @@ python -m recipes.rl_quickstart.paint_with_code.bench_probe n=8 threads=16
 ## Cortex pairwise judge
 
 `judge.CortexPairwiseJudge` asks a vision model through the SQL function `AI_COMPLETE` which of two paintings of a
-watercolour hibiscus is better, with both images in one call, in the named-argument form with fixed settings:
+watercolour hibiscus is better, with both images inline in one call, in the named-argument form with fixed settings:
 
 ```sql
-AI_COMPLETE(model => '<judge_model>', prompt => PROMPT('... {0} ... {1}', TO_FILE(stage, a), TO_FILE(stage, b)),
+AI_COMPLETE(model => '<judge_model>',
+            prompt => PROMPT('... {0} ... {1}', TO_FILE(TO_BINARY(<a>, 'BASE64'), 'image/png'),
+                                                TO_FILE(TO_BINARY(<b>, 'BASE64'), 'image/png')),
             model_parameters => {'temperature': 0, 'max_tokens': 8}, show_details => TRUE)
 ```
 
+Each image's PNG bytes are bound as base64 text (A first), never formatted into the SQL; no stage and no `PUT` are
+needed. (`AI_COMPLETE` refuses images read from a stage with `TO_FILE(<stage>, <path>)`: "FILE external references are
+not supported yet. The inline flag must be TRUE.") A PNG larger than `judge.MAX_IMAGE_BYTES` (320 KB) is downscaled
+with Pillow until it fits, so both images stay well inside one statement and under the model's image limit (3.75 MB
+for Claude models); an image that cannot be re-encoded drops the sample as an infrastructure failure.
 `temperature` is always 0, `max_tokens` is `judge_max_tokens=` (8 by default; the answer is one letter), and
-`show_details` returns the reply with its token usage, which the credit counter reads. Each image is first `PUT` to a
-stage, and a reference is uploaded once per run. The reply must be the single letter `A` or `B`; anything else is a
-missing vote. A failed call (connection, timeout or quota) drops the sample as an infrastructure failure. The prompt
-(`judge.JUDGE_PROMPT`) was written for this recipe: Modal's judge prompt is not published, so rewards are not
-comparable to Modal's curve.
+`show_details` returns the reply with its token usage, which the credit counter reads. The vote is the reply's first
+word when it is `A` or `B` once markdown emphasis and punctuation are stripped (`A`, `A.`, `**A**`, `**B** is better`);
+anything else (`I pick A`, `A or B`) is a missing vote. A failed call (connection, timeout or quota) drops the sample
+as an infrastructure failure. The prompt (`judge.JUDGE_PROMPT`) was written for this recipe: Modal's judge prompt is
+not published, so rewards are not comparable to Modal's curve.
 
 ```bash
 python -m recipes.rl_quickstart.paint_with_code.train judge=cortex judge_connection=my_profile
@@ -100,20 +107,18 @@ What the caller must provide:
 
 - **A warehouse.** `AI_COMPLETE` runs in a warehouse, so the connection profile must set one (`warehouse = ...`);
   the session's current warehouse is used.
-- **A stage with server-side encryption.** `TO_FILE` cannot read files on a client-side-encrypted stage, which is
-  the default for a stage created without `ENCRYPTION`. With `judge_stage=` unset, the recipe creates its own stage
-  in the session's current database and schema, so the role needs both set and the privilege to create a stage there:
-  `CREATE TEMPORARY STAGE paint_judge_<random> ENCRYPTION = (TYPE = 'SNOWFLAKE_SSE')`. It is dropped when the session
-  ends. A stage given with `judge_stage=@DB.SCHEMA.PAINT_JUDGE` must be an internal stage created with
-  `ENCRYPTION = (TYPE = 'SNOWFLAKE_SSE')` (the encryption type cannot be changed later), and the role needs to write
-  to and read from it; the images go under a `paint-judge-<random>/` prefix and are not removed.
 - **Access to the model.** The role needs to use `AI_COMPLETE` and `judge_model` in the account's region.
 
+No stage is needed. `judge_stage=@DB.SCHEMA.PAINT_JUDGE` is a fallback, off by default, for accounts where staged
+`TO_FILE` images work: each image is then `PUT` (under a `paint-judge-<random>/` prefix, not removed) to that internal
+stage, which must be created with `ENCRYPTION = (TYPE = 'SNOWFLAKE_SSE')`, and read back from it.
+
 Before a job is submitted, `train` makes one tiny judge call (two generated 8x8 images) and stops with an error that
-says what is missing if there is no warehouse or the stage or the model cannot be used.
+says what is missing if there is no warehouse, the model cannot be used, or the reply is not a readable `A` or `B`
+(a reply cut short by `judge_max_tokens=` or a model that will not answer with one letter).
 
 **What leaves the training job:** every render that passes the gates and the 4 references
-drawn for it are uploaded to a stage in the connection's Snowflake account and sent to the Snowflake-hosted model.
+drawn for it are sent, inside the SQL call, to the connection's Snowflake account and the Snowflake-hosted model.
 
 Each step asks 512 votes (64 renders x 4 references x 2 orders), at most `judge_concurrency` at once. Per step it logs
 `judge/calls`, `judge/votes` (calls that gave `A` or `B`), `judge/input_tokens` and `judge/output_tokens` from the
@@ -138,7 +143,7 @@ logged tokens on a 2-step run before a full one.
 | `judge=` | `none` | Pairwise judge: `none` (wins score 0) or `cortex` |
 | `judge_model=` | `qwen3-vl-235b-a22b` | `AI_COMPLETE` model for the judge |
 | `judge_connection=` | `connection` | Snowflake connection profile for the judge; none falls back to `connection`, then the default |
-| `judge_stage=` | none | Stage for the images, with `SNOWFLAKE_SSE` encryption; none creates a temporary one |
+| `judge_stage=` | none | Fallback only: a `SNOWFLAKE_SSE` stage to `PUT` the images to; none sends them inline |
 | `judge_concurrency=` | 16 | Judge calls at once |
 | `judge_timeout_s=` | 120 | Time limit per statement, in seconds |
 | `judge_max_tokens=` | 8 | `max_tokens` for each judge reply (temperature is always 0) |
@@ -146,6 +151,29 @@ logged tokens on a 2-step run before a full one.
 
 The shared job arguments (`model=`, `context=`, `hardware=`, `lora=`, `job_config=`, `lr=`) are described in
 [`recipes/README.md`](../../README.md).
+
+## Beyond the published recipe
+
+Five options, all off by default, so the defaults reproduce the published port exactly. They address what a
+first run without the judge showed.
+
+| Argument | Default | What it does | Why |
+|---|---|---|---|
+| `prompt_set=` | `published` | `varied` builds prompts from 46 subjects (flowers, animals, still life, landscapes, buildings), each with a palette and a framing that fits the subject. It also swaps the system prompt for a subject-neutral one: the same p5.brush skeleton, methods and opacity and bleed guidance, without the published one-flower composition rules (five petals, stem and leaves), which made the model paint a flower even for a lighthouse. A seeded 20% of the subjects (two per category) appears only in the eval prompts | The published 224 prompts are 8 prompts repeated, and the policy painted the hibiscus template for unseen subjects |
+| `eval_every=` | none | Every this many steps, samples one completion per eval prompt from the loop's sampler (no gradient), scores it with the training reward and logs `eval/reward_mean`, `eval/mu_mean` (kept samples), `eval/gate_pass` (all samples) and `eval/dropped`, and with a judge its counts as `eval/judge/` apart from the step's `judge/` | Nothing measured overfitting; with `prompt_set=varied` the eval subjects are held out |
+| `probe_shaping=` | `sigmoid` | `group_rank` replaces `sigmoid(mu/4)` with the sample's rank among its group's kept mu values, scaled to [0, 1] (ties average; a group of one gets 0.5); the 0.30 weight stays | `sigmoid(mu/4)` is 0.89 at mu 8.5, so the reward stopped moving while HPSv3 still improved |
+| `min_group_reward_std=` | 0.0 | Drops a group whose kept rewards have a sample std below this, like `remove_constant_reward_groups`, and logs `groups/dropped_low_std` | Most groups were near-ties (std 0.004-0.04), and dividing by that std turns noise into full-size advantages |
+| `color_weight=` | 0.0 | Adds `color_weight * colour` to the reward: `colour` is the mean over the painted pixels (the ones `paint_fraction` counts) of `max(0, 1 - ΔE76/100)` to the palette word's reference colour, in CIE Lab, in [0, 1]. The reward's maximum becomes `1 + color_weight` | The reward had no term for following the brief's palette |
+
+Subject adherence (is it a fox?) is out of scope for these options: HPSv3 scores image quality and the colour term
+only the palette. The pairwise judge (`judge=cortex`) is the route for it.
+
+A suggested varied run:
+
+```bash
+python -m recipes.rl_quickstart.paint_with_code.train prompt_set=varied eval_every=5 \
+  probe_shaping=group_rank min_group_reward_std=0.01 color_weight=0.1
+```
 
 ## Expected results and metrics
 

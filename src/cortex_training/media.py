@@ -14,8 +14,10 @@ from typing import Any, List, NamedTuple
 
 __all__ = ["VideoFrames", "video_as_frames"]
 
-# Inkling 2's image convention: 40x40 tiles, one token per tile, each token the placeholder 200054.
+# Inkling 2's image convention: 40x40 tiles; each image is its marker <|content_image|> (200005), then one pad
+# (200054) per tile, as Hugging Face's processor gives it and the inference engine expands a sampling prompt's marker.
 _INKLING2_TILE_SIZE = 40
+_INKLING2_IMAGE_MARKER_ID = 200005
 _INKLING2_IMAGE_TOKEN_ID = 200054
 
 
@@ -102,9 +104,9 @@ def video_as_frames(
 
     The frames are those the inference engine's video loader picks: ``num_frames`` of them spread evenly over the
     clip, or every frame of a clip with fewer. Each frame is its timestamp text ``<{t:.1f} seconds>`` (t = the
-    frame's index in the clip / the clip's fps), tokenized with ``tokenizer`` without special tokens, followed by one
-    image placeholder (200054) per 40x40 tile of the frame. The ids equal those sampling returns for the same clip
-    with the same ``num_frames``.
+    frame's index in the clip / the clip's fps), tokenized with ``tokenizer`` without special tokens, followed by the
+    frame as an image: its marker ``<|content_image|>`` (200005), then one image pad (200054) per 40x40 tile of the
+    frame. The ids equal those sampling returns for the same clip with the same ``num_frames``.
 
     Args:
         data: The encoded clip (for example MP4 bytes).
@@ -130,6 +132,7 @@ def video_as_frames(
         input_ids.extend(int(t) for t in tokenizer.encode(f"<{index / fps:.1f} seconds>", add_special_tokens=False))
         height, width = frame.shape[:2]
         tiles = math.ceil(height / _INKLING2_TILE_SIZE) * math.ceil(width / _INKLING2_TILE_SIZE)
+        input_ids.append(_INKLING2_IMAGE_MARKER_ID)
         input_ids.extend([_INKLING2_IMAGE_TOKEN_ID] * tiles)
         images.append(_png(frame))
     return VideoFrames(input_ids, images)

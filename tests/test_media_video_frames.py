@@ -10,6 +10,7 @@ import pytest
 
 from cortex_training import media
 
+IMAGE_MARKER = 200005  # <|content_image|>, before each frame's pads
 IMAGE_PAD = 200054
 
 
@@ -90,7 +91,7 @@ def test_a_clip_is_its_picked_frames_each_after_its_timestamp(fake_cv2):
     tiles = 2 * 3  # ceil(50 / 40) * ceil(85 / 40)
     expected = []
     for index in picked:
-        expected += _ts(f"<{index / 10.0:.1f} seconds>") + [IMAGE_PAD] * tiles
+        expected += _ts(f"<{index / 10.0:.1f} seconds>") + [IMAGE_MARKER] + [IMAGE_PAD] * tiles
     assert out.input_ids == expected == out["input_ids"]
     assert len(out.images) == 32 == len(out["images"])
     assert all(add is False for _text, add in tokenizer.calls)
@@ -104,7 +105,7 @@ def test_a_clip_is_its_picked_frames_each_after_its_timestamp(fake_cv2):
 def test_a_short_clip_gives_every_frame(fake_cv2):
     fake_cv2.clips[b"short"] = (_clip(3, 40, 40), 2.0)
     out = media.video_as_frames(b"short", _Tokenizer(), num_frames=8)
-    assert out.input_ids == sum((_ts(f"<{i / 2.0:.1f} seconds>") + [IMAGE_PAD] for i in range(3)), [])
+    assert out.input_ids == sum((_ts(f"<{i / 2.0:.1f} seconds>") + [IMAGE_MARKER, IMAGE_PAD] for i in range(3)), [])
     assert len(out.images) == 3
 
 
@@ -112,7 +113,19 @@ def test_num_frames_spreads_over_the_clip(fake_cv2):
     fake_cv2.clips[b"clip"] = (_clip(10, 40, 40), 1.0)
     out = media.video_as_frames(b"clip", _Tokenizer(), num_frames=4)
     # np.linspace(0, 9, 4, dtype=int): frames 0, 3, 6 and 9.
-    assert out.input_ids == sum((_ts(f"<{float(i):.1f} seconds>") + [IMAGE_PAD] for i in (0, 3, 6, 9)), [])
+    frame = [IMAGE_MARKER, IMAGE_PAD]
+    assert out.input_ids == sum((_ts(f"<{float(i):.1f} seconds>") + frame for i in (0, 3, 6, 9)), [])
+
+
+def test_each_frame_is_one_image_in_inklings_layout(fake_cv2):
+    # Per frame: its timestamp, then <|content_image|> (200005) and its pads, as the engine expands a sampling
+    # prompt's marker and as Hugging Face's processor lays out an image: no pad without its marker before it.
+    fake_cv2.clips[b"two"] = (_clip(2, 80, 41), 1.0)
+    ids = media.video_as_frames(b"two", _Tokenizer()).input_ids
+    image = [IMAGE_MARKER] + [IMAGE_PAD] * 4  # ceil(80 / 40) * ceil(41 / 40)
+    assert ids == _ts("<0.0 seconds>") + image + _ts("<1.0 seconds>") + image
+    assert ids.count(IMAGE_MARKER) == 2
+    assert all(ids[i - 1] in (IMAGE_MARKER, IMAGE_PAD) for i, t in enumerate(ids) if t == IMAGE_PAD)
 
 
 @pytest.mark.parametrize("data", [b"not a video", b""])

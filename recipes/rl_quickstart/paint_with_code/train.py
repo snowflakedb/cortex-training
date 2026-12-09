@@ -101,6 +101,17 @@ class Config:
     loss_agg_mode: str = "token-mean"
     entropy_coeff: float = 0.0
     remove_constant_reward_groups: bool = True
+    # Beyond the published recipe (README "Beyond the published recipe"); the defaults are the port.
+    # Prompts: "published" (one species, 8 palettes) or "varied" (46 subjects, 20% held out for eval).
+    prompt_set: str = "published"
+    # Probe term: "sigmoid" (sigmoid(mu/4), published) or "group_rank" (rank of mu within its group).
+    probe_shaping: str = "sigmoid"
+    # Drop a group whose kept rewards have a sample std below this (0.0 drops none).
+    min_group_reward_std: float = 0.0
+    # Weight of the colour-adherence term (0.0 = off); the reward's maximum is 1 + color_weight.
+    color_weight: float = 0.0
+    # Sample and score the eval prompts every this many steps, without a gradient; None never does.
+    eval_every: int | None = None
 
     debug_image_tag: str | None = None
     weight_sync_format: str | None = None
@@ -133,11 +144,58 @@ def score_batch(task, results: list[dict], answers: list, max_tokens: int | None
     the task has it, else ``score_response`` one by one."""
     many = getattr(task, "score_many", None)
     if callable(many):
-        return many([result.get("text") or "" for result in results])
+        texts = [result.get("text") or "" for result in results]
+        # The answers (palettes) are passed only when some are set, as the colour term needs them.
+        return many(texts, answers=answers) if any(answer is not None for answer in answers) else many(texts)
     return [
         task.score_response(result.get("text") or "", answer, result=result, max_tokens=max_tokens)
         for result, answer in zip(results, answers)
     ]
+
+
+def shape_group(task, scored: list[tuple[float | None, dict]]) -> list[tuple[float | None, dict]]:
+    shape = getattr(task, "shape_group", None)
+    return shape(scored) if callable(shape) else scored
+
+
+def low_std_group(rewards: list[float | None], min_std: float) -> bool:
+    """True when ``min_std`` is set and the group's kept rewards have a sample std below it
+    (a group with fewer than two kept rewards has std 0)."""
+    if min_std <= 0.0:
+        return False
+    kept = [reward for reward in rewards if reward is not None]
+    return (statistics.stdev(kept) if len(kept) > 1 else 0.0) < min_std
+
+
+def eval_metrics(task, client, job_id: str, test_problems: list, tokenizer, config, sampling_params) -> dict:
+    """One sample per eval prompt from the loop's sampler (no gradient), scored with the training
+    reward: ``eval/reward_mean`` and ``eval/mu_mean`` over the kept samples, ``eval/gate_pass``
+    over all samples, and the eval's judge counts as ``eval/judge/``."""
+    prompts = [
+        task.build_prompt(problem, tokenizer, reasoning_effort=config.reasoning_effort) for problem, _ in test_problems
+    ]
+    request_id = client.generate(job_id, prompts=prompts, sampling_params=sampling_params)
+    results = client.poll_request(job_id, request_id)["results"]
+    if len(results) != len(prompts):
+        raise RuntimeError(f"asked for {len(prompts)} eval rollouts, got {len(results)} results")
+    scored = score_batch(task, results, [answer for _, answer in test_problems], config.max_tokens)
+    # The eval's judge calls are logged as eval/judge/, so the next step's judge/ counts stay its own.
+    usage: dict[str, float] = {}
+    take_usage = getattr(getattr(task, "judge", None), "take_usage", None)
+    if callable(take_usage):
+        usage = {f"eval/judge/{name}": float(value) for name, value in take_usage().items()}
+    # Each eval prompt is a group of one.
+    scored = [shape_group(task, [item])[0] for item in scored]
+    rewards = [reward for reward, _ in scored if reward is not None]
+    mus = [meta["mu"] for reward, meta in scored if reward is not None and "mu" in meta]
+    nan = float("nan")
+    return {
+        "eval/reward_mean": sum(rewards) / len(rewards) if rewards else nan,
+        "eval/mu_mean": sum(mus) / len(mus) if mus else nan,
+        "eval/gate_pass": sum(meta.get("gate") == "ok" for _, meta in scored) / len(scored) if scored else nan,
+        "eval/dropped": len(scored) - len(rewards),
+        **usage,
+    }
 
 
 def run(config: Config, task: PaintTask) -> None:
@@ -216,13 +274,14 @@ def run(config: Config, task: PaintTask) -> None:
                 metrics.update({f"judge/{name}": float(value) for name, value in take_usage().items()})
             kept_rewards: list[float] = []
             n_dropped = 0
+            n_low_std = 0
             task_metrics: dict[str, list[float]] = {}
             datums_D: list[TrainSequence] = []
             trained_sample_ids: list[str] = []
             for problem_idx, (prompt_tokens, (_, answer)) in enumerate(zip(prompt_tokens_P, batch)):
                 group_slice = slice(problem_idx * config.group_size, (problem_idx + 1) * config.group_size)
                 group = results_D[group_slice]
-                scored = scored_D[group_slice]
+                scored = shape_group(task, scored_D[group_slice])
                 rewards_G = [reward for reward, _ in scored]
                 for _, meta in scored:
                     for name, value in meta.items():
@@ -235,6 +294,9 @@ def run(config: Config, task: PaintTask) -> None:
                 if not kept_advantages:
                     continue
                 if config.remove_constant_reward_groups and all(advantage == 0.0 for advantage in kept_advantages):
+                    continue
+                if low_std_group(rewards_G, config.min_group_reward_std):
+                    n_low_std += 1
                     continue
                 for result, advantage, sample_id in zip(group, advantages_G, sample_ids_D[group_slice]):
                     if advantage is None:
@@ -288,7 +350,13 @@ def run(config: Config, task: PaintTask) -> None:
                     "time/total": time.time() - t_start,
                 }
             )
+            if config.min_group_reward_std > 0.0:
+                metrics["groups/dropped_low_std"] = n_low_std
             metrics.update({f"env/all/{name}": sum(v) / len(v) for name, v in task_metrics.items()})
+            if config.eval_every and (batch_idx + 1) % config.eval_every == 0 and dataset.test:
+                metrics.update(
+                    eval_metrics(task, client, job_id, dataset.test, tokenizer, config, sampling_params)
+                )
             ml_logger.log_metrics(metrics, step=batch_idx)
 
         saved = save_example_checkpoints(client, job_id)
@@ -376,7 +444,15 @@ def main(config: Config) -> None:
         judge, references = make_judge(config, connection)
         if judge is not None:
             judge_preflight(judge)
-        task = PaintTask(probe=probe, judge=judge, references=references, render_workers=config.render_workers)
+        task = PaintTask(
+            probe=probe,
+            judge=judge,
+            references=references,
+            render_workers=config.render_workers,
+            prompt_set=config.prompt_set,
+            probe_shaping=config.probe_shaping,
+            color_weight=config.color_weight,
+        )
         run(config, task)
     finally:
         probe.close()

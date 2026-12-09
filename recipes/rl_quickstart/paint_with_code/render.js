@@ -120,7 +120,9 @@ if (typeof window.setup === "function") {
       console.error('SKETCH_ERROR: ' + (res.err || 'no canvas'));
       process.exit(2);
     }
-    process.stdout.write('PNGB64:' + Buffer.from(res.buf).toString('base64'));
+    // A pipe takes about 64 KB at once: exit only once stdout has taken the whole line.
+    await new Promise((resolve, reject) => process.stdout.write(
+      'PNGB64:' + Buffer.from(res.buf).toString('base64'), (e) => (e ? reject(e) : resolve())));
     process.exit(0);
   } finally {
     await browser.close();

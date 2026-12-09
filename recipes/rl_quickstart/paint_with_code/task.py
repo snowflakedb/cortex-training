@@ -119,12 +119,156 @@ def build_prompts(combos: list[tuple[str, str]], n: int) -> list[str]:
     ]
 
 
-def train_prompts() -> list[str]:
+# ─── Varied prompts (prompt_set="varied") ────────────────────────────────────
+
+# (subject, category); each category has a framing that fits its subjects.
+SUBJECTS = [
+    ("hibiscus", "flower"),
+    ("rose", "flower"),
+    ("tulip", "flower"),
+    ("poppy", "flower"),
+    ("sunflower", "flower"),
+    ("iris", "flower"),
+    ("peony", "flower"),
+    ("daisy", "flower"),
+    ("lotus", "flower"),
+    ("camellia", "flower"),
+    ("red fox", "animal"),
+    ("owl", "animal"),
+    ("cat", "animal"),
+    ("rabbit", "animal"),
+    ("heron", "animal"),
+    ("goldfish", "animal"),
+    ("hedgehog", "animal"),
+    ("deer", "animal"),
+    ("sparrow", "animal"),
+    ("snail", "animal"),
+    ("bowl of lemons", "still life"),
+    ("teapot", "still life"),
+    ("vase of reeds", "still life"),
+    ("basket of pears", "still life"),
+    ("wine bottle and glass", "still life"),
+    ("stack of books", "still life"),
+    ("pair of cherries", "still life"),
+    ("loaf of bread", "still life"),
+    ("candle in a holder", "still life"),
+    ("jug and an apple", "still life"),
+    ("mountain lake", "landscape"),
+    ("pine forest", "landscape"),
+    ("rolling hills", "landscape"),
+    ("seashore at dusk", "landscape"),
+    ("desert dunes", "landscape"),
+    ("waterfall", "landscape"),
+    ("field of wheat", "landscape"),
+    ("snowy valley", "landscape"),
+    ("lighthouse", "building"),
+    ("windmill", "building"),
+    ("country cottage", "building"),
+    ("stone bridge", "building"),
+    ("pagoda", "building"),
+    ("barn", "building"),
+    ("church tower", "building"),
+    ("row of townhouses", "building"),
+]
+FRAMINGS = {
+    "flower": "one bloom, seen from the front, with a stem and leaves",
+    "animal": "the whole animal, centred, in a simple setting",
+    "still life": "arranged on a table, lit from one side",
+    "landscape": "a wide view with a clear foreground, middle ground and sky",
+    "building": "the whole building, centred, with the ground and sky around it",
+}
+VARIED_TEMPLATE = "Paint a {palette} {subject} in watercolour: {framing}, on coloured paper."
+HELD_OUT_SHARE = 0.2
+N_EVAL_PER_SUBJECT = 2
+
+# The published system prompt is about one flower; a varied run keeps its p5.brush technique guidance and swaps
+# the flower-specific composition rules (one flower, five petals, stem and leaves) for the brief's subject.
+VARIED_SYSTEM_PROMPT = (
+    SYSTEM_PROMPT.replace(
+        "Follow the user brief for species and palette.\n\n"
+        "Paint one flower, centred, filling most of the frame, with a stem and leaves.",
+        "Follow the user brief for subject, framing and palette.\n\n"
+        "Paint the subject of the brief, filling most of the frame.",
+    )
+    .replace(
+        "- Five petals. Paint each petal two or three times over, not once: a first pass at full size, then a "
+        "smaller and more opaque pass inside it, and a small dark one near the centre. That layering is where a "
+        "watercolour gets its depth, and it puts the whole painting at fifteen to thirty filled shapes. Keep the "
+        "petals as five broad lobes, not fifteen separate little marks.\n"
+        "- Petals reaching 200 to 240 units from the centre, so the flower occupies the frame.\n"
+        "- Opacity never below 150, and 180 to 230 on the petals,",
+        "- Paint each main shape two or three times over, not once: a first pass at full size, then a smaller and "
+        "more opaque pass inside it, and a small dark one for the shadows. That layering is where a watercolour "
+        "gets its depth, and it puts the whole painting at fifteen to forty filled shapes.\n"
+        "- The subject spanning 400 to 480 units, so it occupies the frame.\n"
+        "- Opacity never below 150, and 180 to 230 on the main shapes,",
+    )
+    .replace("the flower comes out invisible", "the painting comes out invisible")
+    .replace("Build petals and leaves with", "Build each shape with")
+    .replace("A stem\nis a long narrow filled shape", "A thin part\n(a branch, a mast, a leg) is a long narrow filled shape")
+)
+
+
+def split_subjects(seed: int = SHUFFLE_SEED) -> tuple[list[str], list[str]]:
+    """``(train_subjects, held_out_subjects)``: a seeded shuffle of the subjects, the first 20% held out.
+    Each category gives up the same share, so the held-out set spans every category."""
+    train: list[str] = []
+    held_out: list[str] = []
+    rng = random.Random(seed)
+    for category in FRAMINGS:
+        names = [name for name, cat in SUBJECTS if cat == category]
+        rng.shuffle(names)
+        k = max(1, round(len(names) * HELD_OUT_SHARE))
+        held_out.extend(names[:k])
+        train.extend(names[k:])
+    return train, held_out
+
+
+def varied_prompt(subject: str, palette: str) -> str:
+    framing = FRAMINGS[dict(SUBJECTS)[subject]]
+    return VARIED_TEMPLATE.format(palette=palette, subject=subject, framing=framing)
+
+
+def varied_train_combos(seed: int = SHUFFLE_SEED) -> list[tuple[str, str]]:
+    combos = list(itertools.product(split_subjects(seed)[0], PALETTES))
+    random.Random(seed).shuffle(combos)
+    return combos
+
+
+def varied_eval_combos(seed: int = SHUFFLE_SEED) -> list[tuple[str, str]]:
+    """Each held-out subject ``N_EVAL_PER_SUBJECT`` times, with palettes drawn without repeats."""
+    rng = random.Random(seed + 1)
+    return [
+        (subject, palette)
+        for subject in split_subjects(seed)[1]
+        for palette in rng.sample(PALETTES, N_EVAL_PER_SUBJECT)
+    ]
+
+
+def train_prompts(prompt_set: str = "published") -> list[str]:
+    if prompt_set == "varied":
+        combos = varied_train_combos()
+        return [varied_prompt(s, p) for s, p in itertools.islice(itertools.cycle(combos), N_TRAIN)]
+    _check_prompt_set(prompt_set)
     return build_prompts(_combos(), N_TRAIN)
 
 
-def eval_prompts() -> list[str]:
+def eval_prompts(prompt_set: str = "published") -> list[str]:
+    if prompt_set == "varied":
+        return [varied_prompt(s, p) for s, p in varied_eval_combos()]
+    _check_prompt_set(prompt_set)
     return build_prompts(_combos(), N_EVAL)
+
+
+def _check_prompt_set(prompt_set: str) -> None:
+    if prompt_set not in ("published", "varied"):
+        raise ValueError(f"prompt_set must be published or varied, not {prompt_set!r}")
+
+
+def prompt_palette(prompt: str) -> str | None:
+    """The palette word a prompt (published or varied) asks for, or None."""
+    m = re.match(r"Paint an? (\w+) ", prompt)
+    return m.group(1) if m and m.group(1) in PALETTES else None
 
 
 # ─── Extraction ───────────────────────────────────────────────────────────────
@@ -191,19 +335,71 @@ MIN_PAINT_FRACTION = 0.005
 PAINT_THRESHOLD = 30
 
 
-def paint_fraction(png: bytes) -> float:
-    """Fraction of pixels more than 30 (summed abs RGB difference) from the corner-average background."""
+def _paint_mask(png: bytes):
+    """``(pixels, mask)``: the RGB pixels and the ones more than 30 (summed abs RGB difference) from
+    the corner-average background; ``(pixels, None)`` for an empty image."""
     import numpy as np
     from PIL import Image
 
     pixels = np.asarray(Image.open(io.BytesIO(png)).convert("RGB"), dtype=np.int64)
     h, w = pixels.shape[:2]
     if w == 0 or h == 0:
-        return 0.0
+        return pixels, None
     corners = [pixels[0, 0], pixels[0, w - 1], pixels[h - 1, 0], pixels[h - 1, w - 1]]
     bg = np.array([sum(int(c[i]) for c in corners) // 4 for i in range(3)], dtype=np.int64)
     distance = np.abs(pixels - bg).sum(axis=-1)
-    return float((distance > PAINT_THRESHOLD).sum()) / float(h * w)
+    return pixels, distance > PAINT_THRESHOLD
+
+
+def paint_fraction(png: bytes) -> float:
+    """Fraction of pixels more than 30 (summed abs RGB difference) from the corner-average background."""
+    pixels, mask = _paint_mask(png)
+    if mask is None:
+        return 0.0
+    h, w = pixels.shape[:2]
+    return float(mask.sum()) / float(h * w)
+
+
+# ─── Colour adherence (color_weight > 0) ──────────────────────────────────────
+
+# A reference sRGB colour for each palette word.
+PALETTE_COLOURS = {
+    "peach": (255, 203, 164),
+    "crimson": (220, 20, 60),
+    "butter": (255, 225, 120),
+    "lilac": (200, 162, 200),
+    "coral": (255, 127, 80),
+    "indigo": (75, 0, 130),
+    "blush": (222, 93, 131),
+    "amber": (255, 191, 0),
+}
+# CIE76 ΔE at which a pixel scores 0; ΔE 0 scores 1.
+COLOUR_DELTA_E_ZERO = 100.0
+
+
+def _srgb_to_lab(rgb):
+    """CIE Lab (D65) of an ``(..., 3)`` array of sRGB values in 0..255."""
+    import numpy as np
+
+    c = np.asarray(rgb, dtype=np.float64) / 255.0
+    c = np.where(c > 0.04045, ((c + 0.055) / 1.055) ** 2.4, c / 12.92)
+    m = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]])
+    xyz = c @ m.T / np.array([0.95047, 1.0, 1.08883])
+    f = np.where(xyz > (6 / 29) ** 3, np.cbrt(xyz), xyz / (3 * (6 / 29) ** 2) + 4 / 29)
+    return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])], axis=-1)
+
+
+def colour_score(png: bytes, palette: str) -> float:
+    """How close the painted pixels (the ones ``paint_fraction`` counts) are to the palette's
+    reference colour: the mean over those pixels of ``max(0, 1 - ΔE76 / 100)`` in CIE Lab, in [0, 1].
+    0 when nothing is painted."""
+    import numpy as np
+
+    pixels, mask = _paint_mask(png)
+    if mask is None or not mask.any():
+        return 0.0
+    delta_e = np.linalg.norm(_srgb_to_lab(pixels[mask]) - _srgb_to_lab(PALETTE_COLOURS[palette]), axis=-1)
+    return float(np.clip(1.0 - delta_e / COLOUR_DELTA_E_ZERO, 0.0, 1.0).mean())
 
 
 def gate_sketch(code: str, png_bytes: bytes | None) -> tuple[bool, dict]:
@@ -259,8 +455,35 @@ def probe_value(mu: float) -> float:
     return 1.0 / (1.0 + math.exp(-mu / 4.0))
 
 
-def combine_reward(length: float, mu: float, wins: float) -> float:
-    return round(GATE_WEIGHT + LENGTH_WEIGHT * length + PROBE_WEIGHT * probe_value(mu) + JUDGE_WEIGHT * wins, 4)
+def combine_reward(
+    length: float, mu: float, wins: float, *, probe: float | None = None, colour: float = 0.0, color_weight: float = 0.0
+) -> float:
+    """The published reward, at most 1.0; ``probe`` replaces ``probe_value(mu)`` (group_rank), and
+    ``color_weight * colour`` is added when ``color_weight`` is set, so the maximum is ``1 + color_weight``."""
+    probe = probe_value(mu) if probe is None else probe
+    total = GATE_WEIGHT + LENGTH_WEIGHT * length + PROBE_WEIGHT * probe + JUDGE_WEIGHT * wins
+    if color_weight:
+        total += color_weight * colour
+    return round(total, 4)
+
+
+def group_ranks(values: list[float]) -> list[float]:
+    """Each value's rank among ``values`` scaled to [0, 1] (lowest 0, highest 1); ties take the
+    average rank; a group of one gets 0.5."""
+    n = len(values)
+    if n == 1:
+        return [0.5]
+    order = sorted(range(n), key=lambda i: values[i])
+    ranks = [0.0] * n
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and values[order[j + 1]] == values[order[i]]:
+            j += 1
+        for k in range(i, j + 1):
+            ranks[order[k]] = (i + j) / 2 / (n - 1)
+        i = j + 1
+    return ranks
 
 
 def group_advantages(rewards: list[float | None]) -> list[float | None]:
@@ -435,10 +658,29 @@ def _kill_group(proc: subprocess.Popen) -> None:
                 pipe.close()
 
 
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_END = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+
+
+def _decode_png(text: str) -> tuple[bytes | None, str]:
+    """``(png, "")`` for the renderer's base64 text, else ``(None, reason)``: a reply cut short,
+    not base64 or not a whole PNG is an infrastructure drop, not an exception."""
+    try:
+        png = base64.b64decode(text, validate=True)
+    except ValueError as err:
+        return None, f"renderer reply is not base64 ({len(text)} chars): {err}"[:200]
+    if not png.startswith(PNG_SIGNATURE):
+        return None, f"renderer reply is not a PNG ({len(png)} bytes)"
+    if not png.endswith(PNG_END):
+        return None, f"renderer reply is a PNG cut short ({len(png)} bytes)"
+    return png, ""
+
+
 def render_sketch(code: str, *, timeout: float = RENDER_TIMEOUT_S) -> tuple[bytes | None, dict]:
     """Render ``code`` in headless chromium. ``(png, {"render": "ok"})``; ``(None, {"render": "fail"})``
     when the sketch errored without a canvas; ``(None, {"render": "unavailable"})`` when the browser,
-    node or the packages are missing, the renderer crashed or timed out (an infrastructure failure)."""
+    node or the packages are missing, the renderer crashed or timed out, or its reply is not a whole PNG
+    (an infrastructure failure)."""
     chromium = find_chromium()
     node = find_node()
     modules = render_modules()
@@ -463,6 +705,7 @@ def render_sketch(code: str, *, timeout: float = RENDER_TIMEOUT_S) -> tuple[byte
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                errors="replace",
                 start_new_session=True,
             )
         except OSError as err:
@@ -476,10 +719,12 @@ def render_sketch(code: str, *, timeout: float = RENDER_TIMEOUT_S) -> tuple[byte
             if proc.poll() is None:
                 _kill_group(proc)
     if "PNGB64:" in out:
-        png = base64.b64decode(out.split("PNGB64:", 1)[1].strip())
+        png, reason = _decode_png(out.split("PNGB64:", 1)[1].strip())
+        if png is None:
+            return None, {"render": "unavailable", "stderr": reason + ("; " + err[-300:] if err else "")}
         return png, {"render": "ok"}
     kind = "fail" if "SKETCH_ERROR:" in err else "unavailable"
-    return None, {"render": kind, "stderr": err[-400:]}
+    return None, {"render": kind, "stderr": err[-400:] or "renderer reply has no PNGB64: line"}
 
 
 # ─── Dataset and task ─────────────────────────────────────────────────────────
@@ -510,7 +755,16 @@ class PaintTask:
         judge: Callable[[bytes, bytes], str | None] | None = None,
         references: Callable[[], list[bytes]] | None = None,
         render_workers: int = 8,
+        prompt_set: str = "published",
+        probe_shaping: str = "sigmoid",
+        color_weight: float = 0.0,
     ) -> None:
+        _check_prompt_set(prompt_set)
+        if probe_shaping not in ("sigmoid", "group_rank"):
+            raise ValueError(f"probe_shaping must be sigmoid or group_rank, not {probe_shaping!r}")
+        self.prompt_set = prompt_set
+        self.probe_shaping = probe_shaping
+        self.color_weight = float(color_weight)
         self.renderer = renderer or render_sketch
         if probe is None:
             from recipes.rl_quickstart.paint_with_code.probe import HPSv3Probe
@@ -522,14 +776,19 @@ class PaintTask:
         self.render_workers = render_workers
 
     def load(self, *, seed: int = 0) -> PaintProblems:
-        # The split is fixed by Random(7), as published; ``seed`` does not reshuffle it.
+        # The split is fixed by Random(7), as published; ``seed`` does not reshuffle it. The
+        # answer is the prompt's palette when the colour term needs it, else None as published.
+        def answer(prompt: str) -> str | None:
+            return prompt_palette(prompt) if self.color_weight else None
+
         return PaintProblems(
-            train=[(prompt, None) for prompt in train_prompts()],
-            test=[(prompt, None) for prompt in eval_prompts()],
+            train=[(prompt, answer(prompt)) for prompt in train_prompts(self.prompt_set)],
+            test=[(prompt, answer(prompt)) for prompt in eval_prompts(self.prompt_set)],
         )
 
     def build_prompt(self, problem: str, tokenizer, **template_kwargs) -> list[int]:
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": problem}]
+        system = VARIED_SYSTEM_PROMPT if self.prompt_set == "varied" else SYSTEM_PROMPT
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": problem}]
         tokens = tokenizer.apply_chat_template(messages, add_generation_prompt=True, tokenize=True, **template_kwargs)
         if isinstance(tokens, dict) or hasattr(tokens, "input_ids"):
             tokens = tokens["input_ids"]
@@ -558,7 +817,9 @@ class PaintTask:
                 out.append(None)
         return out
 
-    def _finish(self, code: str, png: bytes | None, render_meta: dict, mu: float | None, *, probed: bool):
+    def _finish(
+        self, code: str, png: bytes | None, render_meta: dict, mu: float | None, *, probed: bool, palette=None
+    ):
         if png is None:
             if render_meta.get("render") == "unavailable":
                 return None, {**render_meta, "infra": "render"}
@@ -586,9 +847,36 @@ class PaintTask:
             if wins is None:
                 return None, {**meta, "infra": "judge"}
             meta["wins"] = round(wins, 3)
-        reward = combine_reward(length, float(mu), wins)
+        colour = 0.0
+        if self.color_weight:
+            colour = colour_score(png, palette) if palette in PALETTE_COLOURS else 0.0
+            meta["colour"] = round(colour, 3)
+        reward = combine_reward(length, float(mu), wins, colour=colour, color_weight=self.color_weight)
         meta["reward"] = reward
+        if self.probe_shaping != "sigmoid":
+            meta["_terms"] = (length, wins, colour)  # unrounded, for shape_group
         return reward, meta
+
+    def shape_group(self, scored: list[tuple[float | None, dict]]) -> list[tuple[float | None, dict]]:
+        """One group's ``(reward, meta)`` after probe shaping. With ``sigmoid`` (published) it is
+        unchanged; with ``group_rank`` each sample that reached the probe gets its rank among the
+        group's kept mu values, scaled to [0, 1], in place of ``probe_value(mu)``."""
+        if self.probe_shaping == "sigmoid":
+            return scored
+        kept = [i for i, (reward, meta) in enumerate(scored) if reward is not None and "_terms" in meta]
+        if not kept:
+            return scored
+        out = list(scored)
+        for i, rank in zip(kept, group_ranks([scored[i][1]["mu"] for i in kept])):
+            meta = dict(scored[i][1])
+            meta["probe"] = round(rank, 3)
+            length, wins, colour = meta["_terms"]
+            reward = combine_reward(
+                length, meta["mu"], wins, probe=rank, colour=colour, color_weight=self.color_weight
+            )
+            meta["reward"] = reward
+            out[i] = (reward, meta)
+        return out
 
     def score_response(self, response: str, answer: Any, *, result: dict, max_tokens: int | None):
         """``(reward, meta)``; reward None is an infrastructure drop."""
@@ -596,9 +884,9 @@ class PaintTask:
         if code is None:
             return 0.0, {"gate": "no valid sketch"}
         png, render_meta = self._render(code)
-        return self._finish(code, png, render_meta, None, probed=False)
+        return self._finish(code, png, render_meta, None, probed=False, palette=answer)
 
-    def score_many(self, responses: list[str]) -> list[tuple[float | None, dict]]:
+    def score_many(self, responses: list[str], answers: list | None = None) -> list[tuple[float | None, dict]]:
         """``score_response`` for a batch: renders in a thread pool, and each PNG that passes the
         gates is probed as soon as its render ends (one probe thread, which takes every PNG
         that is ready in one batched call), so the probe works while other renders run."""
@@ -641,7 +929,8 @@ class PaintTask:
             if code is None:
                 return 0.0, {"gate": "no valid sketch"}
             png, render_meta = renders[i]
-            return self._finish(code, png, render_meta, mus.get(i), probed=i in mus)
+            palette = answers[i] if answers is not None else None
+            return self._finish(code, png, render_meta, mus.get(i), probed=i in mus, palette=palette)
 
         if self.judge is None or len(codes) <= 1:
             return [finish(i) for i in range(len(codes))]

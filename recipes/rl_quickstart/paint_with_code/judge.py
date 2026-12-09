@@ -4,24 +4,31 @@
 """A pairwise judge on Snowflake Cortex ``AI_COMPLETE``: two images per call.
 
 ``CortexPairwiseJudge(connection)`` is the recipe's judge callable,
-``judge(image_a, image_b) -> "A" | "B" | None``. Each image is ``PUT`` to a stage
-(a temporary one by default) and both go to one SQL call,
-``AI_COMPLETE(model => ..., prompt => PROMPT('... {0} ... {1}', TO_FILE(...), TO_FILE(...)),
-model_parameters => {'temperature': 0, 'max_tokens': 8}, show_details => TRUE)``.
-A reply that is not exactly ``A`` or ``B`` is a missing vote (``None``); a failed
-call (connection, timeout, quota) raises ``JudgeUnavailable``, which the task turns
-into an infrastructure drop. Calls are bounded by ``max_concurrency``, and the
-tokens each reply reports are counted in ``usage`` for per-step credit reports.
-``preflight()`` makes one tiny call before a run, so a missing warehouse, stage or model fails
-there instead of dropping every sample.
+``judge(image_a, image_b) -> "A" | "B" | None``. Both images go inline, as base64 bind
+parameters, to one SQL call,
+``AI_COMPLETE(model => ..., prompt => PROMPT('... {0} ... {1}',
+TO_FILE(TO_BINARY(<a>, 'BASE64'), 'image/png'), TO_FILE(TO_BINARY(<b>, 'BASE64'), 'image/png')),
+model_parameters => {'temperature': 0, 'max_tokens': 8}, show_details => TRUE)``;
+no stage and no ``PUT`` (``AI_COMPLETE`` refuses staged ``TO_FILE`` references: "FILE external
+references are not supported yet. The inline flag must be TRUE."). An image larger than
+``max_image_bytes`` is downscaled with Pillow until it fits. A reply whose first word is ``A`` or
+``B`` (markdown emphasis and punctuation aside) is the vote; anything else is a missing vote
+(``None``); a failed call (connection, timeout, quota) raises ``JudgeUnavailable``, which the task
+turns into an infrastructure drop. Calls are bounded by ``max_concurrency``, and the tokens each
+reply reports are counted in ``usage`` for per-step credit reports. ``preflight()`` makes one tiny
+call before a run, so a missing warehouse, an unavailable model or an unreadable reply fails there
+instead of dropping every sample.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import json
 import os
 import re
+import string
 import struct
 import tempfile
 import threading
@@ -36,6 +43,10 @@ DEFAULT_SUBJECT = "a watercolour hibiscus flower"
 DEFAULT_MAX_CONCURRENCY = 16
 DEFAULT_TIMEOUT_S = 120
 DEFAULT_MAX_TOKENS = 8
+MAX_IMAGE_BYTES = 320_000
+"""Largest PNG sent as is; a larger one is downscaled. Claude models take images up to 3.75 MB, but
+the base64 text of both images is bound into one statement, so each is kept to a third of a
+megabyte (about 430 KB as base64) to leave both well inside a 1 MB statement."""
 
 JUDGE_PROMPT = (
     "You are judging two watercolour paintings of {subject}. "
@@ -49,17 +60,24 @@ reward curve is not available, so this is not that judge and its scores are not 
 ``{subject}`` is filled in by the judge; ``{0}`` and ``{1}`` are ``PROMPT``'s placeholders for the
 two ``TO_FILE`` images, A first."""
 
-_ANSWER = re.compile(r"\s*([AaBb])\s*\.?\s*")
-_SQL = (
-    "SELECT AI_COMPLETE(model => %s, prompt => PROMPT(%s, TO_FILE(%s, %s), TO_FILE(%s, %s)), "
+_MARKDOWN = re.compile(r"[*_`~]")
+_INLINE_SQL = (
+    "SELECT AI_COMPLETE(model => %s, prompt => PROMPT(%s, "
+    "TO_FILE(TO_BINARY(%s, 'BASE64'), 'image/png'), TO_FILE(TO_BINARY(%s, 'BASE64'), 'image/png')), "
     "model_parameters => {{'temperature': 0, 'max_tokens': {max_tokens}}}, show_details => TRUE)"
 )
 """The named-argument form: greedy decoding and a small reply budget (one letter is the answer),
-and ``show_details`` so the result carries the ``usage`` the credit counter reads."""
+and ``show_details`` so the result carries the ``usage`` the credit counter reads. The images are
+bound as base64 text, A first, and decoded by ``TO_BINARY`` on the server."""
+_STAGED_SQL = (
+    "SELECT AI_COMPLETE(model => %s, prompt => PROMPT(%s, TO_FILE(%s, %s), TO_FILE(%s, %s)), "
+    "model_parameters => {{'temperature': 0, 'max_tokens': {max_tokens}}}, show_details => TRUE)"
+)
+"""The staged form, used only when a ``stage`` is given (see ``CortexPairwiseJudge``)."""
 
 
 class JudgePreflightError(RuntimeError):
-    """Raised by ``CortexPairwiseJudge.preflight`` when the warehouse, stage or model is not usable."""
+    """Raised by ``CortexPairwiseJudge.preflight`` when the warehouse, model or reply is not usable."""
 
 
 def tiny_png(rgb: tuple[int, int, int], size: int = 8) -> bytes:
@@ -75,12 +93,59 @@ def tiny_png(rgb: tuple[int, int, int], size: int = 8) -> bytes:
 
 
 def parse_vote(reply: Any) -> str | None:
-    """``"A"`` or ``"B"`` when the reply is that one letter (any case, surrounding space and a
-    trailing full stop allowed); anything else, such as ``I pick A``, is ``None``."""
+    """``"A"`` or ``"B"`` when the reply's first word is that letter once markdown emphasis and
+    surrounding punctuation are stripped (``A``, ``A.``, ``**A**``, ``**B** is better``); a lower-case
+    letter counts only as the whole reply (``a`` but not ``a painting...``). A first word followed by
+    ``or``/``and`` (``A or B``) and anything else, such as ``I pick A``, is ``None``."""
     if not isinstance(reply, str):
         return None
-    match = _ANSWER.fullmatch(reply)
-    return match.group(1).upper() if match else None
+    words = [word.strip(string.punctuation) for word in _MARKDOWN.sub(" ", reply).split()]
+    words = [word for word in words if word]
+    if not words:
+        return None
+    first = words[0]
+    if len(words) == 1 and first in ("a", "b"):
+        first = first.upper()
+    if first not in ("A", "B"):
+        return None
+    if len(words) > 1 and words[1].lower() in ("or", "and"):
+        return None
+    return first
+
+
+def shrink_png(image: bytes, max_bytes: int) -> bytes:
+    """``image`` as is when it is at most ``max_bytes``; otherwise re-encoded as a smaller PNG,
+    downscaled (with Pillow) until it fits. Raises ``JudgeUnavailable`` when it cannot be made to
+    fit (Pillow missing, an unreadable image, or no fit above 64 pixels a side)."""
+    if len(image) <= max_bytes:
+        return image
+    try:
+        from PIL import Image
+
+        picture = Image.open(io.BytesIO(image))
+        picture.load()
+        picture = picture.convert("RGBA" if "A" in picture.getbands() else "RGB")
+    except Exception as err:  # noqa: BLE001 - reported as a dropped judge call
+        raise JudgeUnavailable(
+            f"judge image is {len(image)} bytes, over the {max_bytes}-byte limit for an inline "
+            f"AI_COMPLETE image, and could not be re-encoded: {type(err).__name__}: {err}"
+        ) from err
+    width, height = picture.size
+    size = len(image)
+    while True:
+        scale = min(0.9, 0.95 * (max_bytes / size) ** 0.5)
+        width, height = int(width * scale), int(height * scale)
+        if min(width, height) < 64:
+            raise JudgeUnavailable(
+                f"judge image is {len(image)} bytes, over the {max_bytes}-byte limit for an inline "
+                "AI_COMPLETE image, and does not fit even downscaled to 64 pixels a side"
+            )
+        out = io.BytesIO()
+        picture.resize((width, height), Image.LANCZOS).save(out, format="PNG", optimize=True)
+        data = out.getvalue()
+        if len(data) <= max_bytes:
+            return data
+        size = len(data)
 
 
 def parse_response(raw: Any) -> tuple[Any, int | None, int | None]:
@@ -113,10 +178,15 @@ def parse_response(raw: Any) -> tuple[Any, int | None, int | None]:
 
 class CortexPairwiseJudge:
     """``judge(image_a, image_b) -> "A" | "B" | None`` through ``AI_COMPLETE`` on ``connection``
-    (a Snowflake Connector connection the caller opens and closes). ``stage`` is a stage name such
-    as ``@db.schema.paint_judge``; None creates a temporary stage in the session's current schema.
+    (a Snowflake Connector connection the caller opens and closes). The images are sent inline;
+    ``max_image_bytes`` is the largest PNG sent as is, a larger one is downscaled first.
     ``credits_per_million_tokens``, when given, turns the token counts into credits in ``usage``.
-    ``max_tokens`` caps each reply; every call uses temperature 0."""
+    ``max_tokens`` caps each reply; every call uses temperature 0.
+
+    ``stage`` (None by default) is a fallback kept for accounts where staged files work: a stage
+    name such as ``@db.schema.paint_judge`` with ``ENCRYPTION = (TYPE = 'SNOWFLAKE_SSE')``, to which
+    each image is ``PUT`` and read back with ``TO_FILE(stage, path)``. Accounts that answer "FILE
+    external references are not supported yet" need the default, inline images."""
 
     def __init__(
         self,
@@ -129,11 +199,14 @@ class CortexPairwiseJudge:
         timeout_s: float = DEFAULT_TIMEOUT_S,
         credits_per_million_tokens: float | None = None,
         max_tokens: int = DEFAULT_MAX_TOKENS,
+        max_image_bytes: int = MAX_IMAGE_BYTES,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be at least 1")
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
             raise ValueError("max_tokens must be a positive integer")
+        if isinstance(max_image_bytes, bool) or not isinstance(max_image_bytes, int) or max_image_bytes < 1:
+            raise ValueError("max_image_bytes must be a positive integer")
         self.connection = connection
         self.model = model
         self.prompt = JUDGE_PROMPT.replace("{subject}", subject)
@@ -142,10 +215,12 @@ class CortexPairwiseJudge:
         self.timeout_s = timeout_s
         self.credits_per_million_tokens = credits_per_million_tokens
         self.max_tokens = max_tokens
-        self._sql = _SQL.format(max_tokens=max_tokens)
+        self.max_image_bytes = max_image_bytes
+        self._sql = (_INLINE_SQL if stage is None else _STAGED_SQL).format(max_tokens=max_tokens)
         self._slots = threading.BoundedSemaphore(max_concurrency)
         self._lock = threading.Lock()
         self._uploaded: set[str] = set()
+        self._shrunk: dict[str, bytes] = {}
         self._prefix = f"paint-judge-{uuid.uuid4().hex[:12]}"
         self._usage = self._empty_usage()
 
@@ -166,28 +241,30 @@ class CortexPairwiseJudge:
     def _complete(self, image_a: bytes, image_b: bytes) -> tuple[Any, int | None, int | None]:
         with self._slots:
             try:
-                path_a = self._upload(image_a)
-                path_b = self._upload(image_b)
+                if self.stage is None:
+                    params = (self.model, self.prompt, self._inline(image_a), self._inline(image_b))
+                else:
+                    path_a = self._upload(image_a)
+                    path_b = self._upload(image_b)
+                    params = (self.model, self.prompt, self.stage, path_a, self.stage, path_b)
                 cursor = self.connection.cursor()
                 try:
-                    cursor.execute(
-                        self._sql,
-                        (self.model, self.prompt, self.stage, path_a, self.stage, path_b),
-                        timeout=self.timeout_s,
-                    )
+                    cursor.execute(self._sql, params, timeout=self.timeout_s)
                     row = cursor.fetchone()
                 finally:
                     cursor.close()
+            except JudgeUnavailable:
+                raise
             except Exception as err:  # noqa: BLE001 - connection, timeout or quota: the judge is down
                 raise JudgeUnavailable(f"AI_COMPLETE judge call failed: {type(err).__name__}: {err}") from err
         if not row:
             raise JudgeUnavailable("AI_COMPLETE judge call returned no row")
         return parse_response(row[0])
 
-    def preflight(self) -> str | None:
+    def preflight(self) -> str:
         """One tiny call (two generated 8 x 8 images) before a run starts: the vote, or
-        ``JudgePreflightError`` naming what is not usable (no warehouse, the stage or the model).
-        The call is not counted in ``usage``."""
+        ``JudgePreflightError`` naming what is not usable (no warehouse, the model, or a reply that
+        is not a readable ``A`` or ``B``). The call is not counted in ``usage``."""
         cursor = self.connection.cursor()
         try:
             cursor.execute("SELECT CURRENT_WAREHOUSE()", timeout=self.timeout_s)
@@ -203,17 +280,25 @@ class CortexPairwiseJudge:
                 "judge preflight: the connection has no current warehouse; AI_COMPLETE runs in one "
                 "(set a warehouse on the connection profile)"
             )
+        where = "inline images" if self.stage is None else f"stage {self.stage!r}"
         try:
             reply, _, _ = self._complete(tiny_png((200, 40, 60)), tiny_png((40, 120, 200)))
         except JudgeUnavailable as err:
+            hint = "" if self.stage is None else ", and the stage uses ENCRYPTION = (TYPE = 'SNOWFLAKE_SSE')"
             raise JudgePreflightError(
-                f"judge preflight: AI_COMPLETE with model {self.model!r} on stage {self.stage!r} (warehouse "
-                f"{row[0]}) failed; check the model is available in the account's region, the role can use it, "
-                f"and the stage uses ENCRYPTION = (TYPE = 'SNOWFLAKE_SSE'): {err}"
+                f"judge preflight: AI_COMPLETE with model {self.model!r} and {where} (warehouse {row[0]}) "
+                f"failed; check the model is available in the account's region and the role can use it{hint}: {err}"
             ) from err
         if not isinstance(reply, str):
             raise JudgePreflightError(f"judge preflight: AI_COMPLETE returned no reply text: {reply!r}")
-        return parse_vote(reply)
+        vote = parse_vote(reply)
+        if vote is None:
+            raise JudgePreflightError(
+                f"judge preflight: model {self.model!r} replied {reply[:200]!r}, not a readable A or B, so "
+                f"every vote would be missing; try another judge model or a larger max_tokens "
+                f"(now {self.max_tokens})"
+            )
+        return vote
 
     def take_usage(self) -> dict[str, float]:
         """The counts since the last call (one step's worth when called once per step), then reset."""
@@ -225,23 +310,26 @@ class CortexPairwiseJudge:
             out["credits"] = tokens * self.credits_per_million_tokens / 1e6
         return out
 
-    def _ensure_stage(self) -> str:
-        with self._lock:
-            if self.stage is None:
-                name = f"paint_judge_{uuid.uuid4().hex[:12]}"
-                cursor = self.connection.cursor()
-                try:
-                    # AI_COMPLETE reads TO_FILE images only from a stage with server-side encryption.
-                    cursor.execute(f"CREATE TEMPORARY STAGE {name} ENCRYPTION = (TYPE = 'SNOWFLAKE_SSE')")
-                finally:
-                    cursor.close()
-                self.stage = f"@{name}"
-            return self.stage
+    def _inline(self, image: bytes) -> str:
+        """The image as base64 text for a bind parameter, downscaled first when it is too large
+        (once per distinct content, so a reference is re-encoded once)."""
+        if len(image) > self.max_image_bytes:
+            digest = hashlib.sha256(image).hexdigest()
+            with self._lock:
+                small = self._shrunk.get(digest)
+            if small is None:
+                small = shrink_png(image, self.max_image_bytes)
+                with self._lock:
+                    if len(self._shrunk) >= 256:
+                        self._shrunk.clear()
+                    self._shrunk[digest] = small
+            image = small
+        return base64.b64encode(image).decode("ascii")
 
     def _upload(self, image: bytes) -> str:
-        """``PUT`` the image (once per distinct content, so references go up once) and return its
-        path relative to the stage."""
-        stage = self._ensure_stage()
+        """``PUT`` the image to ``stage`` (once per distinct content, so references go up once) and
+        return its path relative to the stage. Only with the ``stage`` fallback."""
+        stage = self.stage
         digest = hashlib.sha256(image).hexdigest()
         relative = f"{self._prefix}/{digest}.png"
         with self._lock:
