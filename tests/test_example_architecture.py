@@ -26,6 +26,7 @@ EXAMPLE_FOLDERS = (
     "dpo_quickstart",
     "sft_quickstart/dare",
     "rl_quickstart/math_grpo",
+    "rl_quickstart/paint_with_code",
     "inference",
     "model_deployment",
     "distillation",

@@ -1,0 +1,14 @@
+id: paint-with-code
+title: Paint with code (GRPO)
+status: runnable
+task: rl
+methods:
+  - lora
+datasets:
+  - FineEnvs/watercolour-reference-pool
+precision:
+  - bfloat16
+provenance:
+  project: modal-examples
+  recipe: 06_gpu_and_ml/paint_flowers/paint_flowers.py
+last_validated: null
