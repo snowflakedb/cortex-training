@@ -100,6 +100,7 @@ EXPECTED_FILES = {
         "long/h200-training-lora",
     ],
     "zai-org/GLM-5.3-Flash-BF16": _FULL_STANDARD_LONG,
+    "nvidia/Cosmos3-Nano": ["standard/h200-inference-lora", "standard/h200-training-lora"],
 }
 
 
@@ -130,11 +131,11 @@ def _config(body: dict) -> dict:
 
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
-        "models": 22,
-        "files": 165,
-        "training": 80,
-        "inference": 85,
-        "rl": 78,
+        "models": 23,
+        "files": 167,
+        "training": 81,
+        "inference": 86,
+        "rl": 79,
         "distillation": 1,
     }
 
@@ -181,6 +182,7 @@ def test_catalog_models_include_license_links():
         "google/medgemma-1.5-4b-it": "Health AI Developer Foundations",
         "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16": "NVIDIA Nemotron Open Model License",
         "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": "OpenMDW-1.1",
+        "nvidia/Cosmos3-Nano": "NVIDIA Open Model License",
         "zai-org/GLM-5.3": "GLM-5.3 License",
         "zai-org/GLM-5.3-Flash": "MIT",
         "zai-org/GLM-5.3-Flash-BF16": "MIT",
@@ -343,6 +345,8 @@ def test_files_keep_their_source_sequence_lengths():
         ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "standard", "training"): 65536,
         ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "long", "inference"): 262144,
         ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "long", "training"): 262144,
+        ("nvidia/Cosmos3-Nano", "standard", "inference"): 65536,
+        ("nvidia/Cosmos3-Nano", "standard", "training"): 65536,
         ("zai-org/GLM-5.3-Flash", "standard", "inference"): 65536,
         ("zai-org/GLM-5.3-Flash", "standard", "training"): 65536,
         ("zai-org/GLM-5.3-Flash", "long", "inference"): 262144,
@@ -443,6 +447,24 @@ def test_qwen36_lora_uses_arctic_attention_targets(key):
     assert config["peft_config"]["target_modules"] == ["q_proj", "k_proj", "v_proj", "o_proj"]
     if "training" in key:
         assert config["model_provider"] == "arctic"
+
+
+@pytest.mark.parametrize("key", ["standard/h200-training-lora", "standard/h200-inference-lora"])
+def test_cosmos3_nano_lora_targets_the_reasoners_language_model(key):
+    """The checkpoint's own LoRA defaults name generation-tower modules the reasoner does not load; the catalog
+    names the language model's projections, none of which its vision tower (attn.qkv, attn.proj, mlp.linear_fc*)
+    also has."""
+    config = _config(_body("nvidia/Cosmos3-Nano", key))
+
+    assert config["peft_config"]["target_modules"] == [
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "o_proj",
+        "gate_proj",
+        "up_proj",
+        "down_proj",
+    ]
 
 
 def test_qwen36_long_training_uses_sequence_parallelism():
@@ -709,7 +731,7 @@ def _invalid(catalog_dir: Path, match: str) -> str:
 
 
 def test_copied_catalog_is_valid(catalog):
-    assert validate_catalog(catalog)["models"] == 22
+    assert validate_catalog(catalog)["models"] == 23
 
 
 def test_distillation_jobs_build_with_make_distillation_config(catalog):
