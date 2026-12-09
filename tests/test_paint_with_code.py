@@ -355,6 +355,14 @@ def test_group_where_all_rewards_are_equal():
     assert paint.group_advantages([0.4] * 8) == [0.0] * 8
 
 
+@pytest.mark.parametrize("reward", [0.1, 0.4, 0.7])
+@pytest.mark.parametrize("size", [3, 8])
+def test_equal_unrepresentable_rewards_give_exact_zeros(reward, size):
+    # Python 3.11's float sum is not compensated; neither the mean nor the zeros may depend on it.
+    assert paint.group_advantages([reward] * size) == [0.0] * size
+    assert paint.group_advantages([reward] * size + [None]) == [0.0] * size + [None]
+
+
 def test_advantages_use_kept_samples_only_with_the_sample_std():
     advantages = paint.group_advantages([1.0, None, 0.0])
     std = math.sqrt(0.5)

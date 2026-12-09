@@ -26,6 +26,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import as_completed
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 from typing import Callable
@@ -264,13 +265,15 @@ def combine_reward(length: float, mu: float, wins: float) -> float:
 
 def group_advantages(rewards: list[float | None]) -> list[float | None]:
     """Modal's skip_infra_rewards for one group: a dropped sample (None) stays None; the mean
-    and the sample std (+1e-6) are over the kept samples only."""
+    and the sample std (+1e-6) are over the kept samples only. The mean is the exact mean rounded
+    once and the variance uses math.fsum, so the result does not depend on the Python version's
+    sum, and a group of equal rewards gets exact zeros."""
     kept = [reward for reward in rewards if reward is not None]
     if not kept:
         return [None] * len(rewards)
-    mean = sum(kept) / len(kept)
+    mean = float(sum(map(Fraction, kept)) / len(kept))
     if len(kept) > 1:
-        var = sum((v - mean) ** 2 for v in kept) / (len(kept) - 1)
+        var = math.fsum((v - mean) ** 2 for v in kept) / (len(kept) - 1)
         scale = var**0.5 + 1e-6
     else:
         scale = 1e-6
