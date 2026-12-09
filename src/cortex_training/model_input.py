@@ -28,20 +28,20 @@ inputs here. Video has no Tinker counterpart; ``VideoChunk`` and
 Lengths count expanded positions. A media chunk's length is its
 ``expected_tokens``: the client states it (a renderer usually computes it from
 the media size). A media chunk without ``expected_tokens`` has no known length,
-so ``ModelInput.length`` raises for it rather than guessing. The service does not
-take ``expected_tokens`` yet: /generate refuses a media chunk that sets it
-(400 ``unsupported_prompt_shape``), so leave it unset in a prompt you send.
+so ``ModelInput.length`` raises for it rather than guessing. ``expected_tokens``
+stays on the client: ``generate`` uses it for its length check and leaves it out
+of the request, since the service expands each item itself.
 
 The types are frozen dataclasses (this package does not depend on pydantic).
 ``to_dict`` / ``ModelInput.from_dict`` convert to and from the chunk dicts;
 with ``json=True`` media bytes become base64 text, and ``from_dict`` accepts
 either form.
 
-Experimental: generate accepts a ``ModelInput`` only with
-``CORTEX_TRAINING_ENABLE_MEDIA_INPUT`` set to a truthy value. The service takes
-``EncodedTextChunk``, ``ImageChunk`` and ``VideoChunk`` on /generate (media only
-where it has media turned on) and refuses asset pointers and ``DmelChunk`` for
-now; see "Chunked (``ModelInput``) prompts" in ``docs/reference/rest-api.md``.
+The service takes ``EncodedTextChunk``, ``ImageChunk`` and ``VideoChunk`` on
+/generate (media only where it has media turned on) and refuses asset pointers
+and ``DmelChunk`` for now. ``generate_stream`` sends a text-only ``ModelInput``
+as its token ids and refuses one with media. See "Chunked (``ModelInput``)
+prompts" in ``docs/reference/rest-api.md``.
 """
 
 from __future__ import annotations

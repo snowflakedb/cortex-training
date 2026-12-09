@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from unittest.mock import MagicMock
 
 import pytest
@@ -37,11 +38,6 @@ from cortex_training.model_input import (
 PNG = b"\x89PNG\r\n\x1a\nfake-image"
 MP4 = b"\x00\x00\x00\x18ftypmp42fake-video"
 DMEL = bytes(range(16))
-
-
-@pytest.fixture(autouse=True)
-def _media_input_enabled(monkeypatch):
-    monkeypatch.setenv(nc.MEDIA_INPUT_ENV, "1")
 
 
 def _response(body):
@@ -86,27 +82,21 @@ def _as_bytes(tensor) -> bytes:
     return tensor.numpy().tobytes()
 
 
-class TestExperimentalGate:
-    def test_model_input_is_refused_by_default(self, monkeypatch):
-        monkeypatch.delenv(nc.MEDIA_INPUT_ENV)
-        c = _client()
-        with pytest.raises(ValueError, match=nc.MEDIA_INPUT_ENV):
-            c.generate("j1", prompts=[ModelInput.from_ints([1])])
-        with pytest.raises(ValueError, match=nc.MEDIA_INPUT_ENV):
-            c.generate_stream("j1", prompts=["hi", ModelInput.from_ints([1])])
-        c._session.post.assert_not_called()
+def _without_expected_tokens(prompt: ModelInput) -> ModelInput:
+    return ModelInput(
+        chunks=[
+            dataclasses.replace(ch, expected_tokens=None) if hasattr(ch, "expected_tokens") else ch
+            for ch in prompt.chunks
+        ]
+    )
 
-    def test_a_falsy_value_keeps_it_off(self, monkeypatch):
-        monkeypatch.setenv(nc.MEDIA_INPUT_ENV, "0")
-        c = _client()
-        with pytest.raises(ValueError, match=nc.MEDIA_INPUT_ENV):
-            c.generate("j1", prompts=ModelInput.from_ints([1]))
-        c._session.post.assert_not_called()
 
-    def test_plain_prompts_are_not_gated(self, monkeypatch):
-        monkeypatch.delenv(nc.MEDIA_INPUT_ENV)
+class TestNoClientGate:
+    def test_model_input_is_sent_with_no_environment_setting(self):
         c = _client()
-        assert c.generate("j1", prompts=["hi", [1, 2]]) == "r1"
+        assert c.generate("j1", prompts=[ModelInput.from_ints([1, 2])]) == "r1"
+        [prompt] = _sent_prompts(c)
+        assert prompt["chunks"][0]["tokens"].tolist() == [1, 2]
 
 
 class TestModelInputFrame:
@@ -128,19 +118,14 @@ class TestModelInputFrame:
         assert text["tokens"].dtype == torch.int32 and text["tokens"].tolist() == [1, 2, 3]
         assert tail["tokens"].tolist() == [4, 5]
         assert _as_bytes(image["data"]) == PNG
-        assert image["format"] == "png" and image["expected_tokens"] == 64
-        assert image_ptr == {
-            "type": "image_asset_pointer",
-            "format": "jpeg",
-            "location": "@DB.SCH.STAGE/cat.jpg",
-            "expected_tokens": 16,
-        }
+        assert image == {"type": "image", "data": image["data"], "format": "png"}
+        assert image_ptr == {"type": "image_asset_pointer", "format": "jpeg", "location": "@DB.SCH.STAGE/cat.jpg"}
         assert _as_bytes(video["data"]) == MP4 and video["fps"] == 2.0
         # None fields are left out rather than sent as null.
         assert video_ptr == {"type": "video_asset_pointer", "format": "mp4", "location": "@DB.SCH.STAGE/clip.mp4"}
-        assert _as_bytes(dmel["dmel"]) == DMEL and dmel["expected_tokens"] == 8
+        assert _as_bytes(dmel["dmel"]) == DMEL and "expected_tokens" not in dmel
 
-    def test_decoded_chunks_rebuild_the_same_model_input(self):
+    def test_decoded_chunks_rebuild_the_model_input_without_expected_tokens(self):
         original = _every_chunk()
         c = _client()
         c.generate("j1", prompts=[original])
@@ -152,7 +137,14 @@ class TestModelInputFrame:
             return value
 
         rebuilt = ModelInput.from_dict({"chunks": [{k: plain(v) for k, v in ch.items()} for ch in prompt["chunks"]]})
-        assert rebuilt == original
+        assert rebuilt == _without_expected_tokens(original)
+
+    def test_no_media_chunk_carries_a_field_the_service_refuses(self):
+        # The service refuses expected_tokens on any media chunk (and fps on video, which only the caller sets).
+        c = _client()
+        c.generate("j1", prompts=[_every_chunk()])
+        [prompt] = _sent_prompts(c)
+        assert all("expected_tokens" not in ch for ch in prompt["chunks"])
 
     def test_single_model_input_is_one_prompt(self):
         c = _client()
@@ -169,22 +161,28 @@ class TestModelInputFrame:
         assert tokens.dtype == torch.int32 and tokens.tolist() == [1, 2]
         assert media["chunks"][1]["type"] == "image"
 
-    def test_stream_frame_matches_generate_frame(self):
-        unary = _client()
-        unary.generate("j1", prompts=[_every_chunk()])
+    def test_stream_sends_a_text_only_model_input_as_token_ids(self):
         stream = _client()
-        stream.generate_stream("j1", prompts=[_every_chunk()])
-        # Compared decoded: safetensors does not keep header metadata key order.
-        [from_unary] = _sent_prompts(unary)
-        [from_stream] = _sent_prompts(stream)
-        assert len(from_unary["chunks"]) == len(from_stream["chunks"])
-        for a, b in zip(from_unary["chunks"], from_stream["chunks"]):
-            assert a.keys() == b.keys()
-            for key in a:
-                if torch.is_tensor(a[key]):
-                    assert a[key].dtype == b[key].dtype and torch.equal(a[key], b[key])
-                else:
-                    assert a[key] == b[key]
+        text = ModelInput(chunks=[EncodedTextChunk(tokens=[1, 2]), EncodedTextChunk(tokens=[3])])
+        stream.generate_stream("j1", prompts=["hi", text])
+        plain = _client()
+        plain.generate_stream("j1", prompts=["hi", [1, 2, 3]])
+        sent, expected = _sent_prompts(stream), _sent_prompts(plain)
+        assert sent[0] == expected[0] == "hi"
+        assert sent[1].dtype == expected[1].dtype and torch.equal(sent[1], expected[1])
+
+    def test_stream_sends_a_single_text_only_model_input_as_one_prompt(self):
+        c = _client()
+        c.generate_stream("j1", prompts=ModelInput.from_ints([7, 8]))
+        assert _sent_prompts(c).tolist() == [7, 8]
+
+    def test_stream_refuses_media_before_sending(self):
+        c = _client()
+        with pytest.raises(ValueError, match=r"prompts\[1\] has media chunks.*send it to generate"):
+            c.generate_stream("j1", prompts=["hi", _every_chunk()])
+        with pytest.raises(ValueError, match="the prompt has media chunks"):
+            c.generate_stream("j1", prompts=ModelInput(chunks=[ImageChunk(data=PNG, format="png")]))
+        c._session.post.assert_not_called()
 
     def test_disabled_tensor_prompts_keep_tokens_as_lists_but_media_as_bytes(self, monkeypatch):
         monkeypatch.setenv(nc.DISABLE_TENSOR_PROMPTS_ENV, "1")
@@ -214,10 +212,10 @@ class TestModelInputFrame:
         decoded = wire.loads(wire.decode_byte_chunks(frames, kind="request"))
         assert _as_bytes(decoded["prompts"][0]["chunks"][1]["data"]) == payload
 
-    def test_stream_rejects_oversized_media(self):
+    def test_stream_rejects_an_oversized_text_only_model_input(self):
         c = _client()
         c._MAX_GENERATE_BYTES = 1024
-        prompt = ModelInput(chunks=[VideoChunk(data=b"x" * 4096, format="mp4")])
+        prompt = ModelInput.from_ints(list(range(4096)))
         with pytest.raises(ValueError, match="exceeds the maximum allowed size"):
             c.generate_stream("j1", prompts=[prompt])
         c._session.post.assert_not_called()
@@ -233,12 +231,14 @@ class TestModelInputLengthCheck:
             c.generate("j1", prompts=[prompt])
         c._session.post.assert_not_called()
 
-    def test_prompt_under_the_window_is_sent(self):
+    def test_prompt_under_the_window_is_sent_without_expected_tokens(self):
         c = _client(max_seq_len=71)
         prompt = ModelInput(
             chunks=[EncodedTextChunk(tokens=[1] * 6), ImageChunk(data=PNG, format="png", expected_tokens=64)]
         )
         assert c.generate("j1", prompts=[prompt]) == "r1"
+        [sent] = _sent_prompts(c)
+        assert "expected_tokens" not in sent["chunks"][1]
 
     def test_unknown_media_length_is_a_lower_bound(self):
         # The pointer has no expected_tokens: 3 known positions fit a window of 4,
@@ -255,7 +255,7 @@ class TestModelInputLengthCheck:
             chunks=[EncodedTextChunk(tokens=[1, 2, 3, 4]), ImageAssetPointerChunk(format="png", location="@S/a.png")]
         )
         with pytest.raises(ValueError, match="occupies at least 4 positions"):
-            c.generate_stream("j1", prompts=prompt)
+            c.generate("j1", prompts=prompt)
 
     def test_index_names_the_offending_prompt_in_a_mixed_batch(self):
         c = _client(max_seq_len=8)
