@@ -3942,7 +3942,9 @@ with `model` set to the MODEL DEPLOYMENT's fully qualified name,
 `DB.SCHEMA.NAME`, where `NAME` is stored upper-cased. The gateway must allow
 that name. Nothing links a deployment to a gateway, so `create` returns
 `model` (built from the client's `database` and `schema` and the `name` in the
-`POST /deployments` response, or the spec's name upper-cased) and a `note`:
+`POST /deployments` response, or the spec's name, each part written as it is
+stored: upper-cased when unquoted, such as `MY_DB`, and quoted otherwise, such
+as `"my-db"`) and a `note`:
 `SHOW AI GATEWAYS` lists each gateway's address in its `base_url` column, to
 which `/v1` is added. It returns no `base_url`. With `gateway` given, the client
 runs `SHOW AI GATEWAYS` first and also returns that gateway's `base_url` plus
@@ -4040,12 +4042,12 @@ that is not a deployment. If the deployment is `PENDING`, `INITIALIZING`, or
 `POST /{job_id}:cancel`, and the status moves through `DROPPING` to `DROPPED`.
 The other statuses are handled without a cancel, as described below.
 
-Dropping is idempotent. When the job read gets the server's job-not-found
+Dropping by ID is idempotent. When the job read gets the server's job-not-found
 error, `drop` still sends `DELETE /deployments/sf-ct-<UUID>`, since a role can
 own a `PRODUCTION` deployment's MODEL DEPLOYMENT without seeing its job. If the
 DELETE succeeds, the deployment is reported as dropped. If it also answers 404,
-`drop` raises "not found, or the current role does not own it", as for a
-`PRODUCTION` deployment above. Any other 404 on the job read is raised, since
+`drop` raises "not found, or the current role can't see it", and suggests
+dropping by name: by ID, the service also needs the job to be visible. Any other 404 on the job read is raised, since
 the deployment may still be running. A `DROPPING` or `DROPPED` deployment is
 reported as dropped without a second cancel.
 
@@ -4055,8 +4057,10 @@ argument that is an unquoted identifier is a name. For a name, `drop` sends only
 deployment through its MODEL DEPLOYMENT and checks only that the current role
 may drop the MODEL DEPLOYMENT, so the role doesn't need to see the job. This is
 the way to drop a deployment whose job the role can't see: by ID, the service
-also needs the job to be visible. A 404 gives the same "not found, or the
-current role does not own it" error, and the result echoes the name:
+also needs the job to be visible. A 404 raises "not found, or the current
+role doesn't own its MODEL DEPLOYMENT", and says it might already be dropped.
+Dropping by name isn't idempotent: once the deployment is dropped, its name is
+free, so a second drop by name gets the 404. The result echoes the name:
 `{"deployment": "SUPPORT_BOT", "dropped": true}`.
 
 A `FAILED` or `TERMINATED` deployment holds no GPUs and cannot be dropped: the

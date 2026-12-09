@@ -270,6 +270,16 @@ def sql_name_part(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def stored_sql_name_part(name: str) -> str:
+    """``name`` as one part of a SQL name, spelled as Snowflake stores it.
+
+    An unquoted part is upper-cased, as SQL stores it; anything else is quoted, as by
+    :func:`sql_name_part`. ``my_db`` becomes ``MY_DB``, and ``my-db`` becomes ``"my-db"``.
+    """
+    name = name.strip()
+    return name.upper() if _UNQUOTED_NAME.fullmatch(name) else sql_name_part(name)
+
+
 def default_version_name(checkpoint_id: str) -> str:
     """The version a registration names when given none, as the server picks it.
 

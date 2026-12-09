@@ -1262,12 +1262,14 @@ model>}`; `create` does not take that source. A `PRODUCTION` deployment has no
 `download-log` (execution logs by default, or `--log-type stdout`) and
 `download-metrics` write every file directly into `--output-dir` (default: the
 current directory) under its server filename, with mode `0600`, replacing a
-file of that name from an earlier download. `drop` is safe to retry: a
+file of that name from an earlier download. `drop` by ID is safe to retry: a
 deployment that is already dropping or dropped counts as dropped. When the
 deployment's job can't be found, `drop` still asks the service to end the
-deployment, since a role can own a `PRODUCTION` deployment without seeing its
-job. It prints `"dropped": true` only when the service accepts; otherwise it
-says the deployment was not found or the current role does not own it. A
+deployment. It prints `"dropped": true` only when the service accepts; otherwise
+it says the deployment was not found or the current role can't see it. A role
+that owns a `PRODUCTION` deployment's MODEL DEPLOYMENT but can't see its job
+drops it by name. `drop` by name isn't safe to retry: once the deployment is
+dropped, a second `drop` by name says it was not found and exits `1`. A
 deployment that has already failed or terminated holds no GPUs and
 cannot be dropped, so `drop` prints `"dropped": false` with its `status` and
 still exits `0`.

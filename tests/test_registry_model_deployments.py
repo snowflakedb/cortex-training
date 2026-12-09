@@ -256,6 +256,23 @@ def test_a_production_create_without_a_gateway_returns_the_model_but_no_address(
     assert out["deployment"] == f"sf-ct-{DEPLOYMENT_JOB_ID}"
 
 
+@pytest.mark.parametrize(
+    ("database", "schema", "model"),
+    [
+        ("my_db", "my_schema", "MY_DB.MY_SCHEMA.SUPPORT_BOT"),
+        ("my-db", "MY_SCHEMA", '"my-db".MY_SCHEMA.SUPPORT_BOT'),
+        ('"My Db"', "my_schema", '"My Db".MY_SCHEMA.SUPPORT_BOT'),
+    ],
+)
+def test_a_production_create_writes_each_part_of_the_model_as_it_is_stored(database, schema, model):
+    instance = client()
+    instance.database, instance.schema = database, schema
+    instance._session = MagicMock()
+    instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID, "name": "SUPPORT_BOT"})
+
+    assert instance.create_model_deployment(production_registry_spec())["model"] == model
+
+
 SHOWN_GATEWAY_URL = "https://org-acct.snowflakecomputing.com/api/v2/aigateways/my_gw"
 
 
@@ -849,7 +866,7 @@ def unreadable_job_client() -> CortexTrainingClient:
 
 
 def test_drop_sends_the_delete_when_the_job_is_not_found_and_reports_it_dropped():
-    """The role owns the deployment's MODEL DEPLOYMENT but can't see its job."""
+    """A DELETE that succeeds after the job read's 404 still counts as dropped."""
     instance = unreadable_job_client()
     instance._session.delete.return_value = http_response(200, None)
 
@@ -873,7 +890,7 @@ def test_drop_says_so_when_neither_the_job_nor_the_deployment_is_found(monkeypat
 
     assert str(raised.value) == (
         f"model deployment sf-ct-{DEPLOYMENT_JOB_ID} was not found in DB.SCH, or the current role "
-        "does not own it: dropping a PRODUCTION deployment needs OWNERSHIP of its MODEL DEPLOYMENT"
+        "can't see it. If the current role owns its MODEL DEPLOYMENT, drop the deployment by its name instead"
     )
     instance.cancel_job.assert_not_called()
 
@@ -901,7 +918,7 @@ def test_drop_by_name_says_so_when_the_deployment_is_not_found(monkeypatch):
 
     assert str(raised.value) == (
         "model deployment SUPPORT_BOT was not found in DB.SCH, or the current role "
-        "does not own it: dropping a PRODUCTION deployment needs OWNERSHIP of its MODEL DEPLOYMENT"
+        "doesn't own its MODEL DEPLOYMENT. It might already be dropped"
     )
 
 
@@ -1160,6 +1177,43 @@ def test_cli_dry_run_refuses_model_or_version_without_a_registration(tmp_path, s
     assert code == 1
     assert stdout == ""
     assert "model and version name the version a checkpoint is registered as" in stderr
+
+
+def registered_checkpoint_spec_with_4_gpus_per_replica() -> dict:
+    spec = evaluation_checkpoint_spec()
+    spec["deployment"]["gpus_per_replica"] = 4
+    return spec
+
+
+def test_registering_a_checkpoint_with_more_than_one_gpu_per_replica_is_refused():
+    instance = registering_client()
+
+    with pytest.raises(ValueError, match="deployment.gpus_per_replica must be 1 when the checkpoint is registered"):
+        instance.create_model_deployment(registered_checkpoint_spec_with_4_gpus_per_replica(), register=True)
+
+    instance.register_checkpoint.assert_not_called()
+    instance._session.post.assert_not_called()
+
+
+def test_cli_dry_run_refuses_more_than_one_gpu_per_replica_with_register(tmp_path):
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(registered_checkpoint_spec_with_4_gpus_per_replica()))
+
+    code, stdout, stderr = run_cli(None, "model-deployment", "create", "--spec", str(path), "--dry-run", "--register")
+
+    assert code == 1
+    assert stdout == ""
+    assert "deployment.gpus_per_replica must be 1 when the checkpoint is registered" in stderr
+
+
+def test_an_evaluation_checkpoint_without_register_keeps_its_gpus_per_replica(tmp_path):
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(registered_checkpoint_spec_with_4_gpus_per_replica()))
+
+    code, stdout, _ = run_cli(None, "model-deployment", "create", "--spec", str(path), "--dry-run")
+
+    assert code == 0
+    assert json.loads(stdout)["deployment"]["gpus_per_replica"] == 4
 
 
 def test_cli_dry_run_accepts_model_and_version_when_the_checkpoint_is_registered(tmp_path):

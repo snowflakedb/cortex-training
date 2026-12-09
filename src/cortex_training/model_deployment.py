@@ -613,12 +613,19 @@ def _check_gateway_option(spec: ModelDeploymentSpec, gateway: str | None) -> Non
 def _check_registration_options(
     spec: ModelDeploymentSpec, *, register: bool, model: str | None, version: str | None
 ) -> None:
-    """Refuse register, model, or version when ``spec`` registers no checkpoint (raises ValueError)."""
+    """Refuse registration options ``spec`` can't use, or GPUs per replica it can't register (raises ValueError)."""
     registers = spec.source_type == SOURCE_TYPE_CHECKPOINT and (
         register or spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS
     )
     if register and not registers:
         raise ValueError("register needs a spec whose source.type is 'checkpoint'")
+    if registers and spec.gpus_per_replica != 1:
+        # The registered version is deployed through the deployments route, which
+        # takes no per-replica GPU count.
+        raise ValueError(
+            f"{SPEC_DEPLOYMENT}.{DEPLOYMENT_GPUS_PER_REPLICA} must be 1 when the checkpoint is "
+            "registered"
+        )
     if (model is not None or version is not None) and not registers:
         raise ValueError(
             "model and version name the version a checkpoint is registered as, so they need a "

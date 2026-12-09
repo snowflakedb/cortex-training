@@ -4269,13 +4269,15 @@ class CortexTrainingClient:
     ) -> dict[str, str]:
         """Where a PRODUCTION deployment named ``name`` is called, and the model to send.
 
-        An unquoted name is stored upper-cased, so the model is written that way.
+        Each part is written as Snowflake stores it: upper-cased when unquoted, else quoted.
         Without a gateway, there is no base_url: the note says how to find it.
 
         Returns:
             The model and note, plus the gateway's base_url when gateway_url is given.
         """
-        model = _registry.qualify_model_name(name.upper(), self.database, self.schema)
+        model = ".".join(
+            _registry.stored_sql_name_part(part) for part in (self.database, self.schema, name)
+        )
         if gateway_url is None:
             return {OUT_MODEL: model, OUT_NOTE: _AI_GATEWAY_NOTE}
         return {
@@ -5251,9 +5253,10 @@ class CortexTrainingClient:
     def drop_model_deployment(self, deployment_id: str) -> dict[str, Any]:
         """Drop a deployment and release its GPUs.
 
-        Dropping is safe to retry: a deployment that's already `DROPPING` or `DROPPED` is
-        reported as dropped. A `FAILED` or `TERMINATED` deployment holds no GPUs and can't be
-        dropped, so the call returns `{"dropped": False, "status": ...}` instead of raising an
+        Dropping by ID is safe to retry: a deployment that's already `DROPPING` or `DROPPED` is
+        reported as dropped. Dropping by name isn't: once the deployment is dropped, its name
+        is free, so a second drop by name reports that it wasn't found. A `FAILED` or
+        `TERMINATED` deployment holds no GPUs and can't be dropped, so the call returns `{"dropped": False, "status": ...}` instead of raising an
         error. When the deployment can't be read, the drop is still sent: the current role
         might own the deployment without being able to read it. It's reported as dropped only
         when the service accepts the drop.
@@ -5279,7 +5282,11 @@ class CortexTrainingClient:
         """  # noqa: DOC501 - raised through _sanitized_model_deployment_request_error, which returns it
         if isinstance(deployment_id, str) and DEPLOYMENT_NAME_RE.fullmatch(deployment_id):
             try:
-                return self._delete_deployment(deployment_id)
+                return self._delete_deployment(
+                    deployment_id,
+                    not_found="or the current role doesn't own its MODEL DEPLOYMENT. It might "
+                    "already be dropped",
+                )
             except requests.exceptions.RequestException as exc:
                 raise _sanitized_model_deployment_request_error(
                     exc, deployment_id, scope=f"{self.database}.{self.schema}"
@@ -5301,7 +5308,11 @@ class CortexTrainingClient:
                 raise
             # A role can own a PRODUCTION deployment's MODEL DEPLOYMENT without
             # seeing its job, so the deployments route is asked to end it anyway.
-            return self._delete_deployment(deployment_id)
+            return self._delete_deployment(
+                deployment_id,
+                not_found="or the current role can't see it. If the current role owns its "
+                "MODEL DEPLOYMENT, drop the deployment by its name instead",
+            )
         status = _model_deployment_status(job)
         sub_job = _model_deployment_sub_job(job) or {}
         if (sub_job.get(WIRE_INFERENCE_CONFIG) or {}).get(
@@ -5309,15 +5320,21 @@ class CortexTrainingClient:
         ) == PRODUCTION_DEPLOYMENT_CLASS:
             # Only the deployments route ends a PRODUCTION deployment. Send it
             # whatever the status: a failed or ended one still blocks its model's drop.
-            return self._delete_deployment(deployment_id)
+            return self._delete_deployment(
+                deployment_id,
+                not_found="or the current role does not own it: dropping a PRODUCTION "
+                "deployment needs OWNERSHIP of its MODEL DEPLOYMENT",
+            )
         if status in {DEPLOYMENT_STATUS_FAILED, DEPLOYMENT_STATUS_TERMINATED}:
             return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: False, OUT_STATUS: status}
         if status not in {DEPLOYMENT_STATUS_DROPPING, DEPLOYMENT_STATUS_DROPPED}:
             self.cancel_job(job_id)
         return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: True}
 
-    def _delete_deployment(self, deployment_id: str) -> dict[str, Any]:
+    def _delete_deployment(self, deployment_id: str, *, not_found: str) -> dict[str, Any]:
         """End a deployment, named by its ID or its name, through the deployments route.
+
+        ``not_found`` ends the error for a 404, after "was not found in DB.SCHEMA,".
 
         Returns:
             The drop result, with dropped true.
@@ -5334,8 +5351,7 @@ class CortexTrainingClient:
                 raise
             raise RuntimeError(
                 f"model deployment {deployment_id} was not found in "
-                f"{self.database}.{self.schema}, or the current role does not own it: "
-                "dropping a PRODUCTION deployment needs OWNERSHIP of its MODEL DEPLOYMENT"
+                f"{self.database}.{self.schema}, {not_found}"
             ) from exc
         return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: True}
 

@@ -1118,7 +1118,7 @@ def build_parser(
     )
 
     deployment_drop = deployment_commands.add_parser(
-        "drop", help="Drop one model deployment. Safe to retry."
+        "drop", help="Drop one model deployment. Safe to retry by ID."
     )
     _add_model_deployment_common_args(deployment_drop)
     _add_model_deployment_positional_arg(
