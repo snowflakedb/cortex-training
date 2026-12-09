@@ -3211,10 +3211,16 @@ both places:
   below are derived from the same values the training step uses. Earlier
   service versions let a `context` value replace the `kwargs` value.
 - `balance_batch`: the first boolean wins, `kwargs` first.
-- `max_response_len`, `max_token_len_per_gpu`, `rollout_n`, and
-  `zorro_train_max_rollouts`: the first non-null value wins, `kwargs` first.
-- `zorro_train_enable`: the request is a prompt-group step (described below)
-  when either place sets it to `true`.
+- `max_response_len`, `max_token_len_per_gpu`, `rollout_n`,
+  `zorro_train_max_rollouts`, and `zorro_train_enable`: the first non-null
+  value wins, `kwargs` first. For example, `kwargs: {zorro_train_enable:
+  false}` with `context: {zorro_train_enable: true}` is an ordinary step, not
+  a prompt-group step (described below).
+
+A `null` value doesn't count as a value in either place: a `null` in `kwargs`
+yields to `context`, and a `null` in `context` takes the `kwargs` value, so a
+valid `kwargs` `loss_mask` isn't rejected because `context.loss_mask` is
+`null`.
 
 #### `balance_batch`
 
@@ -3239,8 +3245,8 @@ first on the rank with the lowest total cost, and each rank holds as many rows
 as it would in arrival order. A row's valid tokens are the sum of its
 `attention_mask`. Without an `attention_mask`, they're the leading run of
 `position_ids` that advances by one from the row's first position. Without
-either, a request with `processing` uses the row's `loss_mask` sum, and any
-other request uses the padded width.
+either, the service treats every token as valid, so a row costs its padded
+width, even when the request has `processing` and a shorter `loss_mask`.
 
 #### `prompt_group_ids`
 
@@ -3267,7 +3273,12 @@ when there is one, and otherwise by identical prompt tokens: the first
 `S - max_response_len` columns of `input_ids`. A group with more rows than
 `zorro_train_max_rollouts` (or `rollout_n` when that's absent) is cut into
 contiguous chunks of at most that many rows. The rows run the ordinary
-forward pass in the layout the client sent.
+forward pass.
+
+Rows must be left-aligned: each row's valid tokens are its leading columns,
+with padding at the end. The service rejects a request that left-pads its
+prompts, even with `sp_size` 1, when it packs the rows, before the forward
+pass. This check applies to every packed request, not only ZoRRo ones.
 
 The request fails before the model runs when:
 
