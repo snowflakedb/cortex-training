@@ -408,6 +408,130 @@ examples:
 """
 
 
+def _add_model_common_args(parser: argparse.ArgumentParser) -> None:
+    """Add ``--database``, ``--schema``, and ``--compact`` to a ``model`` subcommand."""
+    parser.add_argument(
+        "--database",
+        default=argparse.SUPPRESS,
+        help="Database of the training job and of the model (unless --model names one).",
+    )
+    parser.add_argument(
+        "--schema",
+        default=argparse.SUPPRESS,
+        help="Schema of the training job and of the model (unless --model names one).",
+    )
+    parser.add_argument(
+        "--compact",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print compact JSON instead of pretty JSON.",
+    )
+
+
+def _add_registration_timeout_arg(parser: argparse.ArgumentParser) -> None:
+    """Add ``--timeout`` for the commands that wait for a registration."""
+    parser.add_argument(
+        "--timeout",
+        dest="registration_timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help=(
+            "Seconds to wait for the registration to finish before giving up "
+            "(default: 5700, the registration's own 90-minute timeout plus 5 minutes)."
+        ),
+    )
+
+
+def _add_model_parsers(subparsers) -> None:
+    """Add the ``model`` command group: register, wait, cancel, list, drop."""
+    model = subparsers.add_parser(
+        "model",
+        help="Register training checkpoints as Model Registry versions, and manage them.",
+    )
+    commands = model.add_subparsers(dest="model_command", required=True)
+
+    register = commands.add_parser(
+        "register",
+        help="Register a saved weights-only checkpoint as a model version.",
+        description=(
+            "Register a completed weights-only checkpoint as a Snowflake Model "
+            "Registry version. Without --model and --version the version is "
+            "JOB_<job>/CP_<checkpoint>, in the job's database and schema; a "
+            "checkpoint ID that already starts with cp_ gets no second prefix. "
+            "Prints the registration's operation ID; --wait waits for it to finish."
+        ),
+    )
+    _add_model_common_args(register)
+    register.add_argument("--job", dest="job_id", required=True, help="The training job ID.")
+    register.add_argument(
+        "--checkpoint", dest="checkpoint_id", required=True, help="The saved checkpoint ID."
+    )
+    register.add_argument(
+        "--model", help="Target model, [[database.]schema.]name. Created if it does not exist."
+    )
+    register.add_argument("--version", dest="model_version", help="Target version name.")
+    register.add_argument("--comment", help="Comment stored on the new version.")
+    register.add_argument(
+        "--wait", action="store_true", help="Wait until the registration finishes."
+    )
+    _add_registration_timeout_arg(register)
+
+    wait = commands.add_parser(
+        "wait", help="Wait for a registration to finish and print its result."
+    )
+    _add_model_common_args(wait)
+    _add_registration_timeout_arg(wait)
+    wait.add_argument("operation", metavar="OPERATION", help="The registration's operation ID.")
+
+    cancel = commands.add_parser(
+        "cancel",
+        help=(
+            "Cancel a running registration and wait for its final status. A cancelled "
+            "registration leaves nothing behind; one that already finished keeps its version."
+        ),
+    )
+    _add_model_common_args(cancel)
+    _add_registration_timeout_arg(cancel)
+    cancel.add_argument("operation", metavar="OPERATION", help="The registration's operation ID.")
+
+    list_versions = commands.add_parser(
+        "list",
+        help="List registered versions: kind, base model, and source job and checkpoint.",
+    )
+    _add_model_common_args(list_versions)
+    list_versions.add_argument(
+        "--job", dest="job_id", help="Only versions registered from this training job."
+    )
+    list_versions.add_argument(
+        "--kind",
+        type=str.upper,
+        choices=("FULL", "LORA"),
+        help="Only versions of this kind.",
+    )
+
+    drop = commands.add_parser(
+        "drop",
+        help="Drop a registered model, or one version with MODEL/VERSION.",
+        description=(
+            "Drop a registered Cortex Training model, or one of its versions "
+            "(MODEL/VERSION). Other types of models are not dropped. If named "
+            "model deployments still serve it, in any schema, nothing is dropped "
+            "and they are listed. Snowflake also refuses the drop while a named "
+            "deployment uses it; the command then reports that nothing was "
+            "dropped. EVALUATION deployments are not checked; they keep no record "
+            "of the version they serve."
+        ),
+    )
+    _add_model_common_args(drop)
+    drop.add_argument("target", metavar="MODEL[/VERSION]", help="[[database.]schema.]name[/version]")
+    drop.add_argument(
+        "--force",
+        action="store_true",
+        help="Skip the deployment check and send the drop (Snowflake still refuses it while a named deployment uses the model).",
+    )
+
+
 def build_parser(
     *,
     prog: str = "cortex-training",
@@ -959,6 +1083,8 @@ def build_parser(
     )
     _add_model_deployment_common_args(deployment_drop)
     _add_model_deployment_positional_arg(deployment_drop)
+
+    _add_model_parsers(subparsers)
 
     login = subparsers.add_parser(
         "login",
@@ -2619,6 +2745,109 @@ def _cmd_model_deployment(
     raise ValueError(f"unknown model-deployment command: {command}")
 
 
+def _registration_running_message(operation: str) -> str:
+    return (
+        f"registration {operation} keeps running; run `cortex-training model wait "
+        f"{operation}` to keep waiting, or `cortex-training model cancel {operation}` to stop it"
+    )
+
+
+def _registration_exit_code(result: Mapping[str, Any]) -> int:
+    """0 for a finished or already-made version, 1 for a failed or cancelled one."""
+    return 1 if result.get("status") in ("FAILED", "CANCELLED") else 0
+
+
+def _cmd_model_register(args: argparse.Namespace, client, stdout: TextIO) -> int:
+    """Run ``model register``, optionally waiting for it to finish."""
+    result = client.register_checkpoint(
+        args.job_id,
+        args.checkpoint_id,
+        model=args.model,
+        version=args.model_version,
+        comment=args.comment,
+    )
+    if args.wait and result.get("operation"):
+        operation = result["operation"]
+        try:
+            result = client.wait_for_registration(operation, timeout=args.registration_timeout)
+        except KeyboardInterrupt:
+            _print_json(result, stdout, compact=args.compact)
+            stdout.flush()
+            raise _InterruptedCommand(_registration_running_message(operation)) from None
+        except Exception as exc:
+            # Keep the operation ID visible so a failed wait can be resumed or cancelled.
+            _print_json(result, stdout, compact=args.compact)
+            stdout.flush()
+            exc.registration_hint = _registration_running_message(operation)
+            raise
+        result = _registered_after_lost_race(client, args, result)
+    _print_json(result, stdout, compact=args.compact)
+    return _registration_exit_code(result)
+
+
+def _registered_after_lost_race(client, args: argparse.Namespace, result: dict) -> dict:
+    """``result``, or ALREADY_REGISTERED when it lost a race to a registration of this checkpoint.
+
+    A registration that another one beat fails with 002002 or 092917, while the
+    version may still be this checkpoint's.
+    """
+    from cortex_training import model_registry as registry
+
+    if (
+        result.get(registry.OUT_STATUS) != registry.OPERATION_FAILED
+        or result.get(registry.OUT_ERROR_CODE) not in registry.LOST_RACE_ERROR_CODES
+    ):
+        return result
+    model = args.model or registry.default_model_name(args.job_id)
+    # The version this registration tried to make: the one asked for, or the server's default.
+    if args.model_version is not None:
+        version = registry.unquote_identifier(args.model_version)
+    else:
+        version = registry.default_version_name(args.checkpoint_id)
+    try:
+        found = client.find_registered_version(
+            model, args.job_id, args.checkpoint_id, version=version
+        )
+    except Exception:  # noqa: BLE001 - the registration's own failure is the answer
+        logger.warning("could not check whether %s has a version from this checkpoint", model)
+        return result
+    if found is None:
+        return result
+    return {
+        registry.OUT_OPERATION: result.get(registry.OUT_OPERATION),
+        registry.OUT_STATUS: registry.OPERATION_ALREADY_REGISTERED,
+        registry.OUT_MESSAGE: f"Version {found} of model {model} is already registered from this checkpoint",
+    }
+
+
+def _cmd_model(args: argparse.Namespace, client, stdout: TextIO) -> int:
+    """Dispatch a ``model`` subcommand to its handler."""
+    from cortex_training.model_registry import split_model_and_version
+
+    command = args.model_command
+    if command == "register":
+        return _cmd_model_register(args, client, stdout)
+    if command == "wait":
+        result = client.wait_for_registration(args.operation, timeout=args.registration_timeout)
+        _print_json(result, stdout, compact=args.compact)
+        return _registration_exit_code(result)
+    if command == "cancel":
+        result = client.cancel_registration(args.operation, timeout=args.registration_timeout)
+        _print_json(result, stdout, compact=args.compact)
+        # Only a cancelled registration did what was asked; a finished one keeps its version.
+        return 0 if result.get("status") == "CANCELLED" else 1
+    if command == "list":
+        rows = client.list_registered_versions(job_id=args.job_id, kind=args.kind)
+        _print_json({"versions": rows}, stdout, compact=args.compact)
+        return 0
+    if command == "drop":
+        model, version = split_model_and_version(args.target)
+        result = client.drop_registered_model(model, version, force=args.force)
+        _print_json(result, stdout, compact=args.compact)
+        return 0 if result.get("dropped") else 1
+    raise ValueError(f"unknown model command: {command}")
+
+
 def _is_unsupported_hardware(exc: BaseException) -> bool:
     """Whether a capacity lookup failed only because the account lacks that GPU type."""
     response = getattr(exc, "response", None)
@@ -2776,6 +3005,8 @@ def _run_command(
         return _cmd_download_metrics(args, client, stdout, stderr)
     if args.command == "model-deployment":
         return _cmd_model_deployment(args, client, stdout, stdin)
+    if args.command == "model":
+        return _cmd_model(args, client, stdout)
     raise ValueError(f"unknown command: {args.command}")
 
 
@@ -2890,6 +3121,9 @@ def _resumable_download(args: argparse.Namespace | None) -> bool:
 def _print_resume_hint(args: argparse.Namespace | None, exc: BaseException, stderr: TextIO) -> None:
     if _resumable_download(args) and getattr(exc, "download_progress_saved", False):
         print(_FAILED_RESUME_HINT, file=stderr)
+    registration_hint = getattr(exc, "registration_hint", None)
+    if registration_hint:
+        print(registration_hint, file=stderr)
 
 
 def _is_connector_error(exc: BaseException) -> bool:

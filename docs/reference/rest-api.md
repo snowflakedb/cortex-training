@@ -4083,3 +4083,69 @@ These are current gaps, not supported API behavior:
    completions ([section 14.8](#148-calling-a-deployment)). Use
    `list_model_deployments` or `cortex-training model-deployment list` to find
    deployments.
+
+## 16. Registered model versions
+
+`POST /{job_id}/checkpoints/{checkpoint_id}:register` registers a saved
+`weights-only` checkpoint as a Snowflake Model Registry version of type
+`CORTEX_TRAINING`. The body is `{model?, version?, comment?}`; `model` is
+`[[db.]schema.]name`. Without `model` and `version` the server uses
+`JOB_<job id>` and `CP_<checkpoint id>`, with the hyphens removed and the IDs
+upper-cased. A checkpoint ID that already starts with `cp_` gets no second
+prefix: `cp_ep3` becomes `CP_EP3`.
+
+The copy runs as an asynchronous SQL statement in the caller's session and
+role. The call answers:
+
+| Status | Meaning |
+|---|---|
+| 202 | started; `job_id` is the statement's query ID (the *operation*), and `Location` is its result URL |
+| 200 | this checkpoint already made that version; nothing runs |
+| 400 | the body or a name is not valid |
+| 403 | registration is not enabled for the account (`517600`), model spec v2 is not enabled (`517610`), or the caller's roles lack CREATE MODEL on the model's schema or OWNERSHIP of the model (`517613`) |
+| 404 | not found |
+| 409 | the version exists from another source (`517611`), or the model is not a `CORTEX_TRAINING` model (`517612`) |
+| 422 | the checkpoint can't be registered, for example because it is not complete; the message says why |
+
+The statement has its own 90-minute timeout, so `wait_for_registration`
+waits 95 minutes unless given `timeout`. A registration that another one beat
+to the model or the version fails with `002002` or `092917`. Calling
+`:register` again then answers 200 when this checkpoint made the version; the
+CLI's `model register --wait` checks this itself and reports
+`ALREADY_REGISTERED`.
+
+`CortexTrainingClient.register_checkpoint` does not retry a sent call: a second
+call while the first still runs starts a second registration.
+`wait_for_registration` and `get_registration` read the operation's status
+with the Snowflake Connector's `get_query_status` (the SQL API cannot return a
+finished `CREATE MODEL`'s result), and `cancel_registration` calls
+`POST /api/v2/statements/{operation}/cancel`. A failed or cancelled
+registration leaves no model or version. `ABORTING` counts as still running
+until it becomes `ABORTED`. An operation ID that Snowflake still doesn't know
+after a minute (`NO_DATA`) makes the wait fail; `get_registration` reports it
+as `NOT_FOUND`.
+
+`list_registered_versions` runs `SHOW MODELS` (keeping `model_type =
+CORTEX_TRAINING`) and `SHOW VERSIONS`, whose `metadata` holds `source_job`,
+`source_checkpoint`, and `registration_query_id`, and reads `kind` and
+`base_model` from each version's `model/model.yaml`. A version whose
+`model.yaml` is missing or can't be read keeps empty `kind` and `base_model`,
+gets an `error`, and stays in a `kind`-filtered list. `created_on` is turned
+from the SQL API's seconds into an ISO 8601 time in UTC.
+`drop_registered_model` first checks with `SHOW MODELS` that the model is a
+`CORTEX_TRAINING` model. Unless `force`, it then reads `SHOW MODEL DEPLOYMENTS
+IN ACCOUNT FOR MODEL ... [VERSION ...]`, which finds deployments by the model's
+ID, and drops nothing while a named deployment still serves the model or
+version. It then runs `DROP MODEL` or `ALTER MODEL ... DROP VERSION`, resent
+only if the first one never reached Snowflake. The client's database and
+schema are quoted in this SQL when they need it.
+The server itself refuses both while a named deployment uses the model
+(`402156`, "Model is being used by MODEL DEPLOYMENT"); the client then
+returns `dropped: false` with a `warning`. The server also refuses dropping a
+model's only version (`092958`) or its default version (`092922`).
+A statement that the SQL API answers with 202 (still running) is read again
+until it ends, for up to `poll_timeout`, so an empty result always means a
+finished statement. A large result comes in pages (partitions), and every page
+is read.
+A cancelled registration's statement ends with error `000604`, which the
+client reports as `CANCELLED`.
