@@ -21,8 +21,12 @@ The default model is Qwen3.8 Flash-Next. The model catalog no longer lists it, s
 file, [`qwen3.8-flash-next-lora.json`](qwen3.8-flash-next-lora.json). That file is Flash-Next's former standard LoRA
 layout (4 training GPUs with EP4, 4 sampling GPUs with TP4), with sequence parallelism off and a 16k-token window.
 Under sequence parallelism, the trainer refuses an image whose tokens straddle a window cut, and a diagram problem
-fits one window. Pass `job_config=` to use another job file. The renderer defaults to `qwen3_5_disable_thinking`,
-Qwen3.5's chat format, which tinker-cookbook does not list for Flash-Next.
+fits one window. Its sampler sets `model_loader_extra_config: {"enable_weights_track": false}`: vLLM 0.34 refuses
+a fused projection with an unfilled shard, and Flash-Next's hyper-connection projection
+(`input_mix_weight_down_block_inject`) carries an alignment pad that no checkpoint tensor fills, so without it the
+sampler fails to load. Remove it once the serving image fills that pad. Pass `job_config=` to use another job file.
+The renderer defaults to `qwen3_5_disable_thinking`, Qwen3.5's chat format, which tinker-cookbook does not list for
+Flash-Next.
 
 Options are those of [Math GRPO](../README.md#options), plus:
 - `n_train` and `n_test`: the number of training and test-split problems;

@@ -110,7 +110,10 @@
           "gdn_prefill_backend": "triton",
           "reasoning_parser": "qwen3",
           "extra_engine_kwargs": {
-            "disable_custom_all_reduce": true
+            "disable_custom_all_reduce": true,
+            "model_loader_extra_config": {
+              "enable_weights_track": false
+            }
           }
         },
         "router_replay": {

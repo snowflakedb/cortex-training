@@ -66,6 +66,14 @@ def test_the_flash_next_job_trains_without_sequence_parallelism_in_one_window():
     assert training["peft_config"] == sampling["peft_config"]
 
 
+def test_the_flash_next_sampler_loads_without_vllm_s_shard_check():
+    body = json.loads(open(geometry_train.FLASH_NEXT_JOB).read())
+    [sampling] = [sub for sub in body["sub_job_configs"] if sub["job_type"] == "sampling"]
+    engine = sampling["inference_config"]["vllm_config"]["extra_engine_kwargs"]
+
+    assert engine["model_loader_extra_config"] == {"enable_weights_track": False}
+
+
 @pytest.mark.parametrize(
     ("overrides", "job_config", "renderer_name"),
     [
