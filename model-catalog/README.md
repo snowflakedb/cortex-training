@@ -22,8 +22,8 @@ model-catalog/
 - `<slug>` is the last part of the model ID, in lowercase:
   `Qwen/Qwen3.6-35B-A3B` → `qwen3.6-35b-a3b`.
 - `<hw>` is `h200`, `b200` or `b300`, and matches the file's `hardware` field.
-  Every model has H200 files. The Qwen and Nemotron models also have B300
-  files, except the Qwen3.6-35B-A3B LoRA files.
+  Every model has H200 files. The Qwen and Nemotron models and Gemma-4-31B
+  also have B300 files, except the Qwen3.6-35B-A3B LoRA files.
 - `<kind>` is `training` (one training sub-job) or `inference` (one sampling
   sub-job).
 - `<mode>` is `lora` (the file has a `peft_config`) or `full`.
