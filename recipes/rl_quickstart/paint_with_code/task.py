@@ -285,9 +285,16 @@ def group_advantages(rewards: list[float | None]) -> list[float | None]:
 JUDGE_REFS = 4
 
 
+class JudgeUnavailable(RuntimeError):
+    """Raised by a judge whose backend is down (connection, timeout, quota): the sample is
+    dropped as an infrastructure failure instead of losing one vote."""
+
+
 def _vote(judge, a: bytes, b: bytes) -> str | None:
     try:
         winner = judge(a, b)
+    except JudgeUnavailable:
+        raise
     except Exception:  # noqa: BLE001 - a failed judge call is a missing vote, as in Modal
         return None
     return winner if winner in ("A", "B") else None
@@ -628,11 +635,28 @@ class PaintTask:
             finally:
                 ready.put(None)
                 thread.join()
-        out: list[tuple[float | None, dict]] = []
-        for i, code in enumerate(codes):
+
+        def finish(i: int) -> tuple[float | None, dict]:
+            code = codes[i]
             if code is None:
-                out.append((0.0, {"gate": "no valid sketch"}))
-                continue
+                return 0.0, {"gate": "no valid sketch"}
             png, render_meta = renders[i]
-            out.append(self._finish(code, png, render_meta, mus.get(i), probed=i in mus))
-        return out
+            return self._finish(code, png, render_meta, mus.get(i), probed=i in mus)
+
+        if self.judge is None or len(codes) <= 1:
+            return [finish(i) for i in range(len(codes))]
+        # Probe here any gated PNG the probe thread left unscored, in one batched call, so no
+        # probe call runs inside the judge pool; one still unscored is a probe drop there.
+        missing = [
+            i
+            for i in todo
+            if i not in mus and renders[i][0] is not None and gate_sketch(codes[i], renders[i][0])[0]
+        ]
+        if missing:
+            mus.update(zip(missing, self._probe_many([renders[i][0] for i in missing])))
+            for i in missing:
+                mus.setdefault(i, None)
+        # With a judge, every sample's votes are asked at once (64 x 4 x 2 = 512 per step);
+        # the judge bounds how many calls run concurrently.
+        with ThreadPoolExecutor(max_workers=len(codes), thread_name_prefix="paint-judge") as pool:
+            return list(pool.map(finish, range(len(codes))))

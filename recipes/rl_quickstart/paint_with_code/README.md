@@ -20,8 +20,9 @@ Reward per sample, as published:
 - An infrastructure failure (renderer, probe or judge down) gives no reward: the sample is dropped, and its group's
   advantages use the mean and sample standard deviation of the kept samples only.
 
-**The first live run has no pairwise judge.** It uses the gates, the length score and HPSv3 on CPU, so the judge's
-0.60 weight scores 0 and rewards top out at 0.40. The probe and the judge are pluggable:
+**By default there is no pairwise judge**, as in the first live run. It uses the gates, the length score and HPSv3
+on CPU, so the judge's 0.60 weight scores 0 and rewards top out at 0.40. `judge=cortex` turns on a judge on Snowflake
+Cortex (see [Cortex pairwise judge](#cortex-pairwise-judge)). The probe and the judge are pluggable:
 `PaintTask(renderer=, probe=, judge=, references=)`, with `references.ReferencePool` for the reference pool.
 
 ## Default model, dataset and hardware
@@ -74,6 +75,53 @@ To time the probe on CPU:
 python -m recipes.rl_quickstart.paint_with_code.bench_probe n=8 threads=16
 ```
 
+## Cortex pairwise judge
+
+`judge.CortexPairwiseJudge` asks a vision model through the SQL function `AI_COMPLETE` which of two paintings of a
+watercolour hibiscus is better, with both images in one call, in the named-argument form with fixed settings:
+
+```sql
+AI_COMPLETE(model => '<judge_model>', prompt => PROMPT('... {0} ... {1}', TO_FILE(stage, a), TO_FILE(stage, b)),
+            model_parameters => {'temperature': 0, 'max_tokens': 8}, show_details => TRUE)
+```
+
+`temperature` is always 0, `max_tokens` is `judge_max_tokens=` (8 by default; the answer is one letter), and
+`show_details` returns the reply with its token usage, which the credit counter reads. Each image is first `PUT` to a
+stage, and a reference is uploaded once per run. The reply must be the single letter `A` or `B`; anything else is a
+missing vote. A failed call (connection, timeout or quota) drops the sample as an infrastructure failure. The prompt
+(`judge.JUDGE_PROMPT`) was written for this recipe: Modal's judge prompt is not published, so rewards are not
+comparable to Modal's curve.
+
+```bash
+python -m recipes.rl_quickstart.paint_with_code.train judge=cortex judge_connection=my_profile
+```
+
+What the caller must provide:
+
+- **A warehouse.** `AI_COMPLETE` runs in a warehouse, so the connection profile must set one (`warehouse = ...`);
+  the session's current warehouse is used.
+- **A stage with server-side encryption.** `TO_FILE` cannot read files on a client-side-encrypted stage, which is
+  the default for a stage created without `ENCRYPTION`. With `judge_stage=` unset, the recipe creates its own stage
+  in the session's current database and schema, so the role needs both set and the privilege to create a stage there:
+  `CREATE TEMPORARY STAGE paint_judge_<random> ENCRYPTION = (TYPE = 'SNOWFLAKE_SSE')`. It is dropped when the session
+  ends. A stage given with `judge_stage=@DB.SCHEMA.PAINT_JUDGE` must be an internal stage created with
+  `ENCRYPTION = (TYPE = 'SNOWFLAKE_SSE')` (the encryption type cannot be changed later), and the role needs to write
+  to and read from it; the images go under a `paint-judge-<random>/` prefix and are not removed.
+- **Access to the model.** The role needs to use `AI_COMPLETE` and `judge_model` in the account's region.
+
+Before a job is submitted, `train` makes one tiny judge call (two generated 8x8 images) and stops with an error that
+says what is missing if there is no warehouse or the stage or the model cannot be used.
+
+**What leaves the training job:** every render that passes the gates and the 4 references
+drawn for it are uploaded to a stage in the connection's Snowflake account and sent to the Snowflake-hosted model.
+
+Each step asks 512 votes (64 renders x 4 references x 2 orders), at most `judge_concurrency` at once. Per step it logs
+`judge/calls`, `judge/votes` (calls that gave `A` or `B`), `judge/input_tokens` and `judge/output_tokens` from the
+replies, and `judge/credits` when `judge_credits_per_million_tokens=` is set to the model's rate from Snowflake's
+credit consumption table. **Cost estimate (not measured):** if an image costs on the order of 1,000 input tokens, a call
+is about 2,000 tokens, so a step is about 1 million tokens and a 100-step run about 100 million tokens. Check the
+logged tokens on a 2-step run before a full one.
+
 ## Options
 
 | Argument | Default | Meaning |
@@ -87,6 +135,14 @@ python -m recipes.rl_quickstart.paint_with_code.bench_probe n=8 threads=16
 | `probe_threads=` | none | CPU threads for HPSv3; none reads `PAINT_PROBE_THREADS` |
 | `render_workers=` | 8 | Sketches rendered at once |
 | `tokenizer=` | the model | Tokenizer to build prompts with |
+| `judge=` | `none` | Pairwise judge: `none` (wins score 0) or `cortex` |
+| `judge_model=` | `qwen3-vl-235b-a22b` | `AI_COMPLETE` model for the judge |
+| `judge_connection=` | `connection` | Snowflake connection profile for the judge; none falls back to `connection`, then the default |
+| `judge_stage=` | none | Stage for the images, with `SNOWFLAKE_SSE` encryption; none creates a temporary one |
+| `judge_concurrency=` | 16 | Judge calls at once |
+| `judge_timeout_s=` | 120 | Time limit per statement, in seconds |
+| `judge_max_tokens=` | 8 | `max_tokens` for each judge reply (temperature is always 0) |
+| `judge_credits_per_million_tokens=` | none | The model's rate, to log `judge/credits` |
 
 The shared job arguments (`model=`, `context=`, `hardware=`, `lora=`, `job_config=`, `lr=`) are described in
 [`recipes/README.md`](../../README.md).
@@ -94,7 +150,8 @@ The shared job arguments (`model=`, `context=`, `hardware=`, `lora=`, `job_confi
 ## Expected results and metrics
 
 Logged per step: `reward/mean` and `reward/std` over kept samples, `rollouts/dropped` (infrastructure drops),
-`rollouts/trained`, and `env/all/length`, `env/all/mu`, `env/all/probe` and `env/all/paint`. Modal publishes only a
+`rollouts/trained`, and `env/all/length`, `env/all/mu`, `env/all/probe` and `env/all/paint`; with `judge=cortex`,
+also `env/all/wins` and the `judge/` counts above. Modal publishes only a
 reward curve made with a judge, so a run without one is not directly comparable to it.
 
 ## Checkpoint and evaluation

@@ -75,6 +75,20 @@ class Config:
     probe_threads: int | None = None
     # Sketches rendered at once (one headless chromium each).
     render_workers: int = 8
+    # Pairwise judge: "none" (wins scores 0, as published for the first live run) or "cortex"
+    # (AI_COMPLETE on a vision model; see the README's "Cortex pairwise judge").
+    judge: str = "none"
+    judge_model: str = "qwen3-vl-235b-a22b"
+    # Snowflake connection profile for the judge; None uses `connection`, then the default profile.
+    judge_connection: str | None = None
+    # Stage the images are PUT to, e.g. @DB.SCHEMA.PAINT_JUDGE; None creates a temporary stage.
+    judge_stage: str | None = None
+    judge_concurrency: int = 16
+    judge_timeout_s: float = 120.0
+    # Reply budget per judge call (model_parameters max_tokens; the answer is one letter).
+    judge_max_tokens: int = 8
+    # The model's AI_COMPLETE rate, to log judge/credits per step; None logs tokens only.
+    judge_credits_per_million_tokens: float | None = None
 
     problems_per_batch: int = 8
     group_size: int = 8
@@ -197,6 +211,9 @@ def run(config: Config, task: PaintTask) -> None:
                 raise RuntimeError(f"asked for {len(prompts_D)} rollouts, got {len(results_D)} results")
 
             scored_D = score_batch(task, results_D, [answer for _, answer in batch for _ in range(config.group_size)], config.max_tokens)
+            take_usage = getattr(getattr(task, "judge", None), "take_usage", None)
+            if callable(take_usage):
+                metrics.update({f"judge/{name}": float(value) for name, value in take_usage().items()})
             kept_rewards: list[float] = []
             n_dropped = 0
             task_metrics: dict[str, list[float]] = {}
@@ -305,16 +322,66 @@ def preflight(probe) -> None:
         )
 
 
+def judge_preflight(judge) -> None:
+    """One tiny AI_COMPLETE call before any job is submitted, so a connection without a warehouse,
+    an unusable stage or an unavailable model fails here instead of dropping every sample."""
+    from recipes.rl_quickstart.paint_with_code.judge import JudgePreflightError
+
+    try:
+        judge.preflight()
+    except JudgePreflightError as err:
+        raise SystemExit(str(err)) from err
+
+
+def open_judge_connection(name: str | None):
+    import snowflake.connector
+
+    return snowflake.connector.connect(connection_name=name) if name else snowflake.connector.connect()
+
+
+def make_judge(config: Config, connection):
+    """``(judge, references)`` for ``PaintTask``: both None unless ``judge=cortex``."""
+    if config.judge == "none":
+        return None, None
+    if config.judge != "cortex":
+        raise SystemExit(f"judge must be none or cortex, not {config.judge!r}")
+    from recipes.rl_quickstart.paint_with_code.judge import CortexPairwiseJudge
+    from recipes.rl_quickstart.paint_with_code.references import ReferencePool
+
+    judge = CortexPairwiseJudge(
+        connection,
+        model=config.judge_model,
+        stage=config.judge_stage,
+        max_concurrency=config.judge_concurrency,
+        timeout_s=config.judge_timeout_s,
+        credits_per_million_tokens=config.judge_credits_per_million_tokens,
+        max_tokens=config.judge_max_tokens,
+    )
+    return judge, ReferencePool()
+
+
 def main(config: Config) -> None:
-    # The first live run: gates, length and HPSv3 on CPU; no pairwise judge, so its 0.60 weight scores 0.
+    # By default (judge=none) the first live run: gates, length and HPSv3 on CPU; no pairwise
+    # judge, so its 0.60 weight scores 0. judge=cortex scores it with AI_COMPLETE.
     # npm-installs the pinned renderer packages into PAINT_RENDER_HOME unless they are there.
+    if config.judge not in ("none", "cortex"):
+        raise SystemExit(f"judge must be none or cortex, not {config.judge!r}")
     setup_renderer()
+    connection = None
+    if config.judge == "cortex":
+        connection = open_judge_connection(config.judge_connection or config.connection)
     probe = HPSv3Probe(threads=config.probe_threads)
     try:
         preflight(probe)
-        run(config, PaintTask(probe=probe, render_workers=config.render_workers))
+        judge, references = make_judge(config, connection)
+        if judge is not None:
+            judge_preflight(judge)
+        task = PaintTask(probe=probe, judge=judge, references=references, render_workers=config.render_workers)
+        run(config, task)
     finally:
         probe.close()
+        if connection is not None:
+            connection.close()
 
 
 if __name__ == "__main__":
