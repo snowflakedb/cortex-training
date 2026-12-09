@@ -4194,15 +4194,18 @@ class CortexTrainingClient:
         state = _registry.operation_state(getattr(status, "name", status))
         result = {_registry.OUT_OPERATION: operation, _registry.OUT_STATUS: state}
         if state in (_registry.OPERATION_FAILED, _registry.OPERATION_CANCELLED):
+            code = None
             try:
                 connection.get_query_status_throw_if_error(operation)
             except Exception as exc:  # noqa: BLE001 - the error is the result
                 result[_registry.OUT_ERROR] = _redact_secrets(str(exc)).strip()
-            error = result.get(_registry.OUT_ERROR, "")
+                code = _registry.error_code(exc)
+            if code is not None:
+                result[_registry.OUT_ERROR_CODE] = code
             # A cancelled statement ends as FAILED_WITH_ERROR with error 000604.
-            if _registry.CANCELLED_ERROR_CODE in error:
+            if code == _registry.CANCELLED_ERROR_CODE:
                 result[_registry.OUT_STATUS] = _registry.OPERATION_CANCELLED
-            elif any(code in error for code in _registry.LOST_RACE_ERROR_CODES):
+            elif code in _registry.LOST_RACE_ERROR_CODES:
                 result[_registry.OUT_MESSAGE] = (
                     "another registration made this model or version first; run the same "
                     "`model register` command again: it reports ALREADY_REGISTERED when "
@@ -4240,7 +4243,8 @@ class CortexTrainingClient:
         Returns:
             A dictionary with operation and its final status: SUCCEEDED, FAILED,
             or CANCELLED. Failed or canceled registrations include an error
-            message and leave no model or version behind. A registration that
+            message, and error_code when Snowflake gave one, and leave no model
+            or version behind. A registration that
             another registration of the same model or version beat also has a
             message saying how to check whether this checkpoint made the version.
 
@@ -4364,9 +4368,10 @@ class CortexTrainingClient:
 
     def _model_version_spec(self, connection: Any, model: str, version: str) -> dict[str, Any]:
         """Read ``kind`` and ``base_model`` from one version's ``model/model.yaml``."""
-        # In a snow:// path the model is quoted if needed; the version never is.
+        # In a snow:// path the database, schema and model are quoted if needed; the version never is.
         uri = (
-            f"snow://model/{self.database}.{self.schema}.{_sql_identifier(model)}/versions/{version}/"
+            f"snow://model/{_registry.sql_name_part(self.database)}."
+            f"{_registry.sql_name_part(self.schema)}.{_sql_identifier(model)}/versions/{version}/"
             f"{_registry.MODEL_SPEC_PATH}"
         )
         with tempfile.TemporaryDirectory(prefix="cortex-training-model-") as folder:

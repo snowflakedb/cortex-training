@@ -242,6 +242,61 @@ def test_get_registration_reports_an_unknown_id_as_not_found():
     assert instance.get_registration(OPERATION)["status"] == "NOT_FOUND"
 
 
+@pytest.mark.parametrize(
+    "error,status",
+    [
+        ("517614: checkpoint step_000604 is not complete", "FAILED"),  # 000604 is in a name, not the code
+        ("000604 (57014): SQL execution canceled", "CANCELLED"),
+    ],
+)
+def test_only_the_error_code_itself_means_cancelled(error, status):
+    instance = client()
+    instance._open_experiment_artifact_connection = lambda: FakeConnection(["FAILED_WITH_ERROR"], error=error)
+
+    result = instance.wait_for_registration(OPERATION)
+
+    assert result["status"] == status
+    assert result["error_code"] == error[:6]
+
+
+def test_the_connectors_errno_is_the_error_code():
+    """The connector's errno wins over anything in the message."""
+    class ConnectorError(Exception):
+        errno = 604
+
+    class Connection(FakeConnection):
+        def get_query_status_throw_if_error(self, operation):
+            raise ConnectorError("SQL execution canceled for ckpt_002002")
+
+    instance = client()
+    instance._open_experiment_artifact_connection = lambda: Connection(["FAILED_WITH_ERROR"])
+
+    result = instance.wait_for_registration(OPERATION)
+
+    assert (result["status"], result["error_code"]) == ("CANCELLED", "000604")
+    assert "message" not in result  # 002002 in the text is not a lost race
+
+
+def test_a_race_code_inside_a_name_is_not_a_lost_race():
+    instance = client()
+    instance._open_experiment_artifact_connection = lambda: FakeConnection(
+        ["FAILED_WITH_ERROR"], error="517614: checkpoint ckpt_002002 is not complete"
+    )
+
+    result = instance.wait_for_registration(OPERATION)
+
+    assert result["status"] == "FAILED" and "message" not in result
+
+
+def test_the_spec_path_quotes_a_database_sql_does_not_take_bare():
+    instance = CortexTrainingClient(base_url="http://test.local", database="my-db", schema="SCH")
+    connection = SpecConnection({"V1": FULL_SPEC_YAML})
+
+    instance._model_version_spec(connection, "M", "V1")
+
+    assert """snow://model/"my-db".SCH.M/versions/V1/""" in connection.gets[0]
+
+
 def test_a_lost_race_says_how_to_check_the_version():
     instance = client()
     instance._open_experiment_artifact_connection = lambda: FakeConnection(
@@ -675,6 +730,7 @@ class RegistryClient:
         result = {"operation": operation, "status": self.final}
         if self.final != "SUCCEEDED":
             result["error"] = self.error
+            result["error_code"] = registry.error_code(RuntimeError(self.error))
         return result
 
     def cancel_registration(self, operation, *, timeout=None):

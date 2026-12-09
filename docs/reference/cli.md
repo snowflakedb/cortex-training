@@ -1320,7 +1320,8 @@ prints at once:
 ```
 
 `--wait` (or `model wait OPERATION_ID`) polls until the registration ends and
-prints `SUCCEEDED`, or `FAILED` / `CANCELLED` with the server's `error`, and
+prints `SUCCEEDED`, or `FAILED` / `CANCELLED` with the server's `error` (and its
+`error_code`, when Snowflake gives one), and
 exits `1` for those two. It waits for up to `--timeout SECONDS` (default
 `5700`: the registration's own 90-minute timeout, plus 5 minutes). If the wait
 fails or times out, `register --wait` still prints the operation ID, and the

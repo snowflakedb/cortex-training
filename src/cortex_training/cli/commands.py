@@ -2793,9 +2793,9 @@ def _registered_after_lost_race(client, args: argparse.Namespace, result: dict) 
     """
     from cortex_training import model_registry as registry
 
-    error = result.get(registry.OUT_ERROR) or ""
-    if result.get(registry.OUT_STATUS) != registry.OPERATION_FAILED or not any(
-        code in error for code in registry.LOST_RACE_ERROR_CODES
+    if (
+        result.get(registry.OUT_STATUS) != registry.OPERATION_FAILED
+        or result.get(registry.OUT_ERROR_CODE) not in registry.LOST_RACE_ERROR_CODES
     ):
         return result
     model = args.model or registry.default_model_name(args.job_id)

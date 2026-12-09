@@ -53,6 +53,7 @@ OUT_OPERATION = "operation"
 OUT_STATUS = "status"
 OUT_MESSAGE = "message"
 OUT_ERROR = "error"
+OUT_ERROR_CODE = "error_code"
 OUT_MODEL = "model"
 OUT_VERSION = "version"
 OUT_KIND = "kind"
@@ -157,6 +158,23 @@ def parse_model_spec(text: str) -> dict[str, str | None]:
         if found[key] is None and value.strip():
             found[key] = value.strip()
     return found
+
+
+_LEADING_ERROR_CODE = re.compile(r"\s*(\d{6})\b")
+
+
+def error_code(exc: BaseException) -> str | None:
+    """The Snowflake error number of ``exc``, as six digits, or None.
+
+    The connector's ``errno`` is used when it has one; otherwise only a code at the
+    very start of the message counts, never digits inside it, such as a checkpoint
+    named ``step_000604``.
+    """
+    errno = getattr(exc, "errno", None)
+    if isinstance(errno, int) and errno > 0:
+        return f"{errno:06d}"
+    match = _LEADING_ERROR_CODE.match(str(exc))
+    return match.group(1) if match else None
 
 
 def readable_time(raw: Any) -> Any:
