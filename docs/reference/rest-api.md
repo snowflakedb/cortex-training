@@ -1420,7 +1420,9 @@ Rules:
   `sub_job_id` and the server chooses the sub-job. Currently it uses the job's only
   sampling sub-job, and rejects the request (listing the valid ids) when there are
   several. Applies to `generate-stream` identically.
-- `prompts` is a list of string prompts and/or token-id lists. A flat list of
+- `prompts` is a list of string prompts and/or token-id lists, and, for a model
+  that takes images or video, `{"chunks": [...]}` prompts (see
+  [Image and video prompts](#image-and-video-prompts) below). A flat list of
   integers such as `[1, 2, 3]`, and a bare 1-D tensor, are each read as one
   pre-tokenized prompt rather than as a batch. For a batch of several prompts,
   use the nested form `[[1, 2, 3], [4, 5]]`.
@@ -1443,6 +1445,63 @@ For pre-tokenized prompts, the client fetches and caches the sampling sub-job's
 The check runs before the tensor conversion, so the environment variable above
 does not disable it. String prompts are left for the server tokenizer to
 validate.
+
+#### Image and video prompts
+
+For a model that takes images or video, a prompt can be an object with a
+`"chunks"` list instead of a string or token ids. The chunks keep their order:
+
+```json
+{
+  "prompts": [
+    "Hello",
+    {"chunks": [
+      {"type": "encoded_text", "tokens": [9707, 11, 1879]},
+      {"type": "image", "data": "<1-D uint8 tensor of the file's bytes>", "format": "png"},
+      {"type": "encoded_text", "tokens": [3555, 279]},
+      {"type": "video", "data": "<1-D uint8 tensor of the file's bytes>", "format": "mp4"}
+    ]}
+  ]
+}
+```
+
+In Python, build the prompt as a `ModelInput` and pass it in `prompts` next to
+string and token-id prompts:
+
+```python
+from cortex_training import EncodedTextChunk, ImageChunk, ModelInput, VideoChunk
+
+prompt = ModelInput(chunks=[
+    EncodedTextChunk(tokens=[9707, 11, 1879]),
+    ImageChunk(data=png_bytes, format="png"),
+    EncodedTextChunk(tokens=[3555, 279]),
+    VideoChunk(data=mp4_bytes, format="mp4"),
+])
+request_id = client.generate(job_id, prompts=["Hello", [1, 2, 3], prompt])
+```
+
+Rules for chunked prompts:
+
+- `encoded_text` chunks carry token ids in `tokens`, sent as token-id prompts
+  are (an `int32` tensor, or a JSON list when
+  `CORTEX_TRAINING_DISABLE_TENSOR_PROMPTS` is set).
+- `image` chunks take `format` `png` or `jpeg`, and `video` chunks take `mp4`.
+  `data` is the encoded file's bytes, and always travels as a 1-D `uint8`
+  tensor in the frame's tensor section, also when
+  `CORTEX_TRAINING_DISABLE_TENSOR_PROMPTS` is set. The server refuses media in
+  any other form.
+- Each image or video becomes the model's placeholder token at its place in the
+  prompt, so the text around it, from the model's chat template, is the
+  caller's to supply.
+- The client rejects a bad chunked prompt before it sends anything: a format
+  other than those above, empty data, data that isn't bytes, bytes whose
+  leading bytes aren't the declared format, a prompt with no chunks, a text
+  chunk without integer token ids, or a chunk of another type. Limits on media
+  size, count, pixels, and duration are the server's settings, and the server
+  enforces them.
+- Other keys, including `expected_tokens` and `fps`, are refused.
+- `generate-stream` takes only string and token-id prompts; the client's
+  `generate_stream()` raises `TypeError` for a `ModelInput`.
 
 Generate uses the same DSSST1 response options as forward/backward, but unlike
 forward/backward it sends the frame unwrapped when it fits, and only splits it

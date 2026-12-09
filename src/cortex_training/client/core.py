@@ -206,14 +206,18 @@ __all__ = [
     "ChunkGroupRestartError",
     "CortexTrainingClient",
     "DatabaseAccessError",
+    "EncodedTextChunk",
     "GenerateHandle",
     "Hardware",
+    "ImageChunk",
     "InferenceConfig",
     "JobType",
     "ModelDeploymentWaitError",
     "ModelDeploymentWaitTimeout",
+    "ModelInput",
     "SubJobConfig",
     "TrainingConfig",
+    "VideoChunk",
     "build_forward_backward_kwargs",
     "build_forward_backward_payload",
     "create_job_body_from_job",
@@ -1146,6 +1150,138 @@ class GenerateHandle:
     request_id: str
     # Left out of the hash, which would fail on a dict; equality still compares it.
     result: dict | None = field(hash=False)
+
+
+_IMAGE_FORMATS = ("png", "jpeg")
+_VIDEO_FORMATS = ("mp4",)
+
+
+def _sniffed_format(data: bytes) -> str | None:
+    """The media format the leading bytes of `data` show, or ``None``."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    # An MP4 file opens with a box whose type, at bytes 4 to 8, is ``ftyp``.
+    if data[4:8] == b"ftyp":
+        return "mp4"
+    return None
+
+
+def _media_bytes(kind: str, data: Any, fmt: Any, formats: tuple[str, ...]) -> bytes:
+    if not isinstance(fmt, str) or fmt not in formats:
+        raise ValueError(
+            f"{kind} format must be {' or '.join(repr(f) for f in formats)}, got {fmt!r}"
+        )
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError(
+            f"{kind} data must be the encoded file's bytes, got {type(data).__name__}"
+        )
+    data = bytes(data)
+    if not data:
+        raise ValueError(f"{kind} data is empty")
+    sniffed = _sniffed_format(data)
+    if sniffed != fmt:
+        found = f"{sniffed} data" if sniffed else "data that isn't a known image or video format"
+        raise ValueError(f"{kind} is declared {fmt!r}, but its bytes are {found}")
+    return data
+
+
+@dataclass(frozen=True)
+class EncodedTextChunk:
+    """Text in a `ModelInput`, as token IDs from the model's tokenizer.
+
+    Attributes:
+        tokens: The token IDs, a non-empty list of integers.
+    """
+
+    tokens: list[int]
+
+    def __post_init__(self) -> None:
+        tokens = self.tokens
+        if _load_torch().is_tensor(tokens):
+            if tokens.dim() != 1 or tokens.dtype.is_floating_point or tokens.dtype.is_complex:
+                raise TypeError("EncodedTextChunk tokens must be a 1-D integer tensor or a list of integers")
+            tokens = tokens.tolist()
+        if isinstance(tokens, (str, bytes)) or not isinstance(tokens, Sequence):
+            raise TypeError(
+                f"EncodedTextChunk tokens must be a list of integer token IDs, got {type(tokens).__name__}"
+            )
+        tokens = list(tokens)
+        if not tokens:
+            raise ValueError("EncodedTextChunk tokens must hold at least one token ID")
+        _require_token_ids(tokens, location="EncodedTextChunk tokens")
+        object.__setattr__(self, "tokens", tokens)
+
+
+@dataclass(frozen=True)
+class ImageChunk:
+    """An image in a `ModelInput`, as the bytes of a PNG or JPEG file.
+
+    The model sees the image at its place in the prompt, so put the text the model's chat template
+    expects around it in `EncodedTextChunk` chunks. The service sets the limits on image size and
+    count.
+
+    Attributes:
+        data: The bytes of the encoded image file.
+        format: The file's format, `"png"` or `"jpeg"`.
+    """
+
+    data: bytes
+    format: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "data", _media_bytes("image", self.data, self.format, _IMAGE_FORMATS))
+
+
+@dataclass(frozen=True)
+class VideoChunk:
+    """A video in a `ModelInput`, as the bytes of an MP4 file.
+
+    The model sees the video at its place in the prompt, so put the text the model's chat template
+    expects around it in `EncodedTextChunk` chunks. The service sets the limits on video size,
+    count, and duration.
+
+    Attributes:
+        data: The bytes of the encoded video file.
+        format: The file's format, `"mp4"`.
+    """
+
+    data: bytes
+    format: str = "mp4"
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "data", _media_bytes("video", self.data, self.format, _VIDEO_FORMATS))
+
+
+@dataclass(frozen=True)
+class ModelInput:
+    """One `generate` prompt made of text, image, and video chunks, in order.
+
+    Use it for a model that takes images or video. Pass it in `prompts` next to string and token-ID
+    prompts.
+
+    Attributes:
+        chunks: The prompt's parts in order, each an `EncodedTextChunk`, an `ImageChunk`, or a
+            `VideoChunk`. It must hold at least one chunk.
+    """
+
+    chunks: list[EncodedTextChunk | ImageChunk | VideoChunk]
+
+    def __post_init__(self) -> None:
+        chunks = self.chunks
+        if isinstance(chunks, (str, bytes)) or not isinstance(chunks, Sequence):
+            raise TypeError(f"ModelInput chunks must be a list of chunks, got {type(chunks).__name__}")
+        chunks = list(chunks)
+        if not chunks:
+            raise ValueError("ModelInput chunks must hold at least one chunk")
+        for index, chunk in enumerate(chunks):
+            if not isinstance(chunk, (EncodedTextChunk, ImageChunk, VideoChunk)):
+                raise TypeError(
+                    f"ModelInput chunks[{index}] must be an EncodedTextChunk, ImageChunk, or "
+                    f"VideoChunk, got {type(chunk).__name__}"
+                )
+        object.__setattr__(self, "chunks", chunks)
 
 
 class JobType(str, Enum):
@@ -2695,6 +2831,40 @@ def _require_token_ids(prompt: list, *, location: str) -> None:
             raise ValueError(f"{location}[{index}] must be an integer token id, got {value!r}")
 
 
+def _model_input_payload(prompt: ModelInput) -> dict:
+    """One `ModelInput` as the ``{"chunks": [...]}`` prompt the service takes.
+
+    Image and video bytes always travel as 1-D ``uint8`` tensors, since the
+    service takes media in no other form; the environment variable that keeps
+    token ids out of the tensor section leaves them alone. Text chunks follow
+    the same rule as token-id prompts.
+
+    Returns:
+        The prompt's wire form.
+    """
+    torch = _load_torch()
+    tensor_tokens = not _tensor_prompts_disabled()
+    chunks: list[dict] = []
+    for chunk in prompt.chunks:
+        if isinstance(chunk, EncodedTextChunk):
+            tokens = _as_token_tensor(chunk.tokens) if tensor_tokens else list(chunk.tokens)
+            chunks.append({"type": "encoded_text", "tokens": tokens})
+        else:
+            kind = "image" if isinstance(chunk, ImageChunk) else "video"
+            data = torch.frombuffer(bytearray(chunk.data), dtype=torch.uint8)
+            chunks.append({"type": kind, "data": data, "format": chunk.format})
+    return {"chunks": chunks}
+
+
+def _reject_model_input(op: str, prompts) -> None:
+    if isinstance(prompts, ModelInput) or (
+        isinstance(prompts, list) and any(isinstance(prompt, ModelInput) for prompt in prompts)
+    ):
+        raise TypeError(
+            f"{op} takes only string and token-ID prompts; send a ModelInput prompt with generate"
+        )
+
+
 def _pack_token_prompts(prompts):
     """Move pre-tokenized prompts into the frame's tensor section.
 
@@ -2713,6 +2883,11 @@ def _pack_token_prompts(prompts):
     Returns:
         `prompts` with each non-empty token-id list replaced by a tensor.
     """
+    if isinstance(prompts, list) and any(isinstance(prompt, ModelInput) for prompt in prompts):
+        prompts = [
+            _model_input_payload(prompt) if isinstance(prompt, ModelInput) else prompt
+            for prompt in prompts
+        ]
     if _tensor_prompts_disabled():
         return prompts
     torch = _load_torch()
@@ -7727,6 +7902,9 @@ class CortexTrainingClient:
         Returns:
             The encoded frame.
         """
+        # One ModelInput is one prompt, as a flat token-id list is.
+        if isinstance(prompts, ModelInput):
+            prompts = [prompts]
         self._check_prompt_lengths(op, job_id, prompts, sub_job_id)
         # Packed after validation so the check above still reads plain lists,
         # and so a rejected prompt is never converted for nothing.
@@ -8025,7 +8203,7 @@ class CortexTrainingClient:
     def generate(
         self,
         job_id: str,
-        prompts: list[str | list[int]],
+        prompts: list[str | list[int] | ModelInput] | ModelInput,
         sampling_params: dict | list[dict | None] | None = None,
         routing_key: str | list[str | None] | None = None,
         strict: bool | None = None,
@@ -8037,7 +8215,7 @@ class CortexTrainingClient:
     def generate(
         self,
         job_id: str,
-        prompts: list[str | list[int]],
+        prompts: list[str | list[int] | ModelInput] | ModelInput,
         sampling_params: dict | list[dict | None] | None = None,
         routing_key: str | list[str | None] | None = None,
         strict: bool | None = None,
@@ -8050,7 +8228,7 @@ class CortexTrainingClient:
     def generate(
         self,
         job_id: str,
-        prompts: list[str | list[int]],
+        prompts: list[str | list[int] | ModelInput] | ModelInput,
         sampling_params: dict | list[dict | None] | None = None,
         routing_key: str | list[str | None] | None = None,
         strict: bool | None = None,
@@ -8062,7 +8240,7 @@ class CortexTrainingClient:
     def generate(
         self,
         job_id: str,
-        prompts: list[str | list[int]],
+        prompts: list[str | list[int] | ModelInput] | ModelInput,
         sampling_params: dict | list[dict | None] | None = None,
         routing_key: str | list[str | None] | None = None,
         strict: bool | None = None,
@@ -8085,9 +8263,10 @@ class CortexTrainingClient:
 
         Args:
             job_id: The job that owns the sampling sub-job.
-            prompts: Prompts, each a string or a list of token IDs. A flat list of integers is read
-                as one prompt. For several pre-tokenized prompts, use a nested list such as
-                `[[1, 2, 3], [4, 5]]`.
+            prompts: Prompts, each a string, a list of token IDs, or a `ModelInput`. A flat list
+                of integers is read as one prompt. For several pre-tokenized prompts, use a nested
+                list such as `[[1, 2, 3], [4, 5]]`. A `ModelInput` holds text, image, and video
+                chunks in order, for a model that takes images or video.
             sampling_params: One dictionary for every prompt, or a list of dictionaries or `None`
                 values aligned with `prompts`.
             routing_key: A key that keeps related prompts on the same replica: one string, or a list
@@ -8188,7 +8367,8 @@ class CortexTrainingClient:
 
         Args:
             job_id: The job that owns the sampling sub-job.
-            prompts: Prompts, each a string or a list of token IDs, as for `generate`.
+            prompts: Prompts, each a string or a list of token IDs, as for `generate`. A
+                `ModelInput` isn't accepted here: send it with `generate`.
             sampling_params: One dictionary for every prompt, or a list of dictionaries or `None`
                 values aligned with `prompts`.
             routing_key: A key that keeps related prompts on the same replica: one string, or a list
@@ -8198,7 +8378,11 @@ class CortexTrainingClient:
 
         Returns:
             The server's response, a dictionary that includes the `request_id`.
+
+        Raises:
+            TypeError: If a prompt is a `ModelInput`.
         """
+        _reject_model_input("generate_stream", prompts)
         body = self._build_generate_frame(
             "generate_stream", job_id, prompts, sampling_params, routing_key, strict, sub_job_id
         )
