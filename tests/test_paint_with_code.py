@@ -10,6 +10,7 @@ import io
 import math
 import sys
 import textwrap
+import time
 
 import pytest
 
@@ -310,7 +311,37 @@ def test_score_many_matches_score_response_and_batches_the_probe():
     responses = [VALID, "no code", VALID, _fenced(CODE.replace("WEBGL", "P2D"))]
     scored = task.score_many(responses)
     assert [reward for reward, _ in scored] == [_expected(1.0, 0.0), 0.0, _expected(1.0, 0.0), 0.0]
-    assert calls == [2]
+    # PNGs go to the probe as their renders end, several in one call when several are ready.
+    assert sum(calls) == 2
+    assert scored == [task.score_response(r, None, result={}, max_tokens=None) for r in responses]
+
+
+def test_score_many_probes_each_render_as_soon_as_it_ends():
+    import threading
+
+    probed = threading.Event()
+    calls = []
+    slow_waited = []
+
+    class Probe:
+        def score_many(self, pngs):
+            calls.append(len(pngs))
+            probed.set()
+            return [1.0] * len(pngs)
+
+    def renderer(code):
+        if "slow" in code:
+            # Finishes only once the fast render's PNG has been probed.
+            slow_waited.append(probed.wait(timeout=10))
+        return PAINTED, {"render": "ok"}
+
+    slow = _fenced(CODE + "\n// slow")
+    task = paint.PaintTask(renderer=renderer, probe=Probe(), render_workers=2)
+    scored = task.score_many([slow, VALID])
+    assert slow_waited == [True]
+    assert sum(calls) == 2 and len(calls) == 2
+    one_by_one = [task.score_response(r, None, result={}, max_tokens=None) for r in (slow, VALID)]
+    assert scored == one_by_one
 
 
 # ─── Group advantages ─────────────────────────────────────────────────────────
@@ -379,6 +410,80 @@ def test_render_time_limit(monkeypatch, tmp_path):
     assert png is None and meta["render"] == "unavailable"
 
 
+def _alive(pid: int) -> bool:
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().split(")")[-1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+def test_render_timeout_leaves_no_detached_browser(monkeypatch, tmp_path):
+    # Like puppeteer: node starts the browser in its own session (out of node's process group)
+    # and closes it from its SIGTERM handler; a SIGKILL to node's group would leave it running.
+    _fake_render_home(tmp_path, monkeypatch, "")
+    pid_file = tmp_path / "browser.pid"
+    node = tmp_path / "node"
+    node.write_text(
+        textwrap.dedent(
+            f"""\
+            #!{sys.executable}
+            import signal, subprocess, sys, time
+            browser = subprocess.Popen(["sleep", "300"], start_new_session=True)
+            open({str(pid_file)!r}, "w").write(str(browser.pid))
+            def close(*_):
+                browser.kill()
+                browser.wait()
+                sys.exit(0)
+            signal.signal(signal.SIGTERM, close)
+            time.sleep(300)
+            """
+        )
+    )
+    png, meta = paint.render_sketch("x", timeout=1.0)
+    assert png is None and meta["render"] == "unavailable"
+    pid = int(pid_file.read_text())
+    for _ in range(50):
+        if not _alive(pid):
+            break
+        time.sleep(0.1)
+    assert not _alive(pid)
+
+
+def test_render_passes_a_watchdog_under_the_timeout(monkeypatch, tmp_path):
+    _fake_render_home(tmp_path, monkeypatch, 'printf "PNGB64:"; printf "$PAINT_RENDER_WATCHDOG_MS" | base64\n')
+    png, _ = paint.render_sketch("x", timeout=180)
+    assert int(png) == 170_000
+
+
+@pytest.mark.skipif(
+    paint.render_modules() is None or paint.find_chromium() is None or paint.find_node() is None,
+    reason="needs node, chromium and the render packages",
+)
+def test_real_render_of_a_draw_that_never_returns_leaves_no_chromium():
+    before = _chromium_pids()
+    hang = CODE.replace('background("#f1e4cf");', 'background("#f1e4cf"); while (true) {}')
+    png, meta = paint.render_sketch(hang, timeout=30)
+    assert png is None and meta["render"] == "unavailable"
+    time.sleep(2)
+    assert _chromium_pids() - before == set()
+
+
+def _chromium_pids() -> set[int]:
+    import os
+
+    pids = set()
+    for entry in os.listdir("/proc"):
+        if entry.isdigit():
+            try:
+                with open(f"/proc/{entry}/cmdline", "rb") as f:
+                    if b"chromium-profile" in f.read() and _alive(int(entry)):
+                        pids.add(int(entry))
+            except OSError:
+                pass
+    return pids
+
+
 def test_render_reads_the_png_line(monkeypatch, tmp_path):
     _fake_render_home(tmp_path, monkeypatch, "printf PNGB64:aGVsbG8=\n")
     assert paint.render_sketch("x") == (b"hello", {"render": "ok"})
@@ -394,32 +499,106 @@ def test_sketch_error_is_a_failure_and_render_error_is_unavailable(monkeypatch, 
 # ─── Probe server protocol and reference pool ─────────────────────────────────
 
 
-def test_hpsv3_probe_talks_to_its_server(monkeypatch, tmp_path):
-    from recipes.rl_quickstart.paint_with_code import probe as probe_module
+# A stand-in for hpsv3 shaped like the real reward model: bf16 hidden states meet a float32
+# head, called the way hpsv3 calls it (autocast for CUDA, which does nothing on CPU).
+FAKE_HPSV3 = textwrap.dedent(
+    """\
+    import math
+    import os
+    import sys
+    import torch
 
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.rm_head = torch.nn.Linear(4, 2, bias=False)
+            with torch.no_grad():
+                self.rm_head.weight.fill_(0.25)
+
+    class HPSv3RewardInferencer:
+        def __init__(self, device):
+            assert device == "cpu"
+            self.model = Model()
+            print("loading on stdout")
+            os.write(1, b"native write on fd 1\\n")
+
+        def reward(self, prompts, image_paths):
+            assert not torch.is_grad_enabled()
+            sizes = [os.path.getsize(p) for p in image_paths]
+            if os.environ.get("FAKE_HPSV3_MODE") == "hang":
+                import time
+                time.sleep(60)
+            hidden = torch.tensor([[float(n)] * 4 for n in sizes], dtype=torch.bfloat16)
+            with torch.autocast(device_type="cuda", dtype=torch.float32, enabled=False):
+                out = self.model.rm_head(hidden)
+            if os.environ.get("FAKE_HPSV3_MODE") == "nan":
+                out[0, 0] = math.nan
+            return out
+    """
+)
+
+
+def _fake_probe_python(tmp_path, mode: str = "") -> str:
     fake = tmp_path / "hpsv3"
     fake.mkdir()
-    (fake / "__init__.py").write_text(
-        textwrap.dedent(
-            """\
-            import os
-            class HPSv3RewardInferencer:
-                def __init__(self, device):
-                    assert device == "cpu"
-                def reward(self, prompts, image_paths):
-                    import torch
-                    return torch.tensor([[float(os.path.getsize(p)), 1.0] for p in image_paths])
-            """
-        )
-    )
+    (fake / "__init__.py").write_text(FAKE_HPSV3)
     python = tmp_path / "python"
     # The real probe Python has hpsv3 installed; this one finds the fake through PYTHONPATH.
-    python.write_text(f'#!/bin/sh\nshift\nPYTHONPATH={tmp_path} exec {sys.executable} "$@"\n')
+    python.write_text(
+        f'#!/bin/sh\nshift\nFAKE_HPSV3_MODE={mode} PYTHONPATH={tmp_path} exec {sys.executable} "$@"\n'
+    )
     python.chmod(0o755)
-    probe = probe_module.HPSv3Probe(python=str(python))
+    return str(python)
+
+
+def test_hpsv3_probe_scores_a_bf16_model_with_a_float32_head_on_cpu(tmp_path):
+    from recipes.rl_quickstart.paint_with_code import probe as probe_module
+
+    probe = probe_module.HPSv3Probe(python=_fake_probe_python(tmp_path))
     try:
+        # mu = 4 * 0.25 * size, computed in float32 as autocast does on CUDA; the stdout and
+        # fd 1 writes while loading did not reach the protocol stream.
         assert probe.score_many([b"abc", b"de"]) == [3.0, 2.0]
         assert probe(b"x") == 1.0
+    finally:
+        probe.close()
+
+
+def test_without_the_dtype_hook_the_head_refuses_bf16(tmp_path):
+    torch = pytest.importorskip("torch")
+    head = torch.nn.Linear(4, 2)
+    with pytest.raises(RuntimeError, match="dtype"):
+        head(torch.ones(1, 4, dtype=torch.bfloat16))
+    sys.path.insert(0, str(paint.RENDER_SCRIPT.parent))
+    try:
+        import probe_server
+    finally:
+        sys.path.pop(0)
+
+    class Inferencer:
+        model = torch.nn.Module()
+
+    Inferencer.model.rm_head = head
+    probe_server.match_head_dtype(Inferencer)
+    assert head(torch.ones(1, 4, dtype=torch.bfloat16)).dtype == torch.float32
+
+
+def test_hpsv3_probe_non_finite_mu_is_a_dropped_sample(tmp_path):
+    from recipes.rl_quickstart.paint_with_code import probe as probe_module
+
+    probe = probe_module.HPSv3Probe(python=_fake_probe_python(tmp_path, "nan"))
+    try:
+        assert probe.score_many([b"abc", b"de"]) == [None, 2.0]
+    finally:
+        probe.close()
+
+
+def test_hpsv3_probe_that_does_not_answer_is_a_dropped_sample(tmp_path):
+    from recipes.rl_quickstart.paint_with_code import probe as probe_module
+
+    probe = probe_module.HPSv3Probe(python=_fake_probe_python(tmp_path, "hang"), image_timeout=1.0)
+    try:
+        assert probe.score_many([b"abc"]) == [None]
     finally:
         probe.close()
 
@@ -596,3 +775,21 @@ def test_preflight_fails_fast_without_a_renderer_or_a_probe(monkeypatch):
     with pytest.raises(SystemExit, match="PAINT_PROBE_PYTHON"):
         train.preflight(lambda png: None)
     train.preflight(lambda png: 0.0)
+
+
+def test_train_cycles_the_prompts_up_to_max_steps():
+    from recipes.rl_quickstart.paint_with_code import train
+
+    problems = [(prompt, None) for prompt in paint.train_prompts()]
+    batches = train.train_batches(problems, 8, 100)
+    assert len(batches) == 100 and all(len(batch) == 8 for batch in batches)
+    flat = [problem for batch in batches for problem in batch]
+    assert flat[:224] == problems and flat[224:448] == problems
+    assert len(train.train_batches(problems, 8, None)) == 28
+    assert train.train_batches(problems, 8, 2) == [problems[:8], problems[8:16]]
+
+
+def test_readme_installs_matplotlib_and_tensorboard_in_the_probe_python():
+    readme = (paint.RENDER_SCRIPT.parent / "README.md").read_text()
+    install = [line for line in readme.splitlines() if "pip install hpsv3==1.0.0" in line]
+    assert install and all(word in install[0] for word in ("matplotlib", "tensorboard"))

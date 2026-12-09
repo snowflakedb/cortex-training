@@ -13,6 +13,7 @@ std taken over the kept samples only.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import statistics
 import time
@@ -103,6 +104,16 @@ def load_tokenizer(name: str):
     return AutoTokenizer.from_pretrained(name)
 
 
+def train_batches(problems: list, problems_per_batch: int, max_steps: int | None) -> list[list]:
+    """``max_steps`` batches of ``problems_per_batch``, cycling the problems in order (the published
+    run is 100 batches over the 224 prompts); one pass when ``max_steps`` is None."""
+    if not problems or problems_per_batch <= 0:
+        return []
+    n_batches = len(problems) // problems_per_batch if max_steps is None else max_steps
+    stream = itertools.cycle(problems)
+    return [list(itertools.islice(stream, problems_per_batch)) for _ in range(n_batches)]
+
+
 def score_batch(task, results: list[dict], answers: list, max_tokens: int | None) -> list[tuple[float | None, dict]]:
     """Score every rollout of a batch: ``task.score_many`` (parallel renders, one probe call) when
     the task has it, else ``score_response`` one by one."""
@@ -151,8 +162,8 @@ def run(config: Config, task: PaintTask) -> None:
 
     dataset = task.load(seed=seed)
     train_problems = dataset.train
-    n_train_batches = len(train_problems) // config.problems_per_batch
-    total_steps = n_train_batches if config.max_steps is None else min(n_train_batches, config.max_steps)
+    batches = train_batches(train_problems, config.problems_per_batch, config.max_steps)
+    total_steps = len(batches)
 
     client = make_client(config.config, config.connection)
     with running_job(client, body, job_id=config.job_id) as job_id:
@@ -168,10 +179,10 @@ def run(config: Config, task: PaintTask) -> None:
             t_start = time.time()
             metrics: dict[str, float] = {
                 "progress/batch": batch_idx,
-                "progress/done_frac": (batch_idx + 1) / max(n_train_batches, 1),
+                "progress/done_frac": (batch_idx + 1) / max(total_steps, 1),
                 "optim/lr": learning_rate,
             }
-            batch = train_problems[batch_idx * config.problems_per_batch : (batch_idx + 1) * config.problems_per_batch]
+            batch = batches[batch_idx]
             prompt_tokens_P = [
                 task.build_prompt(problem, tokenizer, reasoning_effort=config.reasoning_effort) for problem, _ in batch
             ]

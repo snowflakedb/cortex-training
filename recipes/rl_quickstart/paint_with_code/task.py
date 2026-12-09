@@ -15,13 +15,16 @@ import io
 import itertools
 import math
 import os
+import queue
 import random
 import re
 import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -337,6 +340,10 @@ class StubJudge:
 RENDER_SCRIPT = Path(__file__).resolve().parent / "render.js"
 RENDER_PACKAGES = {"p5": "2.3.2", "p5.brush": "2.2.1", "puppeteer-core": "23.11.1"}
 RENDER_TIMEOUT_S = 180
+# render.js kills its own browser this long before the Python timeout; after the timeout node
+# gets SIGTERM and this long to close chromium before SIGKILL.
+RENDER_WATCHDOG_MARGIN_S = 10
+RENDER_TERM_GRACE_S = 5
 CHROMIUM_ENV_VARS = ("PAINT_RENDER_CHROMIUM", "PUPPETEER_EXECUTABLE_PATH", "CHROMIUM_PATH")
 CHROMIUM_NAMES = ("chromium", "chromium-browser", "google-chrome", "chrome")
 DEFAULT_RENDER_HOME = Path.home() / ".cache" / "cortex-training" / "paint-render"
@@ -396,12 +403,26 @@ def setup_renderer() -> Path:
     return modules
 
 
-def _kill_group(proc: subprocess.Popen) -> None:
+def _signal_group(proc: subprocess.Popen, sig: int) -> None:
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
+        os.killpg(proc.pid, sig)
     except (ProcessLookupError, PermissionError):
         pass
-    proc.communicate()
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    # puppeteer launches chromium detached, in its own session, so killing node's group does
+    # not reach it: SIGTERM first lets puppeteer's handler close the browser, then SIGKILL.
+    _signal_group(proc, signal.SIGTERM)
+    try:
+        proc.communicate(timeout=RENDER_TERM_GRACE_S)
+    except subprocess.TimeoutExpired:
+        _signal_group(proc, signal.SIGKILL)
+        # A browser that outlived node may still hold the pipes: do not wait for their end.
+        proc.wait()
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                pipe.close()
 
 
 def render_sketch(code: str, *, timeout: float = RENDER_TIMEOUT_S) -> tuple[bytes | None, dict]:
@@ -422,6 +443,7 @@ def render_sketch(code: str, *, timeout: float = RENDER_TIMEOUT_S) -> tuple[byte
             "HOME": workdir,
             "PAINT_RENDER_CHROMIUM": chromium,
             "PAINT_RENDER_MODULES": str(modules),
+            "PAINT_RENDER_WATCHDOG_MS": str(int(max(timeout - RENDER_WATCHDOG_MARGIN_S, timeout / 2) * 1000)),
         }
         try:
             proc = subprocess.Popen(
@@ -438,7 +460,6 @@ def render_sketch(code: str, *, timeout: float = RENDER_TIMEOUT_S) -> tuple[byte
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            # node's chromium children share its session: end them all.
             _kill_group(proc)
             return None, {"render": "unavailable", "stderr": f"timed out after {timeout:g} s"}
         finally:
@@ -504,7 +525,7 @@ class PaintTask:
             tokens = tokens["input_ids"]
         return [int(token) for token in tokens]
 
-    # Scoring is split in stages so a batch can render in parallel and probe in one call.
+    # Scoring is split in stages so a batch can render in parallel and probe while it renders.
 
     def _render(self, code: str) -> tuple[bytes | None, dict]:
         try:
@@ -568,20 +589,42 @@ class PaintTask:
         return self._finish(code, png, render_meta, None, probed=False)
 
     def score_many(self, responses: list[str]) -> list[tuple[float | None, dict]]:
-        """``score_response`` for a batch: renders in a thread pool, then one batched probe call."""
+        """``score_response`` for a batch: renders in a thread pool, and each PNG that passes the
+        gates is probed as soon as its render ends (one probe thread, which takes every PNG
+        that is ready in one batched call), so the probe works while other renders run."""
         codes = [extract_sketch(response) for response in responses]
         todo = [i for i, code in enumerate(codes) if code is not None]
         renders: dict[int, tuple[bytes | None, dict]] = {}
+        mus: dict[int, float | None] = {}
         if todo:
-            with ThreadPoolExecutor(max_workers=max(1, min(self.render_workers, len(todo)))) as pool:
-                for i, rendered in zip(todo, pool.map(lambda i: self._render(codes[i]), todo)):
-                    renders[i] = rendered
-        to_probe = [
-            i
-            for i in todo
-            if renders[i][0] is not None and gate_sketch(codes[i], renders[i][0])[0]
-        ]
-        mus = dict(zip(to_probe, self._probe_many([renders[i][0] for i in to_probe]))) if to_probe else {}
+            ready: queue.Queue = queue.Queue()
+
+            def prober() -> None:
+                done = False
+                while not done:
+                    batch = [ready.get()]
+                    while not ready.empty():
+                        batch.append(ready.get())
+                    if None in batch:
+                        done = True
+                        batch = [i for i in batch if i is not None]
+                    if batch:
+                        mus.update(zip(batch, self._probe_many([renders[i][0] for i in batch])))
+
+            thread = threading.Thread(target=prober, name="paint-probe", daemon=True)
+            thread.start()
+            try:
+                with ThreadPoolExecutor(max_workers=max(1, min(self.render_workers, len(todo)))) as pool:
+                    futures = {pool.submit(self._render, codes[i]): i for i in todo}
+                    for future in as_completed(futures):
+                        i = futures[future]
+                        renders[i] = future.result()
+                        png = renders[i][0]
+                        if png is not None and gate_sketch(codes[i], png)[0]:
+                            ready.put(i)
+            finally:
+                ready.put(None)
+                thread.join()
         out: list[tuple[float | None, dict]] = []
         for i, code in enumerate(codes):
             if code is None:

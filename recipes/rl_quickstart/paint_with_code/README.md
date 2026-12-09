@@ -80,7 +80,7 @@ python -m recipes.rl_quickstart.paint_with_code.bench_probe n=8 threads=16
 |---|---|---|
 | `problems_per_batch=` | 8 | Prompts per rollout batch |
 | `group_size=` | 8 | Samples per prompt |
-| `max_steps=` | 100 | Rollout batches (224 train prompts allow 28 per pass) |
+| `max_steps=` | 100 | Rollout batches; the 224 train prompts (28 batches) are cycled in order until there are this many |
 | `max_tokens=` | 8192 | Sampling budget per sample |
 | `temperature=` | 1.0 | Sampling temperature |
 | `reasoning_effort=` | `none` | Inkling chat-template thinking effort |

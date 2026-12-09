@@ -8,6 +8,7 @@
 // usage: node render.js <sketch.js>
 // env:   PAINT_RENDER_MODULES   node_modules holding p5, p5.brush and puppeteer-core
 //        PAINT_RENDER_CHROMIUM  chromium executable
+//        PAINT_RENDER_WATCHDOG_MS  kill the browser and exit 3 after this long (under the caller's timeout)
 // stdout "PNGB64:<base64>" on success; stderr "SKETCH_ERROR: ..." (exit 2) when the sketch
 // leaves no canvas, "RENDER_ERROR: ..." (exit 3) when the browser fails.
 
@@ -59,13 +60,25 @@ if (typeof window.setup === "function") {
 }
 </script>
 </body></html>`;
+  // chromium runs detached from node: keep its profile in the work dir, and kill it ourselves
+  // if the sketch never finishes, before the caller's timeout kills node.
   const browser = await puppeteer.launch({
     executablePath: process.env.PAINT_RENDER_CHROMIUM,
     headless: 'new',
+    userDataDir: path.join(process.cwd(), 'chromium-profile'),
+    handleSIGTERM: true,
     args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu',
            '--use-gl=angle', '--use-angle=swiftshader',
            '--enable-unsafe-swiftshader', '--disable-gpu-sandbox'],
   });
+  const watchdogMs = Number(process.env.PAINT_RENDER_WATCHDOG_MS || 0);
+  if (watchdogMs > 0) {
+    setTimeout(() => {
+      console.error('RENDER_ERROR: watchdog after ' + watchdogMs + ' ms');
+      try { browser.process().kill('SIGKILL'); } catch (e) {}
+      process.exit(3);
+    }, watchdogMs).unref();
+  }
   const attempt = async (src) => {
     const page = await browser.newPage();
     // No network for the sketch: the page is inline, so any request it makes is refused.
