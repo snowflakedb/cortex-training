@@ -1,4 +1,4 @@
-"""Geometry3K entrypoint for the shared GRPO runner (experimental; needs CORTEX_TRAINING_ENABLE_MEDIA_INPUT=1)."""
+"""Geometry3K entrypoint for the shared GRPO runner (experimental; needs a server with media turned on)."""
 
 from pathlib import Path
 

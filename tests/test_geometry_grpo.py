@@ -93,8 +93,7 @@ class _Tokenizer:
         return [ord(character) for character in text]
 
 
-def _task(monkeypatch):
-    monkeypatch.setenv(geometry.MEDIA_INPUT_ENV, "1")
+def _task():
     task = geometry.GeometryTask(model="m")
     processor = SimpleNamespace(
         image_token="<IMG>",
@@ -108,8 +107,8 @@ def _task(monkeypatch):
     return task
 
 
-def test_a_prompt_is_the_text_around_the_diagram_and_trains_on_its_bytes(monkeypatch):
-    task = _task(monkeypatch)
+def test_a_prompt_is_the_text_around_the_diagram_and_trains_on_its_bytes():
+    task = _task()
     problem = geometry.GeometryProblem(b"\x89PNGdiagram", "png", "Find x.", "48")
 
     prompt = task.build_prompt(problem, renderer=None)
@@ -119,9 +118,3 @@ def test_a_prompt_is_the_text_around_the_diagram_and_trains_on_its_bytes(monkeyp
     assert (image.data, image.format) == (b"\x89PNGdiagram", "png")
     assert "".join(map(chr, after.tokens)).startswith("Find x.\n\n" + geometry.INSTRUCTION)
     assert (prompt.kind, prompt.token_id, prompt.media) == ("image", 7, None)
-
-
-def test_the_example_needs_media_input_turned_on(monkeypatch):
-    monkeypatch.delenv(geometry.MEDIA_INPUT_ENV, raising=False)
-    with pytest.raises(RuntimeError, match="CORTEX_TRAINING_ENABLE_MEDIA_INPUT"):
-        geometry.GeometryTask(model="m")

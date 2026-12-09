@@ -7,14 +7,13 @@ when that answer is numerically the reference, and 0 otherwise. `task.py` loads 
 scores the answers. This is the image counterpart of the [video example](../video_grpo/README.md), and the task veRL's
 and NeMo-RL's vision GRPO examples use.
 
-This is internal only. It sends image prompts, which the client accepts only with
-`CORTEX_TRAINING_ENABLE_MEDIA_INPUT=1`, and the server serves images only on jobs that have media turned on, which
-today means a dev image (`debug_image_tag=`, with `CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS=1`).
+This is internal only. It sends image prompts, which the server serves only on jobs that have media turned on,
+which today means a dev image (`debug_image_tag=`, with `CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS=1`).
 
 ## Run
 
 ```bash
-CORTEX_TRAINING_ENABLE_MEDIA_INPUT=1 CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS=1 \
+CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS=1 \
   python -m recipes.rl_quickstart.geometry_grpo.train debug_image_tag=IMAGE_TAG
 ```
 

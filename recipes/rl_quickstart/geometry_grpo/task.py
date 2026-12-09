@@ -21,14 +21,12 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 import re
 from dataclasses import dataclass
 from dataclasses import field
 from functools import cached_property
 from typing import Any
 
-from cortex_training.client import MEDIA_INPUT_ENV
 from cortex_training.model_input import EncodedTextChunk
 from cortex_training.model_input import ImageChunk
 from cortex_training.model_input import ModelInput
@@ -242,10 +240,6 @@ class GeometryTask:
     evaluation_name: str = "Geometry3K (test split)"
 
     def __post_init__(self) -> None:
-        if os.environ.get(MEDIA_INPUT_ENV, "").strip().lower() not in {"1", "true", "yes", "on"}:
-            raise RuntimeError(
-                f"image prompts are an internal-only client capability; set {MEDIA_INPUT_ENV}=1 to run this example"
-            )
         if self.media_preprocessing not in MEDIA_PREPROCESSING:
             raise ValueError(
                 f"media_preprocessing must be one of {list(MEDIA_PREPROCESSING)}, got {self.media_preprocessing!r}"
