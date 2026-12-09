@@ -34,11 +34,6 @@ MP4 = b"\x00\x00\x00\x18ftypmp42fake-video"
 SETTINGS = {"media_io_kwargs": {"video": {"video_backend": "pynvvideocodec"}}, "video_pruning_rate": 0.0}
 
 
-@pytest.fixture
-def media_input(monkeypatch):
-    monkeypatch.setenv(nc.MEDIA_INPUT_ENV, "1")
-
-
 def _as_bytes(tensor) -> bytes:
     assert tensor.dtype == torch.uint8 and tensor.dim() == 1
     return tensor.numpy().tobytes()
@@ -57,7 +52,7 @@ class TestEncodedMediaItems:
 
 
 class TestForwardBackwardFrame:
-    def test_bytes_leaves_and_media_processing_round_trip(self, media_input):
+    def test_bytes_leaves_and_media_processing_round_trip(self):
         kwargs = {
             "input_ids": torch.ones(1, 4, dtype=torch.long),
             "video_bytes": encoded_media_items([MP4]),
@@ -67,7 +62,7 @@ class TestForwardBackwardFrame:
         assert frame["media_processing"] == SETTINGS
         assert [_as_bytes(item) for item in frame["kwargs"]["video_bytes"]] == [MP4]
 
-    def test_empty_media_processing_is_sent_for_a_default_job(self, media_input):
+    def test_empty_media_processing_is_sent_for_a_default_job(self):
         frame = wire.loads(nc.serialize_forward_backward_args(kwargs={}, media_processing={}))
         assert frame["media_processing"] == {}
 
@@ -75,12 +70,7 @@ class TestForwardBackwardFrame:
         frame = wire.loads(nc.serialize_forward_backward_args(kwargs={"input_ids": torch.ones(1, 2)}))
         assert set(frame) == {"args", "kwargs"}
 
-    def test_media_processing_is_internal_only(self, monkeypatch):
-        monkeypatch.delenv(nc.MEDIA_INPUT_ENV, raising=False)
-        with pytest.raises(ValueError, match=nc.MEDIA_INPUT_ENV):
-            nc.serialize_forward_backward_args(kwargs={}, media_processing=SETTINGS)
-
-    def test_media_processing_must_be_a_dict(self, media_input):
+    def test_media_processing_must_be_a_dict(self):
         with pytest.raises(ValueError, match="media_processing must be a dict"):
             nc.serialize_forward_backward_args(kwargs={}, media_processing="pynvvideocodec")
 
@@ -151,16 +141,10 @@ class TestSamplingMediaProcessing:
         client.get_job = MagicMock(return_value=job)
         return client
 
-    def test_it_reads_the_job_record(self, media_input):
+    def test_it_reads_the_job_record(self):
         client = self._client(
             {"sub_jobs": [_TRAINING, _sampling("j:sampling:0", {"extra_engine_kwargs": SETTINGS})]}
         )
         assert client.sampling_media_processing("j") == SETTINGS
         client.get_job.assert_called_once_with("j")
 
-    def test_it_is_internal_only(self, monkeypatch):
-        monkeypatch.delenv(nc.MEDIA_INPUT_ENV, raising=False)
-        client = self._client({})
-        with pytest.raises(ValueError, match=nc.MEDIA_INPUT_ENV):
-            client.sampling_media_processing("j")
-        client.get_job.assert_not_called()

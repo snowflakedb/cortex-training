@@ -261,11 +261,6 @@ ENABLE_SUCCESS_TELEMETRY_ENV = "CORTEX_TRAINING_ENABLE_SUCCESS_TELEMETRY"
 # change the request body, which is a DSSST1 frame either way.
 DISABLE_TENSOR_PROMPTS_ENV = "CORTEX_TRAINING_DISABLE_TENSOR_PROMPTS"
 
-# Opt-in for ModelInput prompts (text and media chunks) on generate. The server
-# serves media only on jobs that have it turned on, so the client keeps the
-# shape internal-only until media is generally available.
-MEDIA_INPUT_ENV = "CORTEX_TRAINING_ENABLE_MEDIA_INPUT"
-
 # The sampling engine settings that change how media is decoded and processed,
 # which a training batch's media_processing carries to the training job.
 MEDIA_PROCESSING_KEYS = (
@@ -275,7 +270,6 @@ MEDIA_PROCESSING_KEYS = (
     "video_pruning_rate",
     "trust_remote_code",
 )
-
 
 def _env_flag_enabled(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {
@@ -289,11 +283,6 @@ def _env_flag_enabled(name: str) -> bool:
 def _debug_options_enabled() -> bool:
     """True when create-job debug options are explicitly enabled via env var."""
     return _env_flag_enabled(DEBUG_OPTIONS_ENV)
-
-
-def _media_input_enabled() -> bool:
-    """True when ModelInput prompts on generate are explicitly enabled via env var."""
-    return _env_flag_enabled(MEDIA_INPUT_ENV)
 
 
 def _telemetry_disabled() -> bool:
@@ -2695,16 +2684,16 @@ def serialize_forward_backward_args(
         args: The positional arguments, as a tuple.
         kwargs: The keyword arguments, as a dictionary of tensors such as `input_ids` and
             `labels`.
-        media_processing: Experimental, needs `CORTEX_TRAINING_ENABLE_MEDIA_INPUT=1`. The
-            sampling job's media settings (`media_processing_from_job`), which the training job
-            preprocesses the batch's encoded media (`image_bytes`, `video_bytes`) with.
+        media_processing: The sampling job's media settings (`media_processing_from_job`), which
+            the training job preprocesses the batch's encoded media (`image_bytes`,
+            `video_bytes`) with.
 
     Returns:
         The payload, as bytes.
 
     Raises:
-        ValueError: If `args` isn't a tuple or `kwargs` isn't a dictionary, or if
-            `media_processing` is given without media input enabled or isn't a dictionary.
+        ValueError: If `args` isn't a tuple, `kwargs` isn't a dictionary, or `media_processing`
+            isn't a dictionary.
     """
     if not isinstance(args, tuple):
         raise ValueError("forward-backward args must be a tuple")
@@ -2714,11 +2703,6 @@ def serialize_forward_backward_args(
         raise ValueError("forward-backward kwargs must be a dict")
     frame: dict[str, Any] = {"args": args, "kwargs": kwargs}
     if media_processing is not None:
-        if not _media_input_enabled():
-            raise ValueError(
-                "media_processing on a forward-backward batch is an internal-only capability; set "
-                f"{MEDIA_INPUT_ENV}=1 to send encoded training media"
-            )
         if not isinstance(media_processing, dict):
             raise ValueError("media_processing must be a dict")
         frame["media_processing"] = media_processing
@@ -4885,8 +4869,8 @@ class CortexTrainingClient:
     def sampling_media_processing(self, job_id: str, sub_job_id: str | None = None) -> dict[str, Any]:
         """Get a job's sampling sub-job media settings, for a training batch's `media_processing`.
 
-        Experimental, needs `CORTEX_TRAINING_ENABLE_MEDIA_INPUT=1`. Reads the job record; use
-        `media_processing_from_job` for a record or create-job body you already have.
+        Reads the job record; use `media_processing_from_job` for a record or create-job body you
+        already have.
 
         Args:
             job_id: The job's ID.
@@ -4896,13 +4880,8 @@ class CortexTrainingClient:
             The media settings the sampling sub-job's engine uses, or `{}` when it sets none.
 
         Raises:
-            ValueError: If media input isn't enabled, or the job doesn't have exactly one
-                matching sampling sub-job.
+            ValueError: If the job doesn't have exactly one matching sampling sub-job.
         """
-        if not _media_input_enabled():
-            raise ValueError(
-                f"sampling_media_processing() is an internal-only capability; set {MEDIA_INPUT_ENV}=1 to use it"
-            )
         return media_processing_from_job(self.get_job(job_id), sub_job_id)
 
     @_track_operation("list_jobs")

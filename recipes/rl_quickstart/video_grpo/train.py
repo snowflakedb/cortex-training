@@ -1,4 +1,4 @@
-"""Synthetic video QA entrypoint for the shared GRPO runner (experimental; needs CORTEX_TRAINING_ENABLE_MEDIA_INPUT=1)."""
+"""Synthetic video QA entrypoint for the shared GRPO runner (experimental; needs a server with media turned on)."""
 
 import chz
 from recipes.rl_quickstart.runner import train

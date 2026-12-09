@@ -3373,8 +3373,7 @@ it. `media_processing_from_job(job)` reads the settings from a job record or
 the create-job body that made it, and
 `CortexTrainingClient.sampling_media_processing(job_id)` from the job;
 `serialize_forward_backward_args(..., media_processing=...)` adds them to the
-frame, with `CORTEX_TRAINING_ENABLE_MEDIA_INPUT=1` set. A kind comes one way or
-the other in a batch, not both.
+frame. A kind comes one way or the other in a batch, not both.
 
 They are behind the same service media setting as media prompts
 ([section 6.6](#chunked-modelinput-prompts)), off by default. The server
