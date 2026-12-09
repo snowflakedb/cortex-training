@@ -918,7 +918,7 @@ SEARCH_FIELDS = {
     "status": "job status",
     "owner": "submitting user or owning role",
     "type": "training / sampling / deployment",
-    "class": "deployment class (EVALUATION)",
+    "class": "deployment class (EVALUATION, PRODUCTION)",
     "model": "model name",
     "method": "full / lora",
     "gpu": "GPU type (H200, B200, B300)",
