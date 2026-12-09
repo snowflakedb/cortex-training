@@ -225,11 +225,9 @@ def pair_votes(judge: Callable[[bytes, bytes], str | None], sample: bytes, refer
 
 
 def win_rate(judge: Callable[[bytes, bytes], str | None], sample: bytes, references: list[bytes]) -> float | None:
-    """Mean over references of the pair score (mean of that pair's votes); None if no vote came back.
-
-    TODO(published): confirm how a pair with one missing vote is scored.
-    """
-    pairs = [votes for votes in (pair_votes(judge, sample, reference) for reference in references) if votes]
+    """Mean over references of the pair score (mean of its two votes); None if no reference got both votes."""
+    # A reference missing either vote is left out.
+    pairs = [votes for votes in (pair_votes(judge, sample, reference) for reference in references) if len(votes) == 2]
     if not pairs:
         return None
     return sum(sum(votes) / len(votes) for votes in pairs) / len(pairs)
@@ -275,6 +273,11 @@ BARE_P5_SHAPES: tuple[str, ...] = ()
 _FENCE = re.compile(r"```(?:javascript|js)[ \t]*\n(.*?)```", re.DOTALL)
 
 
+def _defines(code: str, name: str) -> bool:
+    """``function name(`` or ``name = ...`` (a function expression or arrow assigned to it)."""
+    return bool(re.search(rf"\bfunction\s+{name}\s*\(|(?<![\w.$]){name}\s*=(?!=)", code))
+
+
 def extract_sketch(response: str) -> str | None:
     """The sketch in the response's javascript fence, or None when a pre-render rule fails
     (no fence, no setup/draw, over 24,000 chars, a banned token, a data:image/ URI).
@@ -287,7 +290,7 @@ def extract_sketch(response: str) -> str | None:
     code = match.group(1)
     if len(code) > MAX_SKETCH_CHARS:
         return None
-    if not (re.search(r"\bfunction\s+setup\s*\(", code) and re.search(r"\bfunction\s+draw\s*\(", code)):
+    if not (_defines(code, "setup") and _defines(code, "draw")):
         return None
     if any(token in code for token in BANNED_TOKENS):
         return None
@@ -392,7 +395,11 @@ class PaintTask:
         ok, meta = gate_sketch(code, None)
         if not ok:
             return 0.0, meta
-        png, render_meta = self.renderer(code)
+        try:
+            png, render_meta = self.renderer(code)
+        except Exception as err:  # noqa: BLE001 - a renderer that raises is down
+            meta.update({"render": "unavailable", "error": type(err).__name__})
+            return None, meta
         meta.update(render_meta)
         if render_meta.get("render") == "unavailable":
             return None, meta
@@ -404,15 +411,21 @@ class PaintTask:
             return 0.0, meta
         length = length_score(code)
         meta["length"] = length
-        mu = self.probe(png) if self.probe is not None else None
+        try:
+            mu = self.probe(png) if self.probe is not None else None
+        except Exception:  # noqa: BLE001 - a probe that raises is down
+            mu = None
         if mu is None:
             meta["probe"] = "unavailable"
             return None, meta
         meta["mu"] = float(mu)
         wins = 0.0
         if self.judge is not None:
-            references = self._references()
-            wins = win_rate(self.judge, png, references) if references else None
+            try:
+                references = self._references()
+                wins = win_rate(self.judge, png, references) if references else None
+            except Exception:  # noqa: BLE001 - a judge or pool that raises is down
+                wins = None
             if wins is None:
                 meta["judge"] = "unavailable"
                 return None, meta

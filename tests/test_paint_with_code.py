@@ -77,12 +77,12 @@ def test_win_rate_judges_each_reference_in_both_orders():
     assert calls[:2] == [(b"s", b"r1"), (b"r1", b"s")]
 
 
-def test_win_rate_with_partial_votes_averages_the_votes_given():
+def test_win_rate_leaves_out_a_reference_missing_a_vote():
     def judge(a, b):
-        return None if b"r1" in (a, b) and a == b"r1" else ("A" if a == b"s" else "A")
+        return None if a == b"r1" else "A"
 
-    # r1: only the first order votes (sample wins) -> 1.0; r2: 1 and 0 -> 0.5.
-    assert paint.win_rate(judge, b"s", [b"r1", b"r2"]) == pytest.approx(0.75)
+    # r1 lacks its second vote, so only r2 counts: 1 (as A) and 0 (as B) -> 0.5.
+    assert paint.win_rate(judge, b"s", [b"r1", b"r2"]) == pytest.approx(0.5)
 
 
 def test_win_rate_without_any_vote_is_none():
@@ -154,10 +154,25 @@ def test_judge_without_votes_drops_the_sample():
 
 
 def test_judge_partial_votes_still_score():
-    votes = iter(["A", None] * 4)
+    # References 1-3 get both votes ("A" each time: 0.5 each); reference 4 misses one and is left out.
+    votes = iter(["A"] * 6 + ["A", None])
     reward, meta = _score(_task(judge=lambda a, b: next(votes), references=lambda: [b"x"] * 4))
-    assert meta["wins"] == pytest.approx(1.0)
-    assert reward == pytest.approx(paint.combine_reward(meta["length"], 0.0, 1.0))
+    assert meta["wins"] == pytest.approx(0.5)
+    assert reward == pytest.approx(paint.combine_reward(meta["length"], 0.0, 0.5))
+
+
+def test_scorers_that_raise_drop_the_sample():
+    def down(*args):
+        raise ConnectionError("down")
+
+    assert _score(_task(renderer=down))[0] is None
+    assert _score(_task(probe=down))[0] is None
+    assert _score(_task(judge=down, references=lambda: [b"x"] * 4))[0] is None
+
+
+def test_setup_and_draw_as_function_expressions_are_accepted():
+    code = CODE.replace("function setup()", "setup = function()").replace("function draw()", "const draw = () =>")
+    assert paint.extract_sketch(_fenced(code)).strip() == code.strip()
 
 
 def test_blank_render_scores_zero_with_pigment_gate():

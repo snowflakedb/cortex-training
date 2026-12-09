@@ -99,7 +99,10 @@ def load_tokenizer(name: str):
 def run(config: Config, task: PaintTask) -> None:
     body = job_body(config)
     if config.job_config is None and config.job_id is None:
-        write_job_record(config, body)
+        try:
+            write_job_record(config, body)
+        except OSError as err:
+            logger.warning("Could not record this run's job (%s); continuing", err)
     subs = {sub.get("job_type"): sub for sub in body.get("sub_job_configs") or ()}
     training_sub = subs.get("training") or {}
     sampling_sub = subs.get("sampling") or {}
