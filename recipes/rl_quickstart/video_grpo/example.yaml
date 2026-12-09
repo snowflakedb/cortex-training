@@ -1,0 +1,14 @@
+id: video-grpo
+title: Video question answering GRPO
+status: experimental
+task: rl
+methods:
+  - lora
+datasets:
+  - synthetic
+precision:
+  - bfloat16
+provenance:
+  project: cortex-training
+  recipe: synthetic moving-squares video QA
+last_validated: null

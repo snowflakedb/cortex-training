@@ -113,6 +113,9 @@ from cortex_training.client.optimizer import normalize_optimizer_config
 from cortex_training.client.peft import normalize_lora_peft_config
 from cortex_training.client.telemetry import CachedSessionTokenProvider
 from cortex_training.client.telemetry import OtlpMetricEmitter
+from cortex_training.model_input import BYTE_FIELDS
+from cortex_training.model_input import EncodedTextChunk
+from cortex_training.model_input import ModelInput
 from cortex_training import model_registry as _registry
 from cortex_training.model_deployment import DEPLOYMENT_CLASS
 from cortex_training.model_deployment import DEPLOYMENT_GPUS_PER_REPLICA
@@ -258,6 +261,15 @@ ENABLE_SUCCESS_TELEMETRY_ENV = "CORTEX_TRAINING_ENABLE_SUCCESS_TELEMETRY"
 # change the request body, which is a DSSST1 frame either way.
 DISABLE_TENSOR_PROMPTS_ENV = "CORTEX_TRAINING_DISABLE_TENSOR_PROMPTS"
 
+# The sampling engine settings that change how media is decoded and processed,
+# which a training batch's media_processing carries to the training job.
+MEDIA_PROCESSING_KEYS = (
+    "media_io_kwargs",
+    "mm_processor_kwargs",
+    "hf_overrides",
+    "video_pruning_rate",
+    "trust_remote_code",
+)
 
 def _env_flag_enabled(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {
@@ -2597,19 +2609,91 @@ def build_forward_backward_kwargs(payload: dict[str, Any]) -> dict[str, Any]:
     return kwargs
 
 
-def serialize_forward_backward_args(args: tuple = (), kwargs: dict[str, Any] | None = None) -> bytes:
+def encoded_media_items(items) -> list:
+    """Build a training batch's `image_bytes` or `video_bytes` leaf from encoded media items.
+
+    The training job decodes and preprocesses the items as the sampling job does, with the
+    batch's `media_processing` (see `media_processing_from_job`).
+
+    Args:
+        items: The encoded items in item order: `bytes`-like values, or `ImageChunk` /
+            `VideoChunk` objects (their `data`).
+
+    Returns:
+        One 1-D `uint8` tensor per item.
+
+    Raises:
+        TypeError: If an item is neither bytes-like nor an image or video chunk.
+    """
+    leaf = []
+    for index, item in enumerate(items):
+        data = getattr(item, "data", item)
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise TypeError(f"media item {index} must be bytes or an image or video chunk, got {type(item).__name__}")
+        leaf.append(_bytes_as_uint8_tensor(bytes(data)))
+    return leaf
+
+
+def media_processing_from_job(job: Mapping[str, Any], sub_job_id: str | None = None) -> dict[str, Any]:
+    """Get a job's sampling sub-job media settings, for a training batch's `media_processing`.
+
+    Reads the sampling sub-job's `inference_config.vllm_config`, with `extra_engine_kwargs`
+    over top-level keys as the engine applies them, for `MEDIA_PROCESSING_KEYS`.
+
+    Args:
+        job: A job record (`CortexTrainingClient.get_job`, with `sub_jobs`) or the create-job
+            body that made it (with `sub_job_configs`).
+        sub_job_id: The sampling sub-job's ID, needed when the job has several.
+
+    Returns:
+        The media settings, or `{}` when the sub-job sets none, which leaves vLLM's defaults
+        to the training job too.
+
+    Raises:
+        ValueError: If the job doesn't have exactly one matching sampling sub-job.
+    """
+    sub_jobs = job.get("sub_jobs") or job.get("sub_job_configs") or []
+    sampling = [
+        sub
+        for sub in sub_jobs
+        if isinstance(sub, Mapping)
+        and _normalized_job_type(sub.get("job_type")) == JobType.SAMPLING.value
+        and (sub_job_id is None or sub.get("sub_job_id") == sub_job_id)
+    ]
+    if len(sampling) != 1:
+        raise ValueError(
+            f"the job has {len(sampling)} sampling sub-jobs"
+            + ("" if sub_job_id is None else f" with sub_job_id {sub_job_id!r}")
+            + "; pass the sub_job_id of the one whose media settings the training batch should use"
+        )
+    inference_config = sampling[0].get(WIRE_INFERENCE_CONFIG)
+    vllm_config = (inference_config.get("vllm_config") if isinstance(inference_config, Mapping) else None) or {}
+    merged = {**vllm_config, **(vllm_config.get("extra_engine_kwargs") or {})}
+    return {key: merged[key] for key in MEDIA_PROCESSING_KEYS if merged.get(key) is not None}
+
+
+def serialize_forward_backward_args(
+    args: tuple = (),
+    kwargs: dict[str, Any] | None = None,
+    *,
+    media_processing: dict[str, Any] | None = None,
+) -> bytes:
     """Serialize the arguments of a training batch into the payload that `forward_backward` takes.
 
     Args:
         args: The positional arguments, as a tuple.
         kwargs: The keyword arguments, as a dictionary of tensors such as `input_ids` and
             `labels`.
+        media_processing: The sampling job's media settings (`media_processing_from_job`), which
+            the training job preprocesses the batch's encoded media (`image_bytes`,
+            `video_bytes`) with.
 
     Returns:
         The payload, as bytes.
 
     Raises:
-        ValueError: If `args` isn't a tuple or `kwargs` isn't a dictionary.
+        ValueError: If `args` isn't a tuple, `kwargs` isn't a dictionary, or `media_processing`
+            isn't a dictionary.
     """
     if not isinstance(args, tuple):
         raise ValueError("forward-backward args must be a tuple")
@@ -2617,9 +2701,14 @@ def serialize_forward_backward_args(args: tuple = (), kwargs: dict[str, Any] | N
         kwargs = {}
     if not isinstance(kwargs, dict):
         raise ValueError("forward-backward kwargs must be a dict")
+    frame: dict[str, Any] = {"args": args, "kwargs": kwargs}
+    if media_processing is not None:
+        if not isinstance(media_processing, dict):
+            raise ValueError("media_processing must be a dict")
+        frame["media_processing"] = media_processing
 
     return wire.dumps(
-        {"args": args, "kwargs": kwargs},
+        frame,
         metadata={"response_options": {"format": "dssst1", "delivery": "chunked"}},
     )
 
@@ -2710,10 +2799,21 @@ def _pack_token_prompts(prompts):
     the one that rejects them, rather than this becoming a second, differently
     worded validation.
 
+    A `ModelInput` prompt becomes a `{"chunks": [...]}` dict, even with tensor prompts
+    disabled: its media bytes have no JSON form (see `_encode_model_input`).
+
     Returns:
         `prompts` with each non-empty token-id list replaced by a tensor.
     """
-    if _tensor_prompts_disabled():
+    pack_tokens = not _tensor_prompts_disabled()
+    if isinstance(prompts, ModelInput):
+        return _encode_model_input(prompts, pack_tokens=pack_tokens)
+    if isinstance(prompts, list) and any(isinstance(p, ModelInput) for p in prompts):
+        prompts = [
+            _encode_model_input(p, pack_tokens=pack_tokens) if isinstance(p, ModelInput) else p
+            for p in prompts
+        ]
+    if not pack_tokens:
         return prompts
     torch = _load_torch()
     if torch.is_tensor(prompts) or not isinstance(prompts, list) or not prompts:
@@ -2731,6 +2831,92 @@ def _pack_token_prompts(prompts):
         else:
             packed.append(prompt)
     return packed
+
+
+def _bytes_as_uint8_tensor(data: bytes):
+    torch = _load_torch()
+    if not data:
+        # ``frombuffer`` refuses an empty buffer. Sent as an empty tensor so the
+        # service's own check is the one that rejects it.
+        return torch.empty(0, dtype=torch.uint8)
+    # bytearray makes the buffer writable, which ``frombuffer`` wants.
+    return torch.frombuffer(bytearray(data), dtype=torch.uint8)
+
+
+def _encode_model_input(prompt: ModelInput, *, pack_tokens: bool) -> dict:
+    """Encode one `ModelInput` in the frame's `{"chunks": [...]}` prompt shape.
+
+    Each chunk becomes a dict with its `type` and fields, `None` fields left out. Media bytes
+    always go to the tensor section as 1-D `uint8`: the header is JSON, which would need base64
+    and a third more bytes. Token ids follow the same rule as a plain pre-tokenized prompt
+    (`int32` tensors unless tensor prompts are disabled).
+
+    `expected_tokens` stays on the client: it sizes the prompt for the length check, and the
+    service, which expands each item itself, refuses a media chunk that carries it.
+
+    Returns:
+        The prompt as a `{"chunks": [...]}` dict.
+    """
+    chunks = []
+    for chunk in prompt.chunks:
+        encoded = chunk.to_dict()
+        encoded.pop("expected_tokens", None)
+        if isinstance(chunk, EncodedTextChunk) and pack_tokens and chunk.tokens:
+            encoded["tokens"] = _as_token_tensor(list(chunk.tokens))
+        for name in BYTE_FIELDS:
+            if name in encoded:
+                encoded[name] = _bytes_as_uint8_tensor(encoded[name])
+        chunks.append(encoded)
+    return {"chunks": chunks}
+
+
+def _model_input_min_length(prompt: ModelInput) -> tuple[int, bool]:
+    """Count the positions `prompt` occupies.
+
+    A media chunk without `expected_tokens` has no client-side length, so it counts as zero
+    and the result is only a lower bound. A lower bound can still reject: if it already fills
+    the window, the full prompt does too.
+
+    Returns:
+        The count, and whether it's exact.
+    """
+    total = 0
+    exact = True
+    for chunk in prompt.chunks:
+        if isinstance(chunk, EncodedTextChunk):
+            total += len(chunk.tokens)
+        elif chunk.expected_tokens is None:
+            exact = False
+        else:
+            total += chunk.expected_tokens
+    return total, exact
+
+
+def _stream_prompts(prompts):
+    """`prompts` with each text-only `ModelInput` turned into its token ids, for `generate_stream`.
+
+    The streaming route takes no chunked prompt, so a `ModelInput` with media is refused here,
+    before any request is sent.
+
+    Returns:
+        `prompts`, with token-id lists in place of the `ModelInput` prompts.
+
+    Raises:
+        ValueError: If a `ModelInput` prompt has a media chunk.
+    """
+
+    def tokens(prompt: ModelInput, location: str) -> list[int]:
+        if prompt.has_media:
+            raise ValueError(
+                f"{location} has media chunks, which generate_stream does not take; send it to generate"
+            )
+        return prompt.to_ints()
+
+    if isinstance(prompts, ModelInput):
+        return tokens(prompts, "the prompt")
+    if isinstance(prompts, list) and any(isinstance(p, ModelInput) for p in prompts):
+        return [tokens(p, f"prompts[{i}]") if isinstance(p, ModelInput) else p for i, p in enumerate(prompts)]
+    return prompts
 
 
 def _sql_string_literal(value: str) -> str:
@@ -4679,6 +4865,24 @@ class CortexTrainingClient:
         """
         resp = self._send("GET", f"{self._prefix}/{job_id}", retry_on=_retry_on or _is_transient)
         return resp.json()
+
+    def sampling_media_processing(self, job_id: str, sub_job_id: str | None = None) -> dict[str, Any]:
+        """Get a job's sampling sub-job media settings, for a training batch's `media_processing`.
+
+        Reads the job record; use `media_processing_from_job` for a record or create-job body you
+        already have.
+
+        Args:
+            job_id: The job's ID.
+            sub_job_id: The sampling sub-job's ID, needed when the job has several.
+
+        Returns:
+            The media settings the sampling sub-job's engine uses, or `{}` when it sets none.
+
+        Raises:
+            ValueError: If the job doesn't have exactly one matching sampling sub-job.
+        """
+        return media_processing_from_job(self.get_job(job_id), sub_job_id)
 
     @_track_operation("list_jobs")
     def list_jobs(self, status: str | None = None) -> list:
@@ -7813,7 +8017,7 @@ class CortexTrainingClient:
         self,
         op: str,
         job_id: str,
-        prompts: list[str | list[int]],
+        prompts,
         sub_job_id: str | None = None,
     ) -> None:
         """Fail fast when a pre-tokenized prompt cannot fit the sampling window.
@@ -7831,13 +8035,18 @@ class CortexTrainingClient:
         silently trading a clear client-side error for vLLM's much later
         ``maximum model length`` failure.
 
+        A `ModelInput` counts its text tokens plus each media chunk's `expected_tokens`. A media
+        chunk without `expected_tokens` adds nothing, so the count is a lower bound and only
+        rejects a prompt that is too long whatever its media expands to.
+
         Raises:
-            ValueError: If a pre-tokenized prompt is too long for the sampling window.
+            ValueError: If a pre-tokenized prompt or a `ModelInput` is too long for the sampling
+                window.
         """
         torch = _load_torch()
 
         def _pretokenized(p) -> bool:
-            return isinstance(p, list) or torch.is_tensor(p)
+            return isinstance(p, (list, ModelInput)) or torch.is_tensor(p)
 
         # ``prompts`` is either one prompt or a batch of them. Iterating one
         # prompt yields its tokens, which the loop below would then read as
@@ -7847,7 +8056,7 @@ class CortexTrainingClient:
         # raises on them. Wrapping first means one prompt is checked as one
         # prompt in either shape, and reads the argument the same way
         # ``_pack_token_prompts`` does.
-        if torch.is_tensor(prompts) or (
+        if torch.is_tensor(prompts) or isinstance(prompts, ModelInput) or (
             isinstance(prompts, list) and prompts and _is_token_id(prompts[0])
         ):
             prompts = [prompts]
@@ -7859,6 +8068,19 @@ class CortexTrainingClient:
             return
         for i, prompt in enumerate(prompts):
             if not _pretokenized(prompt):
+                continue
+            if isinstance(prompt, ModelInput):
+                n, exact = _model_input_min_length(prompt)
+                if n >= max_seq_len:
+                    qualifier = "" if exact else "at least "
+                    raise ValueError(
+                        f"{op} prompt at index {i} occupies {qualifier}{n} positions "
+                        "(text tokens plus each media chunk's expected_tokens), which "
+                        f"does not fit the sampling job's max_seq_len of {max_seq_len}: "
+                        "a prompt must be shorter than max_seq_len to leave room for at "
+                        "least one generated token. Shorten the text, send fewer or "
+                        "smaller media, or recreate the job with a larger max_seq_len."
+                    )
                 continue
             n = len(prompt)
             if n >= max_seq_len:
@@ -8025,7 +8247,7 @@ class CortexTrainingClient:
     def generate(
         self,
         job_id: str,
-        prompts: list[str | list[int]],
+        prompts: list[str | list[int] | ModelInput] | ModelInput,
         sampling_params: dict | list[dict | None] | None = None,
         routing_key: str | list[str | None] | None = None,
         strict: bool | None = None,
@@ -8037,7 +8259,7 @@ class CortexTrainingClient:
     def generate(
         self,
         job_id: str,
-        prompts: list[str | list[int]],
+        prompts: list[str | list[int] | ModelInput] | ModelInput,
         sampling_params: dict | list[dict | None] | None = None,
         routing_key: str | list[str | None] | None = None,
         strict: bool | None = None,
@@ -8050,7 +8272,7 @@ class CortexTrainingClient:
     def generate(
         self,
         job_id: str,
-        prompts: list[str | list[int]],
+        prompts: list[str | list[int] | ModelInput] | ModelInput,
         sampling_params: dict | list[dict | None] | None = None,
         routing_key: str | list[str | None] | None = None,
         strict: bool | None = None,
@@ -8062,7 +8284,7 @@ class CortexTrainingClient:
     def generate(
         self,
         job_id: str,
-        prompts: list[str | list[int]],
+        prompts: list[str | list[int] | ModelInput] | ModelInput,
         sampling_params: dict | list[dict | None] | None = None,
         routing_key: str | list[str | None] | None = None,
         strict: bool | None = None,
@@ -8083,11 +8305,18 @@ class CortexTrainingClient:
         tokens or more. The client doesn't check string prompts: an over-long string prompt fails on
         the server with a `maximum model length` error.
 
+        A `ModelInput` prompt (text and media chunks, see `cortex_training.model_input`) counts
+        its text tokens plus each media chunk's `expected_tokens`, so only a prompt too long
+        whatever its media expands to is refused here. `expected_tokens` is not sent: the service
+        expands each item itself. It refuses video `fps` today with 400 `unsupported_prompt_shape`,
+        and media altogether where media is turned off. Media bytes travel in the frame's tensor
+        section as `uint8`.
+
         Args:
             job_id: The job that owns the sampling sub-job.
-            prompts: Prompts, each a string or a list of token IDs. A flat list of integers is read
-                as one prompt. For several pre-tokenized prompts, use a nested list such as
-                `[[1, 2, 3], [4, 5]]`.
+            prompts: Prompts, each a string, a list of token IDs or a `ModelInput`. A flat list of
+                integers is read as one prompt. For several pre-tokenized prompts, use a nested list
+                such as `[[1, 2, 3], [4, 5]]`.
             sampling_params: One dictionary for every prompt, or a list of dictionaries or `None`
                 values aligned with `prompts`.
             routing_key: A key that keeps related prompts on the same replica: one string, or a list
@@ -8174,7 +8403,7 @@ class CortexTrainingClient:
     def generate_stream(
         self,
         job_id: str,
-        prompts: list[str | list[int]],
+        prompts: list[str | list[int] | ModelInput] | ModelInput,
         sampling_params: dict | list[dict | None] | None = None,
         routing_key: str | list[str | None] | None = None,
         strict: bool | None = None,
@@ -8186,9 +8415,13 @@ class CortexTrainingClient:
         as `generate` checks them. Read progress with `get_request_status` and the returned
         `request_id`. Cancel with `cancel_request`.
 
+        The streaming route takes no chunked prompt, so a text-only
+        :class:`~cortex_training.model_input.ModelInput` is sent as its token IDs, and one with
+        media chunks raises `ValueError` before anything is sent; send those to :meth:`generate`.
+
         Args:
             job_id: The job that owns the sampling sub-job.
-            prompts: Prompts, each a string or a list of token IDs, as for `generate`.
+            prompts: Prompts, each a string, a list of token IDs or a text-only `ModelInput`.
             sampling_params: One dictionary for every prompt, or a list of dictionaries or `None`
                 values aligned with `prompts`.
             routing_key: A key that keeps related prompts on the same replica: one string, or a list
@@ -8198,9 +8431,18 @@ class CortexTrainingClient:
 
         Returns:
             The server's response, a dictionary that includes the `request_id`.
+
+        Raises:
+            ValueError: If a `ModelInput` prompt has media chunks.
         """
         body = self._build_generate_frame(
-            "generate_stream", job_id, prompts, sampling_params, routing_key, strict, sub_job_id
+            "generate_stream",
+            job_id,
+            _stream_prompts(prompts),
+            sampling_params,
+            routing_key,
+            strict,
+            sub_job_id,
         )
         self._check_generate_payload("generate_stream", body)
         resp = self._send(
