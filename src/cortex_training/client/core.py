@@ -1523,6 +1523,7 @@ class SubJobConfig(BaseModel):
         seed: The random seed.
         model_post_init_ops: The post-initialization operations to run on the model.
         source_checkpoint_info: The checkpoint to start from when the job is created.
+        source_models: Model sources by role, used instead of source_checkpoint_info.
     """
 
     job_type: JobType = PydanticField(description="Sub-job type (training, sampling, or log_probability).")
@@ -1534,11 +1535,13 @@ class SubJobConfig(BaseModel):
     seed: int | None = PydanticField(default=None, description="Random seed.")
     model_post_init_ops: list[str] | None = PydanticField(default=None, alias="model_post_init", description="List of post-initialization operations.")
     source_checkpoint_info: dict | None = PydanticField(default=None, description="Checkpoint to resume from at creation time.")
+    source_models: list[dict] | None = PydanticField(default=None, description="Model sources by role, including registry_model versions.")
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True, validate_assignment=True)
 
     @model_validator(mode="after")
     def _check_job_type(self) -> "SubJobConfig":
+        _validate_source_models(self.source_models, self.source_checkpoint_info)
         if self.training is not None and self.sampling is not None:
             raise ValueError("sub_job.training and sub_job.sampling are mutually exclusive")
         if self.job_type == JobType.TRAINING:
@@ -1567,6 +1570,7 @@ class SubJobConfig(BaseModel):
         seed: int | None = None,
         model_post_init: list[str] | None = None,
         source_checkpoint_info: dict | None = None,
+        source_models: list[dict] | None = None,
     ) -> "SubJobConfig":
         """Build a training sub-job.
 
@@ -1594,6 +1598,9 @@ class SubJobConfig(BaseModel):
             model_post_init: The post-initialization operations to run on the model.
             source_checkpoint_info: The checkpoint to start from when the job is created, such as
                 `{"checkpoint_id": "...", "source_job_id": "..."}`.
+            source_models: Checkpoint or stage sources by role. Use instead of
+                `source_checkpoint_info`. Registry references are sampling-only.
+                Requires account enablement.
 
         Returns:
             A `SubJobConfig` for a training sub-job.
@@ -1622,6 +1629,7 @@ class SubJobConfig(BaseModel):
             seed=seed,
             model_post_init=model_post_init,
             source_checkpoint_info=source_checkpoint_info,
+            source_models=source_models,
         )
 
     @classmethod
@@ -1639,6 +1647,7 @@ class SubJobConfig(BaseModel):
         seed: int | None = None,
         model_post_init: list[str] | None = None,
         source_checkpoint_info: dict | None = None,
+        source_models: list[dict] | None = None,
     ) -> "SubJobConfig":
         """Build a sampling sub-job.
 
@@ -1658,6 +1667,8 @@ class SubJobConfig(BaseModel):
             model_post_init: The post-initialization operations to run on the model.
             source_checkpoint_info: The checkpoint to start from when the job is created, such as
                 `{"checkpoint_id": "...", "source_job_id": "..."}`.
+            source_models: Model sources by role, such as a `registry_model` with `name` and
+                `version`. Use instead of `source_checkpoint_info`. Requires account enablement.
 
         Returns:
             A `SubJobConfig` for a sampling sub-job.
@@ -1686,6 +1697,7 @@ class SubJobConfig(BaseModel):
             seed=seed,
             model_post_init=model_post_init,
             source_checkpoint_info=source_checkpoint_info,
+            source_models=source_models,
         )
 
     def validate(self) -> None:
@@ -1718,6 +1730,8 @@ class SubJobConfig(BaseModel):
             wire["training_config"] = self.training.to_wire()
         if self.sampling is not None:
             wire["inference_config"] = self.sampling.to_wire()
+        if self.source_models is not None:
+            wire["source_models"] = self.source_models
         if self.source_checkpoint_info is not None:
             wire["source_checkpoint_info"] = self.source_checkpoint_info
         return wire
@@ -1743,6 +1757,11 @@ def _reject_zero_stage_3(ds_config: Any, *, location: str) -> None:
 _MODEL_PROVIDER_WIRE_ALIASES = {"arctic": "prime_rl"}
 
 
+def _validate_source_models(sources: list[dict] | None, legacy: dict | None) -> None:
+    if sources and legacy is not None:
+        raise ValueError("source_models and source_checkpoint_info are mutually exclusive")
+
+
 def _validate_raw_sub_job_configs(sub_job_configs: list) -> None:
     """Validate a raw create-job body in place: canonicalize every ``peft_config`` and reject ZeRO-3.
 
@@ -1756,6 +1775,7 @@ def _validate_raw_sub_job_configs(sub_job_configs: list) -> None:
     for index, sub_job in enumerate(sub_job_configs):
         if not isinstance(sub_job, dict):
             continue
+        _validate_source_models(sub_job.get("source_models"), sub_job.get("source_checkpoint_info"))
         job_type = _normalized_job_type(sub_job.get("job_type"))
         config_key = "training_config" if job_type == JobType.TRAINING.value else "inference_config"
         job_config = sub_job.get(config_key)
@@ -1823,7 +1843,9 @@ def create_job_body_from_job(job: Mapping[str, Any], *, experiment_name: str | N
     so is `experiment_name` when you don't pass one. The fields the service adds, such as
     `job_id`, `status`, and the times, are left out. A sub-job that started from external
     weights has `source_checkpoint_info.external_stage_path` set to `None`, for you to fill in,
-    because the job record doesn't say which weights. For a model-deployment job, the
+    because the job record doesn't say which weights. Source lists have the same placeholders:
+    an external entry needs `external_stage_path`, and a registry entry needs `registry_model`
+    with `name` and `version`. For a model-deployment job, the
     `experiment_name` argument is ignored and a timeout that the job didn't set isn't filled in.
 
     Pass the body to `create_job_from_body`.
@@ -1862,13 +1884,39 @@ def create_job_body_from_job(job: Mapping[str, Any], *, experiment_name: str | N
             config.setdefault(key, None)
         source = config["source_checkpoint_info"]
         if isinstance(source, Mapping):
-            # The service reports is_external, and rejects it on create, in place of
-            # the stage path it never returns.
-            config["source_checkpoint_info"] = ({"external_stage_path": None} if source.get("is_external")
-                                                else {k: v for k, v in source.items() if k != "is_external"})
+            config["source_checkpoint_info"] = _relaunch_source(source)
+        if config.get("source_models"):
+            config["source_models"] = [_relaunch_source_model(entry) for entry in config["source_models"]]
         configs.append(config)
     body["sub_job_configs"] = configs
     return _whole_numbers_as_ints(body)
+
+
+def _relaunch_source(source: Mapping[str, Any]) -> dict:
+    """Return *source* as create takes it, with ``None`` for the stage path the record leaves out.
+
+    The service reports ``is_external``, and rejects it on create, in place of that path.
+
+    Returns:
+        The source for a create body.
+    """
+    if source.get("is_external"):
+        return {"external_stage_path": None}
+    return {k: v for k, v in source.items() if k != "is_external"}
+
+
+def _relaunch_source_model(entry: Mapping[str, Any]) -> dict:
+    """Return a ``source_models`` entry as create takes it, as `_relaunch_source` does.
+
+    A registered version, which the record names only by its folders, gets ``None`` for its
+    ``name`` and ``version``.
+
+    Returns:
+        The entry for a create body.
+    """
+    if "model_registry" in entry:
+        return {"role": entry.get("role"), "registry_model": {"name": None, "version": None}}
+    return {"role": entry.get("role"), **_relaunch_source(entry)}
 
 
 # ─── Model deployments ───────────────────────────────────────────────────

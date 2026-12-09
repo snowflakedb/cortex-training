@@ -672,7 +672,9 @@ that experiment as a new run. A model deployment, which can set neither, keeps
 times, `status_history`, `submitted_by`, `owner_role` and `image_tag` (a new job
 runs the current image). A sub-job started from external weights has
 `source_checkpoint_info: {"external_stage_path": null}` to fill in, as the record
-does not say which weights. Whole-number floats become integers. It raises
+does not say which weights. A `source_models` external entry likewise has
+`external_stage_path: null`; a registry entry has `registry_model: {name: null,
+version: null}`. Fill in those references before submitting. Whole-number floats become integers. It raises
 `ValueError` for a record with no sub-jobs or no `hardware` (the service could
 not read the job). `cortex-training get JOB_ID` prints the same body, with the
 job's experiment, and adds the record's `status_history` when it has one, which
@@ -1990,6 +1992,7 @@ Exactly one type-specific config is set.
 | `seed` | integer | no | |
 | `model_post_init` | list of strings | no | Server maps to post-init hooks |
 | `source_checkpoint_info` | object | no | Create-time initialization from a saved checkpoint or external weights |
+| `source_models` | list of objects | no | Sources by role; exclusive with `source_checkpoint_info`; requires account enablement |
 
 Typed factories:
 
@@ -2000,6 +2003,31 @@ SubJobConfig.sampling_job(...)
 
 The typed client has no `resume_from_checkpoint` field. Use
 `source_checkpoint_info`.
+
+`source_models` entries require a unique `role` and one source: `checkpoint_id` with
+`source_job_id`, `external_stage_path`, or `registry_model` with `name` and `version`.
+For example:
+
+```python
+SubJobConfig.sampling_job(
+    "Qwen/Qwen3-1.7B", max_seq_len=4096, n_gpus=1,
+    source_models=[{
+        "role": "primary",
+        "registry_model": {"name": "DB.SCHEMA.MY_MODEL", "version": "V1"},
+    }],
+)
+```
+
+Planned: registered versions in `source_models` require a service release and account
+enablement. The client forwards the references; client support alone does not enable the
+service. The service resolves the version at creation and validates read access under the
+job owner's role at admission and placement. A secondary role's access is not enough.
+Registry sources are sampling-only. A registry primary must match `model_name`; a
+registry draft must contain full weights. A LoRA adapter can be a primary.
+Production model deployments do not accept source lists.
+
+A source that is gone or unreadable fails with `source_model_unavailable`. Temporary
+credential failures retry and can end with `source_model_mint_failed`.
 
 ### 8.2 `TrainingConfig`
 
