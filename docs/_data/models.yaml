@@ -33,7 +33,7 @@ models:
   - id: zai-org/GLM-5.3-Flash
     training: true
     inference: true
-    last_validated: 2026-10-20
+    last_validated: 2026-12-06
   - id: zai-org/GLM-5.3-Flash-BF16
     training: true
     inference: true
