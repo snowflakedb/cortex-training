@@ -24,7 +24,6 @@ import pytest
 import torch
 
 from cortex_training import wire
-from cortex_training.client import MEDIA_INPUT_ENV
 from cortex_training.model_input import EncodedTextChunk
 from cortex_training.model_input import ImageChunk
 from cortex_training.model_input import ModelInput
@@ -324,11 +323,6 @@ class _TokensOnlyProcessor(_StubProcessor):
 
 
 class TestVideoQATask:
-    def test_it_needs_the_media_input_opt_in(self, video_task_module, monkeypatch):
-        monkeypatch.delenv(MEDIA_INPUT_ENV, raising=False)
-        with pytest.raises(RuntimeError, match=MEDIA_INPUT_ENV):
-            video_task_module.VideoQATask(model="m")
-
     def test_answers_are_the_first_word_with_counts_as_digits(self, video_task_module):
         given = video_task_module.given_answer
         assert [given(r) for r in ["Left.", " up", "<think>hmm</think>Two", "3 squares", "Green!", ""]] == [
@@ -359,7 +353,6 @@ class TestVideoQATask:
         assert max(moved, key=moved.get) == direction
 
     def test_clips_are_preprocessed_on_the_server_by_default(self, video_task_module, monkeypatch):
-        monkeypatch.setenv(MEDIA_INPUT_ENV, "1")
         assert video_task_module.VideoQATask(model="m").media_preprocessing == "server"
         pytest.importorskip("chz")
         from recipes.rl_quickstart.video_grpo import train as video_train
@@ -367,12 +360,10 @@ class TestVideoQATask:
         assert video_train.Config().media_preprocessing == "server"
 
     def test_an_unknown_media_preprocessing_is_refused(self, video_task_module, monkeypatch):
-        monkeypatch.setenv(MEDIA_INPUT_ENV, "1")
         with pytest.raises(ValueError, match="media_preprocessing must be one of"):
             video_task_module.VideoQATask(model="m", media_preprocessing="gpu")
 
     def test_server_build_prompt_sends_the_clip_without_processing_it(self, video_task_module, monkeypatch):
-        monkeypatch.setenv(MEDIA_INPUT_ENV, "1")
         task = video_task_module.VideoQATask(model="m")
         task.__dict__["processor"] = _TokensOnlyProcessor(torch.zeros(1))
         problem = video_task_module.VideoProblem(kind="color", question="Q?", answer="red", mp4=b"ftypmp42clip")
@@ -385,7 +376,6 @@ class TestVideoQATask:
         assert [chunk.type for chunk in prompt.model_input.chunks] == ["encoded_text", "video", "encoded_text"]
 
     def test_build_prompt_cuts_tubelets_into_row_major_patches(self, video_task_module, monkeypatch):
-        monkeypatch.setenv(MEDIA_INPUT_ENV, "1")
         tubelets = torch.arange(2 * 6 * 4 * 6, dtype=torch.float32).reshape(2, 6, 4, 6)
         task = video_task_module.VideoQATask(model="m", media_preprocessing="client")
         task.__dict__["processor"] = _StubProcessor(tubelets)

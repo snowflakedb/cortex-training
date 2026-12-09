@@ -170,6 +170,18 @@ cortex-training model-deployment download-metrics sf-ct-DEPLOYMENT_UUID --output
 cortex-training model-deployment drop sf-ct-DEPLOYMENT_UUID
 ```
 
+### [Registered Models](#registered-models)
+
+```bash
+cortex-training model register --job JOB_UUID --checkpoint CHECKPOINT_ID --wait
+cortex-training model register --database CORTEX_TRAINING_DB --schema PUBLIC --job JOB_UUID --checkpoint CHECKPOINT_ID
+cortex-training model register --job JOB_UUID --checkpoint CHECKPOINT_ID --model CORTEX_TRAINING_DB.PUBLIC.SUPPORT_BOT --version V1 --comment "epoch 3"
+cortex-training model wait OPERATION_ID
+cortex-training model cancel OPERATION_ID
+cortex-training model list --job JOB_UUID --kind LORA
+cortex-training model drop SUPPORT_BOT/V1
+```
+
 ### [Output And Help](#json-output-and-help)
 
 ```bash
@@ -1286,6 +1298,63 @@ $BASE_URL/models` can return an empty list while a deployment is `READY`
 response behavior is in
 [REST API reference section 14.8](rest-api.md#148-calling-a-deployment).
 
+### Registered Models
+
+`cortex-training model` turns a saved `weights-only` checkpoint into a
+Snowflake Model Registry version (type `CORTEX_TRAINING`) and manages those
+versions, with no SQL. See
+[REST API reference section 16](rest-api.md#16-registered-model-versions).
+
+`register` needs `--job` and `--checkpoint`. `--database` and `--schema`
+name where the training job is; the model goes there too unless `--model`
+names another place. `--model` is `[[database.]schema.]name` (the job's
+database and schema fill in any part left out) and is created if it does not
+exist; `--version` names the version. Without them
+the version is `JOB_<job>/CP_<checkpoint>`, with the hyphens removed and the
+IDs upper-cased; a checkpoint ID that already starts with `cp_` gets no second
+prefix (`cp_ep3` becomes `CP_EP3`). The copy runs on the server, so `register`
+prints at once:
+
+```json
+{"operation": "OPERATION_ID", "status": "RUNNING"}
+```
+
+`--wait` (or `model wait OPERATION_ID`) polls until the registration ends and
+prints `SUCCEEDED`, or `FAILED` / `CANCELLED` with the server's `error` (and its
+`error_code`, when Snowflake gives one), and
+exits `1` for those two. It waits for up to `--timeout SECONDS` (default
+`5700`: the registration's own 90-minute timeout, plus 5 minutes). If the wait
+fails or times out, `register --wait` still prints the operation ID, and the
+error says how to keep waiting or cancel. Registering the same checkpoint into
+the same version again prints `{"status": "ALREADY_REGISTERED", "message": ...}`
+and exits `0`. When two registrations race for the same version, the one that
+loses fails; `register --wait` then checks whether this checkpoint made the
+version and, if so, prints `ALREADY_REGISTERED` and exits `0`.
+`model cancel OPERATION_ID` stops a running registration and prints its final
+status. It exits `0` only for `CANCELLED`; a registration that already
+finished keeps its status (and a `SUCCEEDED` one its version) and exits `1`.
+A failed or cancelled registration leaves no model or version behind.
+
+`list` shows every registered version in the schema with its `kind` (`FULL`
+or `LORA`), `base_model`, `source_job`, `source_checkpoint`, `created_on`,
+and `comment`; `created_on` is an ISO 8601 time in UTC. `--job` and `--kind`
+filter the rows. A version whose spec is missing or can't be read has empty
+`kind` and `base_model` and an `error`, and stays in a `--kind` list.
+
+`drop MODEL` drops a model and `drop MODEL/VERSION` one version. It drops only
+Cortex Training models (type `CORTEX_TRAINING`); another type of model is
+refused. If a named model deployment in any schema still serves it, nothing is
+dropped and `drop` exits `1`, listing those deployments: Snowflake refuses to
+drop a model or version that a named deployment uses, so drop the deployment
+first. `--force` skips this check and sends the drop anyway. When Snowflake
+refuses the drop (error `402156`), `drop` prints `dropped: false` with a
+warning and exits `1`. EVALUATION
+deployments keep no record of the version they serve, so they are not
+checked. This is intended: an evaluation deployment is short-lived and loads
+its weights when it starts. After the version is dropped, a new deployment of
+it is refused. Snowflake also refuses to drop a model's only version or its default
+version; drop the whole model, or set another default, instead.
+
 ### Job TUI
 
 `cortex-training tui` is a read-only terminal dashboard for job logs and GPU
@@ -2386,11 +2455,6 @@ many colors the terminal has. See [Terminals](#terminals).
 `CORTEX_TRAINING_DISABLE_TENSOR_PROMPTS` (truthy) sends pre-tokenized prompts
 as JSON lists inside the request frame instead of as tensors. The request body
 stays a DSSST1 frame either way.
-
-`CORTEX_TRAINING_ENABLE_MEDIA_INPUT` (truthy) lets the Python client send
-`ModelInput` prompts (text and media chunks) to `generate()`. It is off by
-default and experimental; without it such a prompt raises `ValueError` before
-anything is sent. See the [REST API reference](rest-api.md#chunked-modelinput-prompts).
 
 `CORTEX_TRAINING_FORWARD_OPERATION_MAX_JSON_BYTES` is the per-request JSON body
 ceiling for byte `forward()` `/operation` posts (integer bytes, default 16 MiB,

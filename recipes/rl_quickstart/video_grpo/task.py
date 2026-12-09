@@ -32,7 +32,6 @@ from dataclasses import field
 from functools import cached_property
 from typing import Any
 
-from cortex_training.client import MEDIA_INPUT_ENV
 from cortex_training.model_input import EncodedTextChunk
 from cortex_training.model_input import ModelInput
 from cortex_training.model_input import VideoChunk
@@ -200,10 +199,6 @@ class VideoQATask:
     evaluation_name: str = "synthetic video QA (held out)"
 
     def __post_init__(self) -> None:
-        if os.environ.get(MEDIA_INPUT_ENV, "").strip().lower() not in {"1", "true", "yes", "on"}:
-            raise RuntimeError(
-                f"video prompts are an internal-only client capability; set {MEDIA_INPUT_ENV}=1 to run this example"
-            )
         if self.media_preprocessing not in MEDIA_PREPROCESSING:
             raise ValueError(
                 f"media_preprocessing must be one of {list(MEDIA_PREPROCESSING)}, got {self.media_preprocessing!r}"

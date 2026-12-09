@@ -5,9 +5,8 @@ Train Nemotron 3.5 Super VL with grouped policy optimization on short synthetic 
 field; its question asks which way they move, what colour they are, or how many there are, and the reward is an
 exact match on the one-word answer. `task.py` renders the clips, builds the prompts and scores the answers.
 
-This is internal only. It sends video prompts, which the client accepts only with
-`CORTEX_TRAINING_ENABLE_MEDIA_INPUT=1`, and the server serves video only on jobs that have media turned on, which
-today means a dev image (`debug_image_tag=`, with `CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS=1`). The default server
+This is internal only. It sends video prompts, which the server serves only on jobs that have media turned on,
+which today means a dev image (`debug_image_tag=`, with `CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS=1`). The default server
 preprocessing of training media also needs an image whose training job takes encoded media (`video_bytes`); on
 one that does not, pass `media_preprocessing=client`.
 
@@ -17,7 +16,7 @@ It needs PyAV and torchvision beside the recipe dependencies in [`recipes/README
 
 ```bash
 uv pip install av torchvision
-CORTEX_TRAINING_ENABLE_MEDIA_INPUT=1 CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS=1 \
+CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS=1 \
   python -m recipes.rl_quickstart.video_grpo.train debug_image_tag=IMAGE_TAG
 ```
 
