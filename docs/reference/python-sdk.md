@@ -545,6 +545,22 @@ it on construction, so calling it directly is only useful for checking a config
 before building the typed object; see
 [REST API section 8.2](rest-api.md#82-trainingconfig) for the rules.
 
+### Video clips for Inkling 2
+
+Inkling 2 takes images, not video: sampling serves a video clip to it as timestamped frames. To train on the same
+tokens, convert the clip with `cortex_training.media.video_as_frames` (install the `video` extra for OpenCV):
+
+```python
+from cortex_training.media import video_as_frames
+
+frames = video_as_frames(clip_bytes, tokenizer, num_frames=32)
+frames.input_ids  # per frame: "<{t:.1f} seconds>" tokens, then one 200054 per 40x40 tile
+frames.images     # each frame as PNG bytes, in order
+```
+
+It takes `num_frames` frames spread evenly over the clip (every frame of a shorter clip), and its `input_ids` equal
+the prompt token ids sampling returns for the same clip. A clip that does not decode raises `ValueError`.
+
 ## Exceptions
 
 `ChunkGroupError` and its subclasses `ChunkGroupRestartError` and
