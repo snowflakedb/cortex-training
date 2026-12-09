@@ -23,6 +23,7 @@ from recipes.logging import setup_logging
 from recipes.rl_quickstart.paint_with_code.probe import HPSv3Probe
 from recipes.rl_quickstart.paint_with_code.task import PaintTask
 from recipes.rl_quickstart.paint_with_code.task import group_advantages
+from recipes.rl_quickstart.paint_with_code.task import render_sketch
 from recipes.rl_quickstart.paint_with_code.task import setup_renderer
 from recipes.rl_quickstart.runner import job_body
 from recipes.rl_quickstart.runner import processing_block
@@ -278,12 +279,28 @@ def run(config: Config, task: PaintTask) -> None:
     ml_logger.close()
 
 
+def preflight(probe) -> None:
+    """Render and probe one sketch before any job is submitted, so a missing browser or probe
+    Python fails here instead of dropping every sample of a running job."""
+    from recipes.rl_quickstart.paint_with_code.bench_probe import BENCH_SKETCH
+
+    png, meta = render_sketch(BENCH_SKETCH)
+    if png is None:
+        raise SystemExit(f"the renderer cannot paint a known-good sketch: {meta}")
+    if probe(png) is None:
+        raise SystemExit(
+            "the HPSv3 probe failed (see the warning above); set PAINT_PROBE_PYTHON to a Python with hpsv3==1.0.0, "
+            "matplotlib and tensorboard"
+        )
+
+
 def main(config: Config) -> None:
     # The first live run: gates, length and HPSv3 on CPU; no pairwise judge, so its 0.60 weight scores 0.
     # npm-installs the pinned renderer packages into PAINT_RENDER_HOME unless they are there.
     setup_renderer()
     probe = HPSv3Probe(threads=config.probe_threads)
     try:
+        preflight(probe)
         run(config, PaintTask(probe=probe, render_workers=config.render_workers))
     finally:
         probe.close()

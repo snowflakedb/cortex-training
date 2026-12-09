@@ -583,3 +583,16 @@ def test_loop_builds_the_catalog_inkling_lora_job():
     assert subs["sampling"]["inference_config"]["n_gpus"] == 8
     assert subs["training"]["training_config"]["peft_config"]["r"] > 0
     assert (config.problems_per_batch, config.group_size) == (8, 8)
+
+
+def test_preflight_fails_fast_without_a_renderer_or_a_probe(monkeypatch):
+    pytest.importorskip("chz")
+    from recipes.rl_quickstart.paint_with_code import train
+
+    monkeypatch.setattr(train, "render_sketch", lambda code: (None, {"render": "unavailable"}))
+    with pytest.raises(SystemExit, match="renderer"):
+        train.preflight(lambda png: 0.0)
+    monkeypatch.setattr(train, "render_sketch", lambda code: (PAINTED, {"render": "ok"}))
+    with pytest.raises(SystemExit, match="PAINT_PROBE_PYTHON"):
+        train.preflight(lambda png: None)
+    train.preflight(lambda png: 0.0)
