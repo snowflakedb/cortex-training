@@ -125,6 +125,8 @@ models:
   - id: Qwen/Qwen4-35B-A3B
     training: false
     inference: true
+    examples:
+      - inference-endpoint
     last_validated: 2026-12-08
   - id: Qwen/Qwen3.8-27B
     training: true
