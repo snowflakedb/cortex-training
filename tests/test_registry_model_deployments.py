@@ -1219,7 +1219,7 @@ def test_cli_ctrl_c_during_registration_without_a_version_shows_the_default_vers
     )
 
     assert code == 130
-    assert json.loads(stdout)["version"] == registry._default_version_name("cp-1") == "CP_CP1"
+    assert json.loads(stdout)["version"] == registry.default_version_name("cp-1") == "CP_CP1"
 
 
 def test_create_help_covers_both_classes(capsys):

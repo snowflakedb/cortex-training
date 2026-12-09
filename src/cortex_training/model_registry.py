@@ -284,12 +284,3 @@ def default_model_name(job_id: str) -> str:
     """The model a registration names when given none: ``JOB_<job>``, hyphens removed, upper-cased."""
     return "JOB_" + job_id.replace("-", "").upper()
 
-
-def _default_version_name(checkpoint_id: str) -> str:
-    """The version a registration names when given none: ``CP_<checkpoint>``, as the server builds it.
-
-    Hyphens are removed and letters upper-cased; an ID that already starts with
-    ``cp_`` gets no second prefix, so ``cp_ep3`` becomes ``CP_EP3``.
-    """
-    checkpoint = checkpoint_id.replace("-", "").upper()
-    return checkpoint if checkpoint.startswith("CP_") else "CP_" + checkpoint

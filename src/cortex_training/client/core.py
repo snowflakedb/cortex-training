@@ -4879,7 +4879,7 @@ class CortexTrainingClient:
                     _registry.OUT_OPERATION: operation,
                     _registry.OUT_STATUS: _registry.OPERATION_RUNNING,
                     _registry.OUT_MODEL: target,
-                    _registry.OUT_VERSION: wanted or _registry._default_version_name(checkpoint_id),
+                    _registry.OUT_VERSION: wanted or _registry.default_version_name(checkpoint_id),
                 }
                 raise
         status = result[_registry.OUT_STATUS]
@@ -4900,7 +4900,7 @@ class CortexTrainingClient:
                     target,
                     job_id,
                     checkpoint_id,
-                    version=named or _registry._default_version_name(checkpoint_id),
+                    version=named or _registry.default_version_name(checkpoint_id),
                 )
             except Exception:  # noqa: BLE001 - the registration's own failure is the answer
                 logger.warning("could not check whether %s has a version from this checkpoint", target)
