@@ -21,7 +21,7 @@ models:
   - id: google/gemma-3-4b-it
     training: true
     inference: true
-    last_validated: null
+    last_validated: 2026-12-04
   - id: google/gemma-4-31B-it
     training: true
     inference: true
@@ -45,11 +45,11 @@ models:
   - id: google/medgemma-1.5-4b-it
     training: true
     inference: true
-    last_validated: 2026-10-15
+    last_validated: 2026-12-04
   - id: google/medgemma-4b-it
     training: true
     inference: true
-    last_validated: 2026-10-15
+    last_validated: 2026-12-04
   - id: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16
     training: true
     inference: true
