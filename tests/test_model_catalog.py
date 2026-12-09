@@ -89,8 +89,12 @@ EXPECTED_FILES = {
     "google/gemma-4-31B-it": _FULL_STANDARD_LONG,
     "google/medgemma-4b-it": _FULL_STANDARD_LONG,
     "google/medgemma-1.5-4b-it": _FULL_STANDARD_LONG,
-    "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
-    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
+    "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16": _TRAINABLE_LONG
+    + _TRAINABLE_STANDARD
+    + _b300(_TRAINABLE_LONG + _TRAINABLE_STANDARD),
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": _TRAINABLE_LONG
+    + _TRAINABLE_STANDARD
+    + _b300(_TRAINABLE_LONG + _TRAINABLE_STANDARD),
     "zai-org/GLM-5.3": ["standard/h200-inference-full", "long/h200-inference-full"],
     "zai-org/GLM-5.3-Flash": [
         "standard/h200-inference-full",
@@ -132,10 +136,10 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 23,
-        "files": 167,
-        "training": 80,
-        "inference": 87,
-        "rl": 78,
+        "files": 183,
+        "training": 88,
+        "inference": 95,
+        "rl": 86,
         "distillation": 1,
     }
 
@@ -270,6 +274,22 @@ def test_validation_dates_match_completed_live_smokes():
         ("Qwen/Qwen3.5-2B", "long/b300-training-lora"): "2026-12-04",
         ("Qwen/Qwen3.5-2B", "long/b300-inference-full"): "2026-12-04",
         ("Qwen/Qwen3.5-2B", "long/b300-inference-lora"): "2026-12-04",
+        ("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", "standard/h200-training-lora"): "2026-12-04",
+        ("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", "standard/h200-inference-lora"): "2026-12-04",
+        ("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", "standard/b300-training-lora"): "2026-12-04",
+        ("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", "standard/b300-inference-lora"): "2026-12-04",
+        ("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", "long/h200-training-lora"): "2026-12-04",
+        ("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", "long/h200-inference-lora"): "2026-12-04",
+        ("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", "long/b300-training-lora"): "2026-12-04",
+        ("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", "long/b300-inference-lora"): "2026-12-04",
+        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "standard/h200-training-lora"): "2026-12-04",
+        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "standard/h200-inference-lora"): "2026-12-04",
+        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "standard/b300-training-lora"): "2026-12-04",
+        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "standard/b300-inference-lora"): "2026-12-04",
+        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "long/h200-training-lora"): "2026-12-04",
+        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "long/h200-inference-lora"): "2026-12-04",
+        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "long/b300-training-lora"): "2026-12-04",
+        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "long/b300-inference-lora"): "2026-12-04",
     }
 
 
@@ -450,6 +470,24 @@ def test_qwen36_lora_uses_arctic_attention_targets(key):
     assert config["peft_config"]["target_modules"] == ["q_proj", "k_proj", "v_proj", "o_proj"]
     if "training" in key:
         assert config["model_provider"] == "arctic"
+
+
+@pytest.mark.parametrize(
+    "model_id",
+    ["nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"],
+)
+def test_nemotron_lora_files_add_an_attention_adapter_to_the_full_files(model_id):
+    for key in EXPECTED_FILES[model_id]:
+        if not key.endswith("-lora"):
+            continue
+        lora = _body(model_id, key)
+        full = _body(model_id, key.replace("-lora", "-full"))
+        config = _config(lora)
+        assert config.pop("peft_config")["target_modules"] == ["q_proj", "k_proj", "v_proj", "o_proj"]
+        if "training" in key:
+            assert config["optimizer"]["lr"] == 1e-4
+            config["optimizer"]["lr"] = _config(full)["optimizer"]["lr"]
+        assert lora == full, key
 
 
 def test_qwen36_long_training_uses_sequence_parallelism():
