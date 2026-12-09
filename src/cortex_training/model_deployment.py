@@ -77,6 +77,8 @@ SOURCE_TYPE_BASE_MODEL = "base_model"
 SOURCE_TYPE_CHECKPOINT = "checkpoint"
 SOURCE_TYPE_REGISTRY_MODEL = "registry_model"
 SOURCE_TYPES = (SOURCE_TYPE_BASE_MODEL, SOURCE_TYPE_CHECKPOINT, SOURCE_TYPE_REGISTRY_MODEL)
+# Weights imported from a stage. Only read back: this client doesn't create one.
+SOURCE_TYPE_EXTERNAL = "external"
 # Keys inside spec.inference.
 INFERENCE_MAX_SEQ_LEN = "max_seq_len"
 # Keys of the sampling sub-job the server stores for a deployment.
@@ -600,3 +602,26 @@ class ModelDeploymentSpec:
             },
             SPEC_INFERENCE: {INFERENCE_MAX_SEQ_LEN: self.max_seq_len},
         }
+
+
+def _check_gateway_option(spec: ModelDeploymentSpec, gateway: str | None) -> None:
+    """Refuse a gateway for a deployment that isn't ``PRODUCTION`` (raises ValueError)."""
+    if gateway is not None and spec.deployment_class != PRODUCTION_DEPLOYMENT_CLASS:
+        raise ValueError(f"gateway is only for {PRODUCTION_DEPLOYMENT_CLASS} deployments")
+
+
+def _check_registration_options(
+    spec: ModelDeploymentSpec, *, register: bool, model: str | None, version: str | None
+) -> None:
+    """Refuse register, model, or version when ``spec`` registers no checkpoint (raises ValueError)."""
+    registers = spec.source_type == SOURCE_TYPE_CHECKPOINT and (
+        register or spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS
+    )
+    if register and not registers:
+        raise ValueError("register needs a spec whose source.type is 'checkpoint'")
+    if (model is not None or version is not None) and not registers:
+        raise ValueError(
+            "model and version name the version a checkpoint is registered as, so they need a "
+            f"'checkpoint' source that is registered: a {PRODUCTION_DEPLOYMENT_CLASS} deployment, "
+            "or register"
+        )

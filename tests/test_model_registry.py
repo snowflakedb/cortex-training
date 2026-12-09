@@ -81,6 +81,14 @@ def test_default_model_name_drops_hyphens_and_upper_cases():
     assert registry.default_model_name(JOB_ID) == "JOB_12345678123442348234123456789ABC"
 
 
+@pytest.mark.parametrize(
+    ("checkpoint", "version"),
+    [("cp-1", "CP_CP1"), ("cp_ep3", "CP_EP3"), ("CP_EP3", "CP_EP3"), ("ep-3", "CP_EP3"), ("step_10", "CP_STEP_10")],
+)
+def test_default_version_name_matches_the_server_rule(checkpoint, version):
+    assert registry._default_version_name(checkpoint) == version
+
+
 # ---------------------------------------------------------------- client
 
 

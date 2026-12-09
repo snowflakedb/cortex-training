@@ -119,6 +119,7 @@ from cortex_training.model_deployment import DEPLOYMENT_GPUS_PER_REPLICA
 from cortex_training.model_deployment import DEPLOYMENT_GPU_TYPE
 from cortex_training.model_deployment import DEPLOYMENT_MIN_REPLICAS
 from cortex_training.model_deployment import DEPLOYMENT_STATUSES
+from cortex_training.model_deployment import DEPLOYMENT_NAME_RE
 from cortex_training.model_deployment import DEPLOYMENT_STATUSES_WITHOUT_ENDPOINT
 from cortex_training.model_deployment import DEPLOYMENT_STATUS_DROPPED
 from cortex_training.model_deployment import DEPLOYMENT_STATUS_DROPPING
@@ -143,6 +144,8 @@ from cortex_training.model_deployment import MODEL_DEPLOYMENT_CLASSES
 from cortex_training.model_deployment import PRODUCTION_DEPLOYMENT_CLASS
 from cortex_training.model_deployment import MODEL_DEPLOYMENT_ID_PREFIX
 from cortex_training.model_deployment import ModelDeploymentSpec
+from cortex_training.model_deployment import _check_registration_options
+from cortex_training.model_deployment import _check_gateway_option
 from cortex_training.model_deployment import OUT_BASE_URL
 from cortex_training.model_deployment import OUT_CREATED_AT
 from cortex_training.model_deployment import OUT_CREATOR
@@ -174,6 +177,7 @@ from cortex_training.model_deployment import SOURCE_MODEL
 from cortex_training.model_deployment import SOURCE_TYPE
 from cortex_training.model_deployment import SOURCE_TYPE_BASE_MODEL
 from cortex_training.model_deployment import SOURCE_TYPE_CHECKPOINT
+from cortex_training.model_deployment import SOURCE_TYPE_EXTERNAL
 from cortex_training.model_deployment import SOURCE_TYPE_REGISTRY_MODEL
 from cortex_training.model_deployment import WIRE_MODEL_REGISTRY
 from cortex_training.model_deployment import SPEC_DEPLOYMENT
@@ -1977,7 +1981,7 @@ def _model_deployment_metadata(
         model_source = {SOURCE_TYPE: SOURCE_TYPE_REGISTRY_MODEL, SOURCE_MODEL: model_name}
     elif isinstance(checkpoint, dict) and checkpoint.get("is_external") is True:
         # Weights imported from a stage: the stage path is not echoed back.
-        model_source = {SOURCE_TYPE: "external", SOURCE_MODEL: model_name}
+        model_source = {SOURCE_TYPE: SOURCE_TYPE_EXTERNAL, SOURCE_MODEL: model_name}
     elif isinstance(checkpoint, dict):
         # A checkpoint source needs both IDs as non-empty strings.
         for key in (WIRE_SOURCE_JOB_ID, WIRE_CHECKPOINT_ID):
@@ -2061,8 +2065,13 @@ def _model_deployment_metadata(
             result[OUT_STATUS_REASON] = reason
         if reason_details:
             result[OUT_STATUS_DETAILS] = reason_details
-    # A deployment that has failed or is being dropped no longer serves.
-    if base_url is not None and deployment_status not in DEPLOYMENT_STATUSES_WITHOUT_ENDPOINT:
+    # A deployment that has failed or is being dropped no longer serves. The
+    # schema route doesn't serve a PRODUCTION deployment: AI Gateway does.
+    if (
+        base_url is not None
+        and deployment_status not in DEPLOYMENT_STATUSES_WITHOUT_ENDPOINT
+        and result[OUT_DEPLOYMENT_CLASS] != PRODUCTION_DEPLOYMENT_CLASS
+    ):
         result[OUT_BASE_URL] = base_url
     return result
 
@@ -2140,9 +2149,8 @@ def _pending_model_deployment_metadata(
     }
 
 
-# The part of a PRODUCTION deployment's address the client cannot know: which
-# AI Gateway the customer calls it through.
-_AI_GATEWAY_PLACEHOLDER = "<your AI Gateway>"
+# How to call a PRODUCTION deployment when the client doesn't know which AI
+# Gateway the customer calls it through.
 _AI_GATEWAY_NOTE = (
     "Call this deployment through an AI Gateway that allows it, with model set as shown. "
     "Run SHOW AI GATEWAYS; the base_url column is your gateway's address. Add /v1 to it."
@@ -2178,6 +2186,8 @@ def _model_deployment_description(
             OUT_STATUS_DETAILS,
             OUT_FAILURE,
             OUT_BASE_URL,
+            OUT_MODEL,
+            OUT_NOTE,
         )
         if key in metadata
     }
@@ -2199,6 +2209,24 @@ def _model_deployment_description(
         SPEC_INFERENCE: {INFERENCE_MAX_SEQ_LEN: metadata[OUT_MAX_SEQ_LEN]},
     }
     return result
+
+
+# Refusals of a deployment create that the same request meets again: a feature
+# that is off for the account (517600), a deployment the service can't run
+# (517604 with HTTP 400), and a name already taken (HTTP 409, 517602).
+_FEATURE_DISABLED_CODE = "517600"
+_SERVICE_REFUSED_CODE = "517604"
+
+
+def _is_final_deployment_refusal(response: requests.Response | None) -> bool:
+    """Whether sending the same deployment create again would be refused the same way."""
+    status = getattr(response, "status_code", None)
+    code = _response_error_code(response)
+    return (
+        code == _FEATURE_DISABLED_CODE
+        or (code == _SERVICE_REFUSED_CODE and status == 400)
+        or (code == _errors.INVALID_REQUEST_CODE and status == 409)
+    )
 
 
 def _sanitized_model_deployment_request_error(
@@ -4127,18 +4155,22 @@ class CortexTrainingClient:
             The deployment's metadata, including deployment, status, model_source,
             replicas, gpus_per_replica, and base_url. A PRODUCTION deployment is
             called through an AI Gateway instead: its model is the deployment's
-            fully qualified name, and its base_url is the gateway's address, or
-            has a placeholder for the gateway when gateway is not given. note
-            says how to call it.
+            fully qualified name, and note says how to call it. Its base_url is
+            the gateway's address, and is left out when gateway isn't given.
 
         Raises:
             ValueError: If the spec isn't valid, register is used with a source
-                other than a checkpoint, the source job has no model name, gateway
-                is given for an EVALUATION deployment, or the gateway is not
-                visible to the current role.
+                other than a checkpoint, model or version is given when no
+                checkpoint is registered, the source job has no model name, gateway
+                is given for an EVALUATION deployment, the gateway is not visible
+                to the current role, or a PRODUCTION checkpoint deployment's name
+                is already used by a deployment the current role can see.
             RuntimeError: If registration or deployment creation fails. When the
                 deployment request fails after a registration, the message names
-                the registered model and version, which another call reuses.
+                the registered model and version. It also says another call reuses
+                them, unless the refusal would happen again: the feature is off for
+                the account, the service can't run the deployment, or the name is
+                taken.
             TimeoutError: If the registration wait times out. Registration
                 keeps running.
         """  # noqa: DOC501 - raised through _sanitized_model_deployment_request_error, which returns it
@@ -4150,10 +4182,10 @@ class CortexTrainingClient:
         spec = ModelDeploymentSpec.from_dict(
             dict(raw_spec) if isinstance(raw_spec, Mapping) else raw_spec
         )
+        _check_registration_options(spec, register=register, model=model, version=version)
         gateway_url = None
+        _check_gateway_option(spec, gateway)
         if gateway is not None:
-            if spec.deployment_class != PRODUCTION_DEPLOYMENT_CLASS:
-                raise ValueError(f"gateway is only for {PRODUCTION_DEPLOYMENT_CLASS} deployments")
             # Before anything is registered or created, so a wrong name costs nothing.
             gateway_url = self._ai_gateway_base_url(gateway)
         # Names the registered version once a checkpoint source is registered.
@@ -4161,6 +4193,9 @@ class CortexTrainingClient:
         if spec.source_type == SOURCE_TYPE_CHECKPOINT and (
             register or spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS
         ):
+            if spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS:
+                # Before the registration wait, so a taken name costs nothing.
+                self._check_production_name_is_free(spec.deployment_name)
             registered_model, registered_version = self.register_checkpoint_for_deployment(
                 spec.source_job_id,
                 spec.checkpoint_id,
@@ -4180,8 +4215,6 @@ class CortexTrainingClient:
                 source_job_id=None,
                 checkpoint_id=None,
             )
-        elif register:
-            raise ValueError("register needs a spec whose source.type is 'checkpoint'")
         try:
             if spec.source_type == SOURCE_TYPE_REGISTRY_MODEL:
                 # Only the deployments route serves a registered version; send the
@@ -4203,7 +4236,9 @@ class CortexTrainingClient:
                     spec, deployment_id, self.model_deployment_base_url
                 )
                 if spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS:
-                    # The response names the deployment as stored; the spec's name is the fallback.
+                    # The schema route doesn't serve PRODUCTION. The response names the
+                    # deployment as stored; the spec's name is the fallback.
+                    metadata.pop(OUT_BASE_URL, None)
                     metadata.update(
                         self._production_endpoint(
                             response.get("name") or spec.deployment_name, gateway, gateway_url
@@ -4218,11 +4253,11 @@ class CortexTrainingClient:
         except requests.exceptions.RequestException as exc:
             error = _sanitized_model_deployment_request_error(exc, None)
             if registered_note is not None:
-                # The version stays registered; creating the deployment again reuses it.
-                error.args = (
-                    f"{error.args[0]}\n{registered_note}; creating the deployment again reuses it",
-                    *error.args[1:],
-                )
+                # The version stays registered; creating the deployment again reuses it,
+                # unless the service refused for a reason sending it again can't fix.
+                if not _is_final_deployment_refusal(exc.response):
+                    registered_note += "; creating the deployment again reuses it"
+                error.args = (f"{error.args[0]}\n{registered_note}", *error.args[1:])
             raise error from exc
         deployment_id = _deployment_id_from_job_id(response.get(JOB_FIELD_JOB_ID))
         return _pending_model_deployment_metadata(
@@ -4235,18 +4270,14 @@ class CortexTrainingClient:
         """Where a PRODUCTION deployment named ``name`` is called, and the model to send.
 
         An unquoted name is stored upper-cased, so the model is written that way.
-        Without a gateway, the base_url has a placeholder for the gateway's name.
+        Without a gateway, there is no base_url: the note says how to find it.
 
         Returns:
-            The model, base_url, and note that create returns for the deployment.
+            The model and note, plus the gateway's base_url when gateway_url is given.
         """
         model = _registry.qualify_model_name(name.upper(), self.database, self.schema)
         if gateway_url is None:
-            return {
-                OUT_MODEL: model,
-                OUT_BASE_URL: f"{self.base_url}/api/v2/aigateways/{_AI_GATEWAY_PLACEHOLDER}/v1",
-                OUT_NOTE: _AI_GATEWAY_NOTE,
-            }
+            return {OUT_MODEL: model, OUT_NOTE: _AI_GATEWAY_NOTE}
         return {
             OUT_MODEL: model,
             OUT_BASE_URL: f"{gateway_url.rstrip('/')}/v1",
@@ -4260,13 +4291,46 @@ class CortexTrainingClient:
             ValueError: If ``gateway`` is not one SQL identifier, or no AI Gateway
                 of that name is visible to the current role.
         """
-        wanted = _registry.unquote_identifier(_registry.require_version_name(gateway))
+        try:
+            wanted = _registry.unquote_identifier(_registry.require_version_name(gateway))
+        except ValueError:
+            raise ValueError(f"not an AI Gateway name: {gateway!r}") from None
         for row in self._sql_rows("SHOW AI GATEWAYS"):
             if row.get("name") == wanted and row.get("base_url"):
                 return str(row["base_url"])
         raise ValueError(
             f"AI Gateway {gateway} not found, or not visible to the current role. "
             "Run SHOW AI GATEWAYS; the base_url column is your gateway's address."
+        )
+
+    def _check_production_name_is_free(self, name: str) -> None:
+        """Refuse a PRODUCTION deployment name that a deployment in this schema already has.
+
+        A name whose deployment the current role can't see reads as free.
+
+        Raises:
+            ValueError: If a deployment of that name is visible to the current role.
+            HTTPError: If the lookup fails other than with a 404.
+        """
+        try:
+            found = self._send(
+                "GET",
+                f"{self._prefix}/deployments/{quote(name, safe='$')}",
+                retry_on=_is_transient_unless_job_not_found,
+            )
+        except requests.HTTPError as exc:
+            if getattr(exc.response, "status_code", None) == 404:
+                return
+            raise
+        existing = found.json() if found.content else {}
+        existing = existing if isinstance(existing, dict) else {}
+        shown = existing.get("name") or name
+        deployment = existing.get("model_id")
+        raise ValueError(
+            f"model deployment {shown}"
+            + (f" ({deployment})" if isinstance(deployment, str) and deployment else "")
+            + f" already exists in {self.database}.{self.schema}: choose another "
+            "deployment.name, or drop that deployment first"
         )
 
     def _checkpoint_source_model_name(self, job_id: str) -> str:
@@ -4786,8 +4850,9 @@ class CortexTrainingClient:
         Raises:
             RuntimeError: If registration fails or is canceled, or if the version
                 isn't one registered from this checkpoint once registration finishes.
-                A failed registration whose version this checkpoint made anyway,
-                such as one that lost a race to a rerun, doesn't raise.
+                A registration that lost a race (error 002002 or 092917) doesn't
+                raise when the version it asked for, by name or the default
+                CP_<checkpoint>, is one this checkpoint made.
             TimeoutError: If the registration wait times out. Registration
                 keeps running.
             KeyboardInterrupt: If the wait is interrupted. Registration keeps
@@ -4814,7 +4879,7 @@ class CortexTrainingClient:
                     _registry.OUT_OPERATION: operation,
                     _registry.OUT_STATUS: _registry.OPERATION_RUNNING,
                     _registry.OUT_MODEL: target,
-                    _registry.OUT_VERSION: wanted,
+                    _registry.OUT_VERSION: wanted or _registry._default_version_name(checkpoint_id),
                 }
                 raise
         status = result[_registry.OUT_STATUS]
@@ -4823,11 +4888,20 @@ class CortexTrainingClient:
         found = None
         if finished:
             found = self.find_registered_version(target, job_id, checkpoint_id, version=named)
-        elif status == _registry.OPERATION_FAILED:
+        elif status == _registry.OPERATION_FAILED and any(
+            code in (result.get(_registry.OUT_ERROR) or "") for code in _registry.LOST_RACE_ERROR_CODES
+        ):
             # A registration that lost a race to another registration of this checkpoint fails,
             # but the version it asked for exists and is this checkpoint's, so it is deployed.
+            # Only that exact version counts: an older version of this checkpoint must not hide
+            # a real failure. Any other failure is raised as it is.
             try:
-                found = self.find_registered_version(target, job_id, checkpoint_id, version=named)
+                found = self.find_registered_version(
+                    target,
+                    job_id,
+                    checkpoint_id,
+                    version=named or _registry._default_version_name(checkpoint_id),
+                )
             except Exception:  # noqa: BLE001 - the registration's own failure is the answer
                 logger.warning("could not check whether %s has a version from this checkpoint", target)
         if found is None and not finished:
@@ -5027,8 +5101,9 @@ class CortexTrainingClient:
 
         The metadata includes `deployment`, `status`, `model_source`, and the capacity fields.
         `base_url` is included unless the deployment is `FAILED`, `DROPPING`, `DROPPED`, or
-        `TERMINATED`. `failure` is included for a `FAILED` or `TERMINATED` deployment only when
-        the service gives a reason. `gpu_type` is `None` when the service doesn't report the
+        `TERMINATED`, or it's a `PRODUCTION` deployment, which is called through an AI Gateway.
+        `failure` is included for a `FAILED` or `TERMINATED` deployment only when the service
+        gives a reason. `gpu_type` is `None` when the service doesn't report the
         hardware. A checkpoint deployment currently reads back with a `base_model`
         `model_source`, because the service doesn't report the checkpoint yet.
 
@@ -5057,7 +5132,10 @@ class CortexTrainingClient:
         valid input for `create_model_deployment`. A checkpoint deployment currently reads back
         with a `base_model` source, because the service doesn't report the checkpoint yet.
         `spec.deployment.gpu_type` is `None` when the service doesn't report the hardware, and
-        `failure` is present only when the service gives a reason.
+        `failure` is present only when the service gives a reason. A `PRODUCTION` deployment has
+        no `base_url`, since it's called through an AI Gateway: while it can serve, `model` is its
+        fully qualified name and `note` says how to call it. Both are left out when its name
+        can't be read.
 
         Args:
             deployment_id: The deployment ID, in the form `sf-ct-<UUID>`.
@@ -5071,11 +5149,34 @@ class CortexTrainingClient:
             RuntimeError: If a request fails, including when the deployment isn't found. The
                 message keeps the service's error code and message.
         """
+        metadata = self.get_model_deployment(deployment_id)
+        if (
+            metadata[OUT_DEPLOYMENT_CLASS] == PRODUCTION_DEPLOYMENT_CLASS
+            and metadata[OUT_STATUS] not in DEPLOYMENT_STATUSES_WITHOUT_ENDPOINT
+        ):
+            name = self._production_deployment_name(deployment_id)
+            if name is not None:
+                metadata.update(self._production_endpoint(name))
         return _model_deployment_description(
-            self.get_model_deployment(deployment_id),
+            metadata,
             database=self.database,
             schema=self.schema,
         )
+
+    def _production_deployment_name(self, deployment_id: str) -> str | None:
+        """The name a PRODUCTION deployment was created with, or None if it can't be read."""
+        try:
+            name = self._send(
+                "GET",
+                f"{self._prefix}/deployments/{deployment_id}",
+                retry_on=_is_transient_unless_job_not_found,
+            ).json().get("name")
+        except (requests.exceptions.RequestException, ValueError, AttributeError):
+            # The name only adds the model to call; describe still shows the rest.
+            logger.warning("could not read the name of model deployment %s", deployment_id)
+            return None
+        # The service stores only unquoted identifiers; anything else is not used.
+        return name if isinstance(name, str) and DEPLOYMENT_NAME_RE.fullmatch(name) else None
 
     @_model_deployment_operation
     def wait_for_model_deployment(self, deployment_id: str) -> dict[str, Any]:
@@ -5092,7 +5193,7 @@ class CortexTrainingClient:
             deployment_id: The deployment ID, in the form `sf-ct-<UUID>`.
 
         Returns:
-            The deployment's metadata, including `base_url`.
+            The deployment's metadata, including `base_url` unless it's a `PRODUCTION` deployment.
 
         Raises:
             ValueError: If `deployment_id` isn't an `sf-ct-<UUID>` ID with a lowercase UUID, or
@@ -5147,36 +5248,60 @@ class CortexTrainingClient:
             metadata,
         )
 
-    @_model_deployment_operation
     def drop_model_deployment(self, deployment_id: str) -> dict[str, Any]:
         """Drop a deployment and release its GPUs.
 
         Dropping is safe to retry: a deployment that's already `DROPPING` or `DROPPED` is
         reported as dropped. A `FAILED` or `TERMINATED` deployment holds no GPUs and can't be
         dropped, so the call returns `{"dropped": False, "status": ...}` instead of raising an
-        error. A deployment that no longer exists is reported as dropped.
+        error. When the deployment can't be read, the drop is still sent: the current role
+        might own the deployment without being able to read it. It's reported as dropped only
+        when the service accepts the drop.
+
+        A `PRODUCTION` deployment can also be named by its name, such as `SUPPORT_BOT`. The
+        service then finds it through its MODEL DEPLOYMENT, so a role that owns the MODEL
+        DEPLOYMENT can drop it without seeing its job.
 
         Args:
-            deployment_id: The deployment ID, in the form `sf-ct-<UUID>`.
+            deployment_id: The deployment ID, in the form `sf-ct-<UUID>`, or the name of a
+                `PRODUCTION` deployment.
 
         Returns:
-            A dictionary with the `deployment` ID and `dropped`, which is `True` when the
-                deployment is dropped or being dropped.
+            A dictionary with the `deployment` ID or name as given and `dropped`, which is
+                `True` when the deployment is dropped or being dropped.
 
         Raises:
-            ValueError: If `deployment_id` isn't an `sf-ct-<UUID>` ID with a lowercase UUID, or
-                it isn't a model deployment.
-            RuntimeError: If a request fails, other than for a deployment that no longer exists.
-                The message keeps the service's error code and message. For a `PRODUCTION`
-                deployment that can't be found or that the current role doesn't own, it says so.
+            ValueError: If `deployment_id` is neither a deployment name nor an `sf-ct-<UUID>`
+                ID with a lowercase UUID, or it isn't a model deployment.
+            RuntimeError: If a request fails. The message keeps the service's error code and
+                message. For a deployment that can't be found, or a `PRODUCTION` deployment that
+                the current role doesn't own, it says so.
+        """  # noqa: DOC501 - raised through _sanitized_model_deployment_request_error, which returns it
+        if isinstance(deployment_id, str) and DEPLOYMENT_NAME_RE.fullmatch(deployment_id):
+            try:
+                return self._delete_deployment(deployment_id)
+            except requests.exceptions.RequestException as exc:
+                raise _sanitized_model_deployment_request_error(
+                    exc, deployment_id, scope=f"{self.database}.{self.schema}"
+                ) from exc
+        return self._drop_model_deployment_by_id(deployment_id)
+
+    @_model_deployment_operation
+    def _drop_model_deployment_by_id(self, deployment_id: str) -> dict[str, Any]:
+        """Drop the deployment with this `sf-ct-<UUID>` ID (see `drop_model_deployment`).
+
+        Returns:
+            The drop result.
         """  # noqa: DOC501 - the decorator turns the HTTPError raised here into the RuntimeError
         job_id = _job_id_from_deployment_id(deployment_id)
         try:
             job = self._get_model_deployment_job(job_id)
         except requests.HTTPError as exc:
-            if _is_job_not_found_response(exc.response):
-                return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: True}
-            raise
+            if not _is_job_not_found_response(exc.response):
+                raise
+            # A role can own a PRODUCTION deployment's MODEL DEPLOYMENT without
+            # seeing its job, so the deployments route is asked to end it anyway.
+            return self._delete_deployment(deployment_id)
         status = _model_deployment_status(job)
         sub_job = _model_deployment_sub_job(job) or {}
         if (sub_job.get(WIRE_INFERENCE_CONFIG) or {}).get(
@@ -5184,23 +5309,34 @@ class CortexTrainingClient:
         ) == PRODUCTION_DEPLOYMENT_CLASS:
             # Only the deployments route ends a PRODUCTION deployment. Send it
             # whatever the status: a failed or ended one still blocks its model's drop.
-            try:
-                self._send("DELETE", f"{self._prefix}/deployments/{deployment_id}")
-            except requests.HTTPError as exc:
-                if getattr(exc.response, "status_code", None) != 404:
-                    raise
-                # The service answers 404 alike for a deployment that's gone and for one
-                # whose record the current role may not drop.
-                raise RuntimeError(
-                    f"model deployment {deployment_id} was not found in "
-                    f"{self.database}.{self.schema}, or the current role does not own it: "
-                    "dropping a PRODUCTION deployment needs OWNERSHIP of its MODEL DEPLOYMENT"
-                ) from exc
-            return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: True}
+            return self._delete_deployment(deployment_id)
         if status in {DEPLOYMENT_STATUS_FAILED, DEPLOYMENT_STATUS_TERMINATED}:
             return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: False, OUT_STATUS: status}
         if status not in {DEPLOYMENT_STATUS_DROPPING, DEPLOYMENT_STATUS_DROPPED}:
             self.cancel_job(job_id)
+        return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: True}
+
+    def _delete_deployment(self, deployment_id: str) -> dict[str, Any]:
+        """End a deployment, named by its ID or its name, through the deployments route.
+
+        Returns:
+            The drop result, with dropped true.
+
+        Raises:
+            RuntimeError: If the service answers 404, which it does alike for a
+                deployment that's gone and for one the current role may not drop.
+            HTTPError: If the service refuses the drop for another reason.
+        """
+        try:
+            self._send("DELETE", f"{self._prefix}/deployments/{deployment_id}")
+        except requests.HTTPError as exc:
+            if getattr(exc.response, "status_code", None) != 404:
+                raise
+            raise RuntimeError(
+                f"model deployment {deployment_id} was not found in "
+                f"{self.database}.{self.schema}, or the current role does not own it: "
+                "dropping a PRODUCTION deployment needs OWNERSHIP of its MODEL DEPLOYMENT"
+            ) from exc
         return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: True}
 
     def iter_jobs(

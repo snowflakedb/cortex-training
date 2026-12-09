@@ -631,13 +631,15 @@ def test_drop_rejects_non_deployment_job():
     instance.cancel_job.assert_not_called()
 
 
-def test_drop_is_idempotent_when_direct_get_says_job_not_found():
+def test_drop_sends_the_delete_when_direct_get_says_job_not_found():
+    """The role may own the deployment's record without seeing its job."""
     instance = client()
     response = _server_error_response(404, {"code": "517601"})
     instance.get_job = MagicMock(
         side_effect=requests.exceptions.HTTPError(response=response)
     )
     instance.cancel_job = MagicMock()
+    instance._send = MagicMock()
 
     assert instance.drop_model_deployment(DEPLOYMENT_ID) == {
         "deployment": DEPLOYMENT_ID,
@@ -645,6 +647,9 @@ def test_drop_is_idempotent_when_direct_get_says_job_not_found():
     }
     instance.get_job.assert_called_once_with(
         JOB_ID, _retry_on=client_module._is_transient_unless_job_not_found
+    )
+    instance._send.assert_called_once_with(
+        "DELETE", f"{instance._prefix}/deployments/{DEPLOYMENT_ID}"
     )
     instance.cancel_job.assert_not_called()
 
@@ -1489,6 +1494,7 @@ def test_drop_of_missing_deployment_makes_one_lookup(monkeypatch):
         404,
         {"code": "517601", "message": f"Training job {JOB_ID} not found in SCH"},
     )
+    instance._session.delete.return_value = _server_error_response(200, {})
     instance.cancel_job = MagicMock()
 
     assert instance.drop_model_deployment(DEPLOYMENT_ID) == {
@@ -1496,6 +1502,7 @@ def test_drop_of_missing_deployment_makes_one_lookup(monkeypatch):
         "dropped": True,
     }
     assert instance._session.get.call_count == 1
+    instance._session.delete.assert_called_once()
     instance.cancel_job.assert_not_called()
 
 

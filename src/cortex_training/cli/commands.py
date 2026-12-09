@@ -40,6 +40,7 @@ from typing import TextIO
 from cortex_training._job_config import CATALOG_CONTEXTS
 from cortex_training._job_config import CATALOG_HARDWARE
 from cortex_training._job_config import make_catalog_config
+from cortex_training.model_deployment import DEPLOYMENT_STATUSES_WITHOUT_ENDPOINT
 from cortex_training.model_deployment import OUT_BASE_URL
 from cortex_training.model_deployment import OUT_DEPLOYMENT
 from cortex_training.model_deployment import OUT_FAILURE
@@ -47,6 +48,8 @@ from cortex_training.model_deployment import OUT_MODEL
 from cortex_training.model_deployment import OUT_NOTE
 from cortex_training.model_deployment import OUT_STATUS
 from cortex_training.model_deployment import ModelDeploymentSpec
+from cortex_training.model_deployment import _check_gateway_option
+from cortex_training.model_deployment import _check_registration_options
 
 logger = logging.getLogger(__name__)
 
@@ -340,13 +343,12 @@ def _add_model_deployment_common_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_model_deployment_positional_arg(parser: argparse.ArgumentParser) -> None:
+def _add_model_deployment_positional_arg(
+    parser: argparse.ArgumentParser,
+    help_text: str = "The deployment (currently an sf-ct-<UUID> ID).",
+) -> None:
     """Add the ``DEPLOYMENT`` positional argument naming one model deployment."""
-    parser.add_argument(
-        "deployment",
-        metavar="DEPLOYMENT",
-        help="The deployment (currently an sf-ct-<UUID> ID).",
-    )
+    parser.add_argument("deployment", metavar="DEPLOYMENT", help=help_text)
 
 
 def _add_model_deployment_timeout_arg(parser: argparse.ArgumentParser) -> None:
@@ -983,7 +985,7 @@ def build_parser(
 
     model_deployment = subparsers.add_parser(
         "model-deployment",
-        help="Create and manage OpenAI-compatible evaluation deployments.",
+        help="Create and manage EVALUATION and PRODUCTION model deployments.",
     )
     deployment_commands = model_deployment.add_subparsers(
         dest="model_deployment_command", required=True
@@ -993,8 +995,8 @@ def build_parser(
         "create",
         help="Create a deployment from a base model, checkpoint, or registered version.",
         description=(
-            "Create an evaluation deployment. Checkpoint sources must name a "
-            "completed Cortex Training weights-only checkpoint."
+            "Create an EVALUATION or PRODUCTION deployment. Checkpoint sources must "
+            "name a completed Cortex Training weights-only checkpoint."
         ),
         epilog=_MODEL_DEPLOYMENT_SPEC_EXAMPLE,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1119,7 +1121,10 @@ def build_parser(
         "drop", help="Drop one model deployment. Safe to retry."
     )
     _add_model_deployment_common_args(deployment_drop)
-    _add_model_deployment_positional_arg(deployment_drop)
+    _add_model_deployment_positional_arg(
+        deployment_drop,
+        help_text="The deployment: an sf-ct-<UUID> ID, or the name of a PRODUCTION deployment.",
+    )
 
     _add_model_parsers(subparsers)
 
@@ -2663,13 +2668,14 @@ def _model_deployment_summary(metadata: dict) -> dict:
 def _with_gateway_endpoint(metadata: dict, created: dict) -> dict:
     """``metadata`` read back, with the AI Gateway endpoint ``create`` gave a PRODUCTION deployment.
 
-    A read-back knows only the schema route, which doesn't serve PRODUCTION. The
-    gateway address replaces its base URL only while the deployment has one.
+    A read-back has no base URL for PRODUCTION. The gateway address from
+    ``--gateway``, if any, is shown only while the deployment can serve.
     """
     if OUT_MODEL not in created:
         return metadata
     merged = {**metadata, OUT_MODEL: created[OUT_MODEL], OUT_NOTE: created[OUT_NOTE]}
-    if OUT_BASE_URL in metadata:
+    merged.pop(OUT_BASE_URL, None)
+    if OUT_BASE_URL in created and metadata.get(OUT_STATUS) not in DEPLOYMENT_STATUSES_WITHOUT_ENDPOINT:
         merged[OUT_BASE_URL] = created[OUT_BASE_URL]
     return merged
 
@@ -2689,6 +2695,15 @@ def _cmd_model_deployment_create(
     raw_spec = _read_json_object(args.spec_file, stdin)
     if args.dry_run:
         spec = ModelDeploymentSpec.from_dict(raw_spec)
+        # The same refusals the real run gives, so a dry run accepts only what create does.
+        # The gateway's name is only checked for its class: a dry run sends no request.
+        _check_registration_options(
+            spec,
+            register=args.register,
+            model=args.model or None,
+            version=args.model_version or None,
+        )
+        _check_gateway_option(spec, args.gateway or None)
         _print_json(spec.to_public_spec(), stdout, compact=args.compact)
         return 0
     registration = {

@@ -408,7 +408,12 @@ def test_single_deployment_commands_name_the_positional_deployment(command, caps
     help_text = capsys.readouterr().out
     assert "DEPLOYMENT" in help_text
     assert "DEPLOYMENT_ID" not in help_text
-    assert "The deployment (currently an sf-ct-<UUID> ID)." in " ".join(help_text.split())
+    expected = (
+        "The deployment: an sf-ct-<UUID> ID, or the name of a PRODUCTION deployment."
+        if command == "drop"
+        else "The deployment (currently an sf-ct-<UUID> ID)."
+    )
+    assert expected in " ".join(help_text.split())
 
 
 def test_poll_timeout_has_help_text(capsys):
@@ -528,6 +533,16 @@ def test_wait_and_drop_pass_only_opaque_ids_to_client():
         "deployment": DEPLOYMENT_ID,
         "dropped": True,
     }
+
+
+def test_drop_passes_a_deployment_name_to_client():
+    client = DeploymentClient()
+
+    result, stdout, _ = run_cli(client, "model-deployment", "drop", "SUPPORT_BOT", "--database", "DB")
+
+    assert result == 0
+    assert client.dropped_job_id == "SUPPORT_BOT"
+    assert json.loads(stdout)["deployment"] == "SUPPORT_BOT"
 
 
 def test_drop_of_a_failed_deployment_prints_not_dropped_and_exits_zero():

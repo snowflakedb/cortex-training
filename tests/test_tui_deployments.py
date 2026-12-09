@@ -149,6 +149,14 @@ def test_a_deployment_s_count_and_sub_job_say_its_status_as_its_row_does():
         assert screen._set_waiting.call_args.args[1].endswith(f"once it is {then}")
 
 
+def test_preview_of_a_production_deployment_shows_no_schema_address_or_call_as():
+    """A PRODUCTION deployment is called through an AI Gateway, not the schema route."""
+    facts = dict(v.preview_facts(_deployment(job_id=UUID, cls="PRODUCTION"), NOW, base_url="https://HOST/x/inference/v1"))
+    assert facts["Class"] == "PRODUCTION"
+    assert "Base URL" not in facts
+    assert "Call as" not in facts
+
+
 def test_preview_facts_of_a_deployment():
     facts = dict(v.preview_facts(_deployment(job_id=UUID), NOW, base_url="https://HOST/x/inference/v1"))
     assert facts["Type"] == "deployment"

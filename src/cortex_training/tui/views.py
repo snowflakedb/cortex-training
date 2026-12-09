@@ -43,6 +43,7 @@ from cortex_training.client.core import _model_deployment_status
 from cortex_training.client.core import _model_deployment_sub_job
 from cortex_training.client.core import create_job_body_from_job
 from cortex_training.model_deployment import DEPLOYMENT_STATUSES_WITHOUT_ENDPOINT
+from cortex_training.model_deployment import PRODUCTION_DEPLOYMENT_CLASS
 from cortex_training.model_deployment import WIRE_DEPLOYMENT_CLASS
 from cortex_training.model_deployment import WIRE_INFERENCE_CONFIG
 from cortex_training.model_deployment import WIRE_NUM_REPLICAS
@@ -391,7 +392,8 @@ def deployment_facts(job: dict) -> list:
     cfg = _model_deployment_sub_job(job)[WIRE_INFERENCE_CONFIG]
     replicas = _as_float(cfg.get(WIRE_NUM_REPLICAS))
     idle = _as_float(job.get("idle_timeout_seconds"))
-    call_as = _call_as(job)
+    # A PRODUCTION deployment is called by its name through an AI Gateway, not by this ID.
+    call_as = _call_as(job) if deployment_class(job) != PRODUCTION_DEPLOYMENT_CLASS else None
     return [
         ("Class", deployment_class(job)),
         ("Replicas", str(int(replicas)) if replicas is not None else "—"),
@@ -606,8 +608,12 @@ def preview_facts(job: dict, now: datetime, *, base_url: str = "") -> list:
         *([("Schema", location)] if location else []),
     ]
     if is_deployment(job):
-        # The CLI's rule: a deployment that failed or is being dropped no longer serves.
-        serves = _model_deployment_status(job) not in DEPLOYMENT_STATUSES_WITHOUT_ENDPOINT
+        # The CLI's rule: a deployment that failed or is being dropped no longer serves,
+        # and the schema route doesn't serve a PRODUCTION deployment: AI Gateway does.
+        serves = (
+            _model_deployment_status(job) not in DEPLOYMENT_STATUSES_WITHOUT_ENDPOINT
+            and deployment_class(job) != PRODUCTION_DEPLOYMENT_CLASS
+        )
         facts[2:2] = [*deployment_facts(job), *([("Base URL", base_url)] if base_url and serves else [])]
     return facts
 

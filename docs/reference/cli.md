@@ -168,6 +168,7 @@ cortex-training model-deployment wait sf-ct-DEPLOYMENT_UUID --timeout 1800
 cortex-training model-deployment download-log sf-ct-DEPLOYMENT_UUID --output-dir ./logs
 cortex-training model-deployment download-metrics sf-ct-DEPLOYMENT_UUID --output-dir ./metrics
 cortex-training model-deployment drop sf-ct-DEPLOYMENT_UUID
+cortex-training model-deployment drop SUPPORT_BOT
 ```
 
 ### [Registered Models](#registered-models)
@@ -1212,6 +1213,9 @@ a terminal failure state, for up to `--timeout SECONDS` (default
 (exit code 130), the deployment ID and its last observed status are still
 printed, and the deployment keeps running and holding GPUs until you `drop` it.
 
+A `PRODUCTION` deployment's summary has no `base_url` unless `create` was given
+`--gateway`; see [Registered Models](#registered-models).
+
 `list` shows only each deployment's ID and status, oldest first. `--status`
 (repeatable, case-insensitive) keeps only `PENDING`, `INITIALIZING`, `READY`,
 `FAILED`, `DROPPING`, `DROPPED`, `TERMINATED`, or `UNKNOWN` deployments:
@@ -1229,7 +1233,13 @@ printed, and the deployment keeps running and holding GPUs until you `drop` it.
 the `database` and `schema` it lives in, `created_at`, `creator`,
 `owner_role`, and its configuration grouped under `spec`. `spec` is a read view that may gain
 read-only fields, so don't rely on feeding it back to `create`. A `gpu_type`
-of `null` means the server did not report the hardware.
+of `null` means the server did not report the hardware. `spec.source` reads
+back as `base_model`, `checkpoint`, or `registry_model` (with the base model,
+since the server keeps the version's files, not its name). A deployment of
+weights imported from a stage reads back as `{"type": "external", "model": <base
+model>}`; `create` does not take that source. A `PRODUCTION` deployment has no
+`base_url`: while it can serve, `describe` shows `model` and `note` instead
+(see [Registered Models](#registered-models)).
 
 ```json
 {
@@ -1253,8 +1263,12 @@ of `null` means the server did not report the hardware.
 `download-metrics` write every file directly into `--output-dir` (default: the
 current directory) under its server filename, with mode `0600`, replacing a
 file of that name from an earlier download. `drop` is safe to retry: a
-deployment that no longer exists or is already dropping or dropped counts as
-dropped. A deployment that has already failed or terminated holds no GPUs and
+deployment that is already dropping or dropped counts as dropped. When the
+deployment's job can't be found, `drop` still asks the service to end the
+deployment, since a role can own a `PRODUCTION` deployment without seeing its
+job. It prints `"dropped": true` only when the service accepts; otherwise it
+says the deployment was not found or the current role does not own it. A
+deployment that has already failed or terminated holds no GPUs and
 cannot be dropped, so `drop` prints `"dropped": false` with its `status` and
 still exits `0`.
 
@@ -1369,16 +1383,37 @@ command. Registering the same checkpoint again reuses its version. While it
 waits, stderr names the model, version, and registration operation; stdout
 keeps only the deployment summary. Ctrl+C during that wait prints the operation
 as JSON and leaves the registration running: check it with `model wait`, stop
-it with `model cancel`, or run `create` again once it succeeds. If the
-deployment request then fails, the error names the registered version, which
-the next `create` reuses. A
+it with `model cancel`, or run `create` again once it succeeds. Without
+`--version`, the printed `version` is the default `CP_<checkpoint>`. A
+registration that fails stops `create` with its own error. Only a registration
+that lost a race to another one (error `002002` or `092917`) still deploys, and
+only when the version it asked for (`--version`, or the default
+`CP_<checkpoint>`) came from this checkpoint. If the
+deployment request then fails, the error names the registered version, and
+says the next `create` reuses it, except for the refusals listed below. A
 `PRODUCTION` deployment needs `deployment.name`, uses `gpus_per_replica` 1,
 and cannot use a `base_model` source. The name is an unquoted identifier: a
 letter or underscore, then letters, digits, underscores, or `$`, at most 255
 characters (`SUPPORT_BOT`, not `support-bot` or `"Support Bot"`). `create`
-checks it before it registers anything. An `EVALUATION` deployment with a
+checks it before it registers anything, and also asks the service whether a
+deployment already has that name. A taken name fails right away, naming the
+existing deployment. A deployment that the current role can't see doesn't
+show up there, so its name still looks free. An `EVALUATION` deployment with a
 checkpoint source still serves the checkpoint directly; `--register` makes it
-register first too.
+register first too. `--model` and `--version` are refused, also by
+`--dry-run`, when nothing is registered: an `EVALUATION` checkpoint source
+without `--register`, or a `registry_model` or `base_model` source.
+
+Some refusals come only after the registration, because `create` can't check
+them first. The error names the registered version but doesn't suggest
+running `create` again, since the same request is refused again:
+
+- MODEL DEPLOYMENT records are off for the account, or another feature the
+  request needs is off (HTTP 403, error `517600`).
+- The account's `PRODUCTION` backend can't run a registered version (HTTP 400,
+  error `517604`).
+- The name was taken after the check, or a model, service, or bundle instance
+  in the schema uses it (HTTP 409, error `517602`).
 
 ```bash
 cortex-training model-deployment create --spec production-checkpoint.json --wait
@@ -1396,20 +1431,24 @@ cortex-training model-deployment create --spec production-checkpoint.json --wait
 A `PRODUCTION` deployment is called through an AI Gateway, not the schema's
 `.../inference/v1` URL, which refuses it. For one, `create` prints `model`,
 the deployment's full name `DB.SCHEMA.NAME` to send as the request's `model`,
-and a `base_url` of `https://<account host>/api/v2/aigateways/<your AI Gateway>/v1`.
-Replace the placeholder with your gateway: run `SHOW AI GATEWAYS`, take its
-`base_url` column, and add `/v1`. Or pass `--gateway NAME`: `create` then reads
-that gateway's address from `SHOW AI GATEWAYS` before it creates anything, and
-prints it as `base_url`. A gateway that the current role can't see fails with a
-clear error, and nothing is created. The gateway must allow the deployment's
-name. `create --wait` keeps these fields; `describe`, `list`, and `wait` still
-show the schema URL for a `PRODUCTION` deployment.
+and a `note`, but no `base_url`. To find the address, run `SHOW AI GATEWAYS`,
+take your gateway's `base_url` column, and add `/v1`. Or pass `--gateway NAME`:
+`create` then reads that gateway's address from `SHOW AI GATEWAYS` before it
+creates anything, and prints it as `base_url`. A gateway that the current role
+can't see fails with a clear error, and nothing is created. The gateway must
+allow the deployment's name. `create --wait` keeps these fields. `describe`,
+`list`, and `wait` show no `base_url` for a `PRODUCTION` deployment. While the
+deployment can serve, `describe` reads its name from the service and shows
+`model` and `note` too; if the name can't be read, it shows the rest.
 
 `model-deployment drop` ends a `PRODUCTION` deployment through the
 deployments route, which also frees its name; job cancel refuses it. Only a
 role that owns the deployment's MODEL DEPLOYMENT can drop it; for any other
 role, `drop` says the deployment was not found or the current role does not
-own it. A
+own it. `drop` also takes a `PRODUCTION` deployment's name, such as
+`SUPPORT_BOT`: the service then finds the deployment through its MODEL
+DEPLOYMENT, so a role that owns the MODEL DEPLOYMENT but can't see its job can
+still drop it. A
 `PRODUCTION` deployment that has already failed or ended keeps its record, and
 the record keeps its model from being dropped, so `drop` removes it too.
 
@@ -1911,7 +1950,9 @@ A deployment's preview adds its class, replicas, idle timeout (`off` when it is
 never reclaimed, `server default` when the job sets none), the deployment ID to
 call it by (`Call as`, the same ID `ct` shows) and, unless it failed, is
 dropping or dropped, or was terminated, the base URL of deployments in the
-job's schema. Its keys are `v` Serving, `l` Logs and `g` Resources.
+job's schema. A `PRODUCTION` deployment shows neither `Call as` nor the base
+URL: it is called by its name through an AI Gateway. Its keys are `v` Serving,
+`l` Logs and `g` Resources.
 
 #### Job details
 

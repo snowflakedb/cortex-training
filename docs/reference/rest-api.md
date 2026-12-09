@@ -3885,17 +3885,49 @@ It is sent to `POST /deployments` instead, as
 "registry_model": {"name", "version"}}, "inference": {"max_seq_len"}}`; the server reads the
 version's base model and folders, and chooses the GPUs per replica. Read back, such a
 deployment shows `{"type": "registry_model", "model": <base model>}`: the job keeps the
-version's folders, not its name.
+version's folders, not its name. A deployment of weights imported from a stage, which
+this client does not create, reads back as `{"type": "external", "model": <base model>}`:
+the job does not echo the stage path back.
 
 A `PRODUCTION` deployment always goes to `POST /deployments` with a
-`registry_model` source. With a `checkpoint` source the client first calls
+`registry_model` source. With a `checkpoint` source the client first checks the
+name with `GET /deployments/<NAME>`, which finds a deployment by its
+`sf-ct-<UUID>` ID or its name. A 200 means the name is taken: the client raises
+an error that names the existing deployment, before anything is registered. A
+404 means the name looks free. A name whose deployment belongs to a role the
+caller can't see also answers 404, so it still looks free; the create then
+fails as described below. Any other error stops `create` before registration.
+The client then calls
 `:register` ([section 16](#16-registered-model-versions)), waits for it, and
 finds the version by its `source_job` / `source_checkpoint` metadata: the
 version with the requested name, which that metadata must name, or without a
-name the first version it names. A registration that fails while its version
-still came from this checkpoint, such as a rerun that lost the race to the
-first registration, deploys that version instead of failing. The server does
-not register implicitly. `drop` ends a `PRODUCTION` deployment
+name the first version it names. A registration that lost a race to another
+registration (error `002002` or `092917`), such as a rerun, deploys the version
+it asked for when that version came from this checkpoint: the requested name,
+or the default `CP_<checkpoint>` name ([section 16](#16-registered-model-versions)).
+Every other failed registration raises its own error, even when an older
+version of this checkpoint exists. The server does
+not register implicitly. `model` and `version` name the version a checkpoint is
+registered as, so they are refused, before any request, when nothing is
+registered: for an `EVALUATION` checkpoint source without `register`, and for
+a `registry_model` or `base_model` source. `create --dry-run` refuses them the
+same way, and also refuses `--register` without a `checkpoint` source and
+`--gateway` for an `EVALUATION` deployment. A dry run doesn't look the gateway
+up, since it sends no request.
+
+When the deployment request fails after a registration, the error names the
+registered version. For most failures it also says that creating the
+deployment again reuses that version. It leaves that advice out for refusals
+that sending the same request again cannot fix, which the client can't check
+before registering:
+
+| Refusal | HTTP status and code |
+|---|---|
+| MODEL DEPLOYMENT records are off for the account (`Model deployments served by Cortex Training are not enabled for this account`), or another feature the request needs is off | 403, `517600` |
+| The account's `PRODUCTION` backend can't run a registered version (`source_checkpoint_info is not supported for PRODUCTION deployments on backend ...`) | 400, `517604` |
+| The name was taken after the check, or is used by a model, service, or bundle instance in the schema | 409, `517602` |
+
+`drop` ends a `PRODUCTION` deployment
 with `DELETE /deployments/sf-ct-<UUID>`, since job cancel refuses it. It sends
 the DELETE whatever the status: a failed or ended `PRODUCTION` deployment keeps
 its MODEL DEPLOYMENT record until then, and the server refuses to drop a model
@@ -3910,16 +3942,19 @@ with `model` set to the MODEL DEPLOYMENT's fully qualified name,
 `DB.SCHEMA.NAME`, where `NAME` is stored upper-cased. The gateway must allow
 that name. Nothing links a deployment to a gateway, so `create` returns
 `model` (built from the client's `database` and `schema` and the `name` in the
-`POST /deployments` response, or the spec's name upper-cased), a `base_url` of
-`{account base URL}/api/v2/aigateways/<your AI Gateway>/v1` with that literal
-placeholder, and a `note`: `SHOW AI GATEWAYS` lists each gateway's address in
-its `base_url` column, to which `/v1` is added. With `gateway` given, the client
-runs `SHOW AI GATEWAYS` first and returns that gateway's `base_url` plus `/v1`
-instead; a gateway the current role can't see is an error, raised before
-anything is registered or created. `describe`, `list`, and `wait`
-read the job, which does not keep the name, so they still show the schema
-route's `base_url` for a `PRODUCTION` deployment; `create --wait` keeps the
-gateway fields from `create`.
+`POST /deployments` response, or the spec's name upper-cased) and a `note`:
+`SHOW AI GATEWAYS` lists each gateway's address in its `base_url` column, to
+which `/v1` is added. It returns no `base_url`. With `gateway` given, the client
+runs `SHOW AI GATEWAYS` first and also returns that gateway's `base_url` plus
+`/v1`; a gateway the current role can't see is an error, raised before
+anything is registered or created. `describe`, `list`, and `wait` leave
+`base_url` out for a `PRODUCTION` deployment. While the deployment can serve,
+`describe` also reads `GET /deployments/sf-ct-<UUID>`, whose top-level `class`
+and `name` the job record lacks, and returns `model` and `note` the way
+`create` builds them. If that read fails, or returns no name, `describe`
+returns the rest without `model` and `note`. `create --wait` keeps the fields
+from `create`: the gateway's `base_url` while the deployment can serve, when
+`gateway` was given, and otherwise no `base_url`.
 
 ### 14.3 Statuses
 
@@ -3959,12 +3994,16 @@ active`), except that the server's `cancelled_by_client` is not repeated for
 is omitted with it. Backing job and sub-job IDs in `reason_details` are
 replaced by the deployment ID. `base_url` is shown only while the deployment
 can serve: it is omitted for `FAILED`, `DROPPING`, `DROPPED`, and
-`TERMINATED`.
+`TERMINATED`. A `PRODUCTION` deployment never shows the schema route's
+`base_url` ([section 14.2](#142-deployment-spec)).
 
 ### 14.4 Reading deployments
 
 In the CLI, `create`, `create --wait`, and `wait` print the same summary:
-`deployment`, `status`, `base_url`, and `failure` when present. `list` prints
+`deployment`, `status`, `base_url`, and `failure` when present. For a
+`PRODUCTION` deployment, `create` and `create --wait` add `model` and `note`,
+and show `base_url` only when `--gateway` was given; `wait` shows no
+`base_url` ([section 14.2](#142-deployment-spec)). `list` prints
 only `deployment` and `status` per deployment, oldest first, and `describe`
 prints the full record. The client methods return the full metadata in every
 case.
@@ -4001,10 +4040,24 @@ that is not a deployment. If the deployment is `PENDING`, `INITIALIZING`, or
 `POST /{job_id}:cancel`, and the status moves through `DROPPING` to `DROPPED`.
 The other statuses are handled without a cancel, as described below.
 
-Dropping is idempotent. The server's job-not-found error counts as already
-dropped; any other 404 is raised, since the deployment may still be running. A
-`DROPPING` or `DROPPED` deployment is reported as dropped without a second
-cancel.
+Dropping is idempotent. When the job read gets the server's job-not-found
+error, `drop` still sends `DELETE /deployments/sf-ct-<UUID>`, since a role can
+own a `PRODUCTION` deployment's MODEL DEPLOYMENT without seeing its job. If the
+DELETE succeeds, the deployment is reported as dropped. If it also answers 404,
+`drop` raises "not found, or the current role does not own it", as for a
+`PRODUCTION` deployment above. Any other 404 on the job read is raised, since
+the deployment may still be running. A `DROPPING` or `DROPPED` deployment is
+reported as dropped without a second cancel.
+
+`drop` also takes a `PRODUCTION` deployment's name, such as `SUPPORT_BOT`: any
+argument that is an unquoted identifier is a name. For a name, `drop` sends only
+`DELETE /deployments/<NAME>`, with no job read. The service finds the
+deployment through its MODEL DEPLOYMENT and checks only that the current role
+may drop the MODEL DEPLOYMENT, so the role doesn't need to see the job. This is
+the way to drop a deployment whose job the role can't see: by ID, the service
+also needs the job to be visible. A 404 gives the same "not found, or the
+current role does not own it" error, and the result echoes the name:
+`{"deployment": "SUPPORT_BOT", "dropped": true}`.
 
 A `FAILED` or `TERMINATED` deployment holds no GPUs and cannot be dropped: the
 server rejects cancelling a failed or terminated job
