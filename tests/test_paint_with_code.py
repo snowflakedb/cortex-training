@@ -1,20 +1,19 @@
 # Copyright 2025 Snowflake Inc.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Offline tests for the paint-with-code recipe: no network, no browser, no weights.
-
-DRAFT (call 1): extraction / gate cells that need the published lists are added in call 2.
-"""
+"""Offline tests for the paint-with-code recipe: no network, no browser, no probe weights."""
 
 from __future__ import annotations
 
 import contextlib
 import io
 import math
+import sys
+import textwrap
 
 import pytest
 
-PIL = pytest.importorskip("PIL")
+pytest.importorskip("PIL")
 from PIL import Image  # noqa: E402
 
 from recipes.rl_quickstart.paint_with_code import task as paint  # noqa: E402
@@ -32,6 +31,170 @@ def _png(painted: bool) -> bytes:
 PAINTED = _png(True)
 BLANK = _png(False)
 
+CODE = textwrap.dedent(
+    """\
+    async function setup() {
+      createCanvas(600, 600, WEBGL);
+      brush.scaleBrushes(3);
+      angleMode(DEGREES);
+      noLoop();
+    }
+
+    function draw() {
+      translate(-width / 2, -height / 2);
+      background("#f1e4cf");
+      brush.noStroke();
+      brush.fill("#d94a5a", 200);
+      brush.beginShape(0.2);
+      brush.vertex(300, 100);
+      brush.vertex(420, 300);
+      brush.vertex(300, 420);
+      brush.endShape(true);
+      brush.circle(300, 300, 40, 0.2);
+    }"""
+)
+
+
+def _fenced(code: str) -> str:
+    return f"Here is the painting.\n```javascript\n{code}\n```\n"
+
+
+VALID = _fenced(CODE)
+
+
+# ─── Prompts ──────────────────────────────────────────────────────────────────
+
+
+def test_prompts_follow_the_published_split():
+    combos = [("hibiscus", palette) for palette in paint.PALETTES]
+    import random
+
+    random.Random(7).shuffle(combos)
+    expected = [paint.USER_TEMPLATE.format(species=s, palette=p) for s, p in combos]
+    train = paint.train_prompts()
+    assert len(train) == 224 and train[:8] == expected and train[8:16] == expected
+    assert paint.eval_prompts() == expected
+    assert len(paint.PALETTES) == 8 and paint.PALETTES[0] == "peach"
+
+
+def test_build_prompt_uses_the_system_prompt_and_the_chat_template():
+    seen = {}
+
+    class Tokenizer:
+        def apply_chat_template(self, messages, **kwargs):
+            seen["messages"], seen["kwargs"] = messages, kwargs
+            return [1, 2, 3]
+
+    task = paint.PaintTask(probe=paint.StubProbe())
+    assert task.build_prompt("Paint a peach hibiscus", Tokenizer(), reasoning_effort="none") == [1, 2, 3]
+    assert seen["messages"][0] == {"role": "system", "content": paint.SYSTEM_PROMPT}
+    assert seen["messages"][1] == {"role": "user", "content": "Paint a peach hibiscus"}
+    assert seen["kwargs"]["reasoning_effort"] == "none"
+    assert paint.SYSTEM_PROMPT.startswith("You paint watercolours by writing a p5.js 2.x sketch")
+
+
+# ─── Extraction ───────────────────────────────────────────────────────────────
+
+
+def test_valid_completion_extracts_and_passes_the_gates():
+    assert paint.extract_sketch(VALID) == CODE
+    ok, meta = paint.gate_sketch(CODE, PAINTED)
+    assert ok and meta["gate"] == "ok"
+
+
+def test_inkling_markers_around_the_answer_are_ignored():
+    wrapped = "<|message_model|><|content_text|>" + VALID + "<|content_model_end_sampling|>"
+    assert paint.extract_sketch(wrapped) == CODE
+
+
+def test_no_fence_is_refused():
+    assert paint.extract_sketch(CODE) is None
+
+
+def test_no_setup_or_draw_is_refused():
+    code = CODE.replace("async function setup()", "async function init()").replace("function draw()", "function paint()")
+    assert paint.extract_sketch(_fenced(code)) is None
+
+
+def test_setup_assigned_as_a_function_expression_is_accepted():
+    code = CODE.replace("async function setup()", "setup = function()")
+    assert paint.extract_sketch(_fenced(code)) == code
+
+
+def test_exactly_24000_chars_is_accepted_and_one_more_is_refused():
+    exact = CODE + "\n//" + "x" * (24000 - len(CODE) - 3)
+    assert len(exact) == 24000
+    assert paint.extract_sketch(_fenced(exact)) == exact
+    assert paint.extract_sketch(_fenced(exact + "x")) is None
+
+
+@pytest.mark.parametrize(
+    "token",
+    ["loadImage", "loadBytes", "loadJSON", "fetch", "XMLHttpRequest", "WebSocket", "document.", "window.",
+     "eval", "import", "require"],
+)
+def test_each_banned_token_is_refused(token):
+    # Modal's pattern ends in a word boundary, so a dotted token is banned before a name: document.body.
+    use = f"{token}body" if token.endswith(".") else f"{token}(x)"
+    assert paint.extract_sketch(_fenced(CODE + f"\n// {use}\n")) is None
+
+
+def test_banned_words_inside_longer_names_are_allowed():
+    assert paint.extract_sketch(_fenced(CODE + "\nconst important = 1, evaluate = 2;\n")) is not None
+
+
+def test_data_image_uri_is_refused():
+    assert paint.extract_sketch(_fenced(CODE + '\nconst p = "DATA : image/png;base64,AAAA";\n')) is None
+
+
+# ─── Gates ────────────────────────────────────────────────────────────────────
+
+
+def _gate(code: str, png: bytes = PAINTED) -> str:
+    return paint.gate_sketch(code, png)[1]["gate"]
+
+
+def test_text_call_fails_the_text_gate():
+    assert _gate(CODE.replace("brush.noStroke();", 'brush.noStroke();\ntext("hi", 0, 0);')) == "text"
+
+
+def test_bare_p5_shape_fails():
+    assert _gate(CODE.replace("brush.noStroke();", "brush.noStroke();\nellipse(1, 2, 3);")) == "bare_p5"
+
+
+def test_commented_out_calls_do_not_fail_the_gates():
+    assert _gate(CODE + "\n// ellipse(1, 2, 3); text('x');\n/* rect(0, 0, 1, 1); brush.spray() */") == "ok"
+
+
+def test_unknown_brush_method_fails():
+    assert _gate(CODE.replace("brush.noStroke();", "brush.noStroke();\nbrush.spray(1);")) == "unknown_brush"
+
+
+def test_brush_load_is_known():
+    assert _gate(CODE.replace("brush.noStroke();", "brush.load();\nbrush.noStroke();")) == "ok"
+
+
+def test_not_webgl_fails():
+    assert _gate(CODE.replace("WEBGL", "P2D")) == "not_webgl"
+
+
+def test_no_circle_or_end_shape_fails():
+    code = CODE.replace("brush.endShape(true);", "").replace("brush.circle(300, 300, 40, 0.2);", "")
+    assert _gate(code) == "no_brush_paint"
+
+
+def test_gate_reasons_are_comma_joined_in_order():
+    code = CODE.replace("WEBGL", "P2D").replace("brush.endShape(true);", "").replace(
+        "brush.circle(300, 300, 40, 0.2);", ""
+    )
+    assert _gate(code, BLANK) == "not_webgl,no_brush_paint,pigment"
+
+
+def test_blank_render_fails_the_pigment_gate():
+    assert paint.paint_fraction(BLANK) == 0.0
+    assert paint.paint_fraction(PAINTED) == pytest.approx(100 * 100 / (600 * 600))
+    assert _gate(CODE, BLANK) == "pigment"
+
 
 # ─── Length score ─────────────────────────────────────────────────────────────
 
@@ -41,144 +204,113 @@ BLANK = _png(False)
     [(149, 0.0), (150, 0.0), (3000, 1.0), (6000, 1.0), (6001, 0.0)],
 )
 def test_length_score_boundaries(tokens, expected):
-    assert paint.length_score("x" * (tokens * paint.CHARS_PER_TOKEN)) == pytest.approx(expected)
+    assert paint.length_score("x" * (tokens * 4)) == pytest.approx(expected)
 
 
 def test_length_score_is_linear_between_150_and_3000():
     assert paint.length_score("x" * (1575 * 4)) == pytest.approx(0.5)
 
 
-# ─── Pigment gate ─────────────────────────────────────────────────────────────
-
-
-def test_blank_render_fails_the_pigment_gate():
-    assert paint.painted_fraction(BLANK) == 0.0
-    assert paint.painted_fraction(PAINTED) > paint.MIN_PAINTED_FRACTION
-
-
-# ─── Reward combination and judge votes ───────────────────────────────────────
-
-
-def test_combine_reward_formula():
-    assert paint.combine_reward(1.0, 0.0, 1.0) == pytest.approx(0.05 + 0.05 + 0.15 + 0.60)
-    assert paint.combine_reward(0.0, 4.0, 0.0) == pytest.approx(0.05 + 0.30 / (1 + math.exp(-1.0)))
-
-
-def test_win_rate_judges_each_reference_in_both_orders():
-    calls = []
-
-    def judge(a, b):
-        calls.append((a, b))
-        return "A"
-
-    # "A" both times: the sample wins as A, loses as B, so each pair scores 0.5.
-    assert paint.win_rate(judge, b"s", [b"r1", b"r2", b"r3", b"r4"]) == pytest.approx(0.5)
-    assert len(calls) == 8
-    assert calls[:2] == [(b"s", b"r1"), (b"r1", b"s")]
-
-
-def test_win_rate_leaves_out_a_reference_missing_a_vote():
-    def judge(a, b):
-        return None if a == b"r1" else "A"
-
-    # r1 lacks its second vote, so only r2 counts: 1 (as A) and 0 (as B) -> 0.5.
-    assert paint.win_rate(judge, b"s", [b"r1", b"r2"]) == pytest.approx(0.5)
-
-
-def test_win_rate_without_any_vote_is_none():
-    assert paint.win_rate(lambda a, b: None, b"s", [b"r1", b"r2"]) is None
-
-
-# ─── score_response with each scorer succeeding, failing and partially voting ──
-
-VALID = """```javascript
-function setup() {
-  createCanvas(600, 600, WEBGL);
-  brush.scaleBrushes(3);
-  angleMode(DEGREES);
-  noLoop();
-}
-function draw() {
-  brush.circle(0, 0, 120);
-}
-```"""
+# ─── Reward with each scorer succeeding, failing and partially voting ─────────
 
 
 def _task(**kwargs):
-    defaults = dict(
-        renderer=lambda code: (PAINTED, {"render": "ok"}),
-        probe=lambda png: 0.0,
-        judge=None,
-        references=None,
-    )
+    defaults = dict(renderer=lambda code: (PAINTED, {"render": "ok"}), probe=lambda png: 0.0)
     defaults.update(kwargs)
     return paint.PaintTask(**defaults)
 
 
-def _score(task_):
-    return task_.score_response(VALID, None, result={}, max_tokens=None)
+def _score(task_, response=VALID):
+    return task_.score_response(response, None, result={}, max_tokens=None)
+
+
+def _expected(mu: float, wins: float) -> float:
+    length = paint.length_score(CODE)
+    return round(0.05 + 0.05 * length + 0.30 / (1 + math.exp(-mu / 4)) + 0.60 * wins, 4)
 
 
 def test_all_scorers_succeed():
-    reward, meta = _score(_task(judge=paint.StubJudge(), references=lambda: [b"x"] * 4))
-    length = paint.length_score(paint.extract_sketch(VALID))
-    assert meta["gate"] == "ok"
-    assert reward == pytest.approx(paint.combine_reward(length, 0.0, meta["wins"]))
+    def judge(a, b):
+        return "A" if a == PAINTED else "B"  # the sample wins in both orders
+
+    reward, meta = _score(_task(probe=lambda png: 2.0, judge=judge, references=lambda: [b"r"] * 4))
+    assert meta["wins"] == 1.0
+    assert reward == _expected(2.0, 1.0)
 
 
 def test_no_judge_scores_wins_zero():
-    reward, meta = _score(_task())
-    assert meta["wins"] == 0.0
-    assert reward == pytest.approx(0.05 + 0.05 * meta["length"] + 0.15)
+    reward, _ = _score(_task(probe=lambda png: 4.0))
+    assert reward == _expected(4.0, 0.0)
 
 
 def test_render_unavailable_drops_the_sample():
     reward, meta = _score(_task(renderer=lambda code: (None, {"render": "unavailable"})))
-    assert reward is None
-    assert meta["render"] == "unavailable"
+    assert reward is None and meta["infra"] == "render"
 
 
 def test_render_failure_scores_zero():
-    reward, meta = _score(_task(renderer=lambda code: (None, {"render": "fail", "reason": "sketch_error"})))
-    assert reward == 0.0
+    assert _score(_task(renderer=lambda code: (None, {"render": "fail"})))[0] == 0.0
+
+
+def test_gate_failure_scores_zero():
+    response = _fenced(CODE.replace("brush.noStroke();", "brush.noStroke();\nrect(0, 0, 9, 9);"))
+    reward, meta = _score(_task(), response)
+    assert reward == 0.0 and meta["gate"] == "bare_p5"
+
+
+def test_no_valid_sketch_scores_zero():
+    assert _score(_task(), "no code") == (0.0, {"gate": "no valid sketch"})
 
 
 def test_probe_failure_drops_the_sample():
     reward, meta = _score(_task(probe=lambda png: None))
-    assert reward is None
+    assert reward is None and meta["infra"] == "hpsv3"
 
 
 def test_judge_without_votes_drops_the_sample():
-    reward, _ = _score(_task(judge=lambda a, b: None, references=lambda: [b"x"] * 4))
-    assert reward is None
+    reward, meta = _score(_task(judge=lambda a, b: None, references=lambda: [b"r"] * 4))
+    assert reward is None and meta["infra"] == "judge"
 
 
-def test_judge_partial_votes_still_score():
-    # References 1-3 get both votes ("A" each time: 0.5 each); reference 4 misses one and is left out.
-    votes = iter(["A"] * 6 + ["A", None])
-    reward, meta = _score(_task(judge=lambda a, b: next(votes), references=lambda: [b"x"] * 4))
-    assert meta["wins"] == pytest.approx(0.5)
-    assert reward == pytest.approx(paint.combine_reward(meta["length"], 0.0, 0.5))
+def test_judge_partial_votes_leave_out_a_reference_missing_a_vote():
+    def judge(a, b):
+        if b"r4" in (a, b) and a == b"r4":
+            return None  # reference 4 misses its flipped vote
+        return "A"
+
+    reward, meta = _score(_task(judge=judge, references=lambda: [b"r1", b"r2", b"r3", b"r4"]))
+    # References 1-3: "A" in both orders -> 1 then 0 -> 0.5 each; reference 4 is left out.
+    assert meta["wins"] == 0.5
+    assert reward == _expected(0.0, 0.5)
 
 
-def test_scorers_that_raise_drop_the_sample():
+@pytest.mark.parametrize("scorer", ["renderer", "probe", "judge"])
+def test_scorers_that_raise_are_infrastructure_failures(scorer):
     def down(*args):
         raise ConnectionError("down")
 
-    assert _score(_task(renderer=down))[0] is None
-    assert _score(_task(probe=down))[0] is None
-    assert _score(_task(judge=down, references=lambda: [b"x"] * 4))[0] is None
+    kwargs = {scorer: down}
+    if scorer == "judge":
+        kwargs["references"] = lambda: [b"r"] * 4
+    assert _score(_task(**kwargs))[0] is None
 
 
-def test_setup_and_draw_as_function_expressions_are_accepted():
-    code = CODE.replace("function setup()", "setup = function()").replace("function draw()", "const draw = () =>")
-    assert paint.extract_sketch(_fenced(code)).strip() == code.strip()
+def test_score_many_matches_score_response_and_batches_the_probe():
+    calls = []
 
+    class Probe:
+        def __call__(self, png):
+            raise AssertionError("score_many should use the batched call")
 
-def test_blank_render_scores_zero_with_pigment_gate():
-    reward, meta = _score(_task(renderer=lambda code: (BLANK, {"render": "ok"})))
-    assert reward == 0.0
-    assert meta["gate"] == "pigment"
+        def score_many(self, pngs):
+            calls.append(len(pngs))
+            return [1.0] * len(pngs)
+
+    task = _task(probe=Probe())
+    responses = [VALID, "no code", VALID, _fenced(CODE.replace("WEBGL", "P2D"))]
+    scored = task.score_many(responses)
+    assert [reward for reward, _ in scored] == [_expected(1.0, 0.0), 0.0, _expected(1.0, 0.0), 0.0]
+    assert calls == [2]
 
 
 # ─── Group advantages ─────────────────────────────────────────────────────────
@@ -192,23 +324,24 @@ def test_group_where_all_rewards_are_equal():
     assert paint.group_advantages([0.4] * 8) == [0.0] * 8
 
 
-def test_advantages_use_kept_samples_only():
+def test_advantages_use_kept_samples_only_with_the_sample_std():
     advantages = paint.group_advantages([1.0, None, 0.0])
+    std = math.sqrt(0.5)
     assert advantages[1] is None
-    assert advantages[0] == pytest.approx(1.0, abs=1e-5)
-    assert advantages[2] == pytest.approx(-1.0, abs=1e-5)
+    assert advantages[0] == pytest.approx(0.5 / (std + 1e-6))
+    assert advantages[2] == pytest.approx(-0.5 / (std + 1e-6))
 
 
 # ─── Renderer refusal and time limit ──────────────────────────────────────────
 
 
 def test_render_refuses_cleanly_without_the_browser(monkeypatch, tmp_path):
-    for name in paint.CHROMIUM_ENV_VARS + ("PAINT_RENDER_HOME",):
+    for name in paint.CHROMIUM_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PAINT_RENDER_HOME", str(tmp_path))
     monkeypatch.setenv("PATH", str(tmp_path))
-    png, meta = paint.render_sketch("function setup(){}")
-    assert png is None
-    assert meta["render"] == "unavailable"
+    png, meta = paint.render_sketch(CODE)
+    assert png is None and meta["render"] == "unavailable"
 
 
 def _fake_render_home(tmp_path, monkeypatch, node_script: str):
@@ -226,24 +359,93 @@ def _fake_render_home(tmp_path, monkeypatch, node_script: str):
     monkeypatch.setenv("PAINT_RENDER_NODE", str(node))
 
 
+def test_chromium_is_found_from_the_env_vars_in_order(monkeypatch, tmp_path):
+    paths = {}
+    for name in paint.CHROMIUM_ENV_VARS:
+        path = tmp_path / name
+        path.write_text("#!/bin/sh\n")
+        path.chmod(0o755)
+        paths[name] = str(path)
+    for name in paint.CHROMIUM_ENV_VARS:
+        monkeypatch.setenv(name, paths[name])
+    assert paint.find_chromium() == paths["PAINT_RENDER_CHROMIUM"]
+    monkeypatch.delenv("PAINT_RENDER_CHROMIUM")
+    assert paint.find_chromium() == paths["PUPPETEER_EXECUTABLE_PATH"]
+
+
 def test_render_time_limit(monkeypatch, tmp_path):
     _fake_render_home(tmp_path, monkeypatch, "sleep 30\n")
     png, meta = paint.render_sketch("x", timeout=0.5)
-    assert png is None
-    assert meta == {"render": "fail", "reason": "timeout"}
+    assert png is None and meta["render"] == "unavailable"
 
 
 def test_render_reads_the_png_line(monkeypatch, tmp_path):
-    _fake_render_home(tmp_path, monkeypatch, "echo PNGB64:aGVsbG8=\n")
+    _fake_render_home(tmp_path, monkeypatch, "printf PNGB64:aGVsbG8=\n")
     assert paint.render_sketch("x") == (b"hello", {"render": "ok"})
 
 
-def test_render_sketch_error_is_a_failure(monkeypatch, tmp_path):
-    _fake_render_home(tmp_path, monkeypatch, "echo boom >&2; exit 2\n")
-    png, meta = paint.render_sketch("x")
-    assert png is None
-    assert meta["render"] == "fail"
-    assert meta["reason"] == "sketch_error"
+def test_sketch_error_is_a_failure_and_render_error_is_unavailable(monkeypatch, tmp_path):
+    _fake_render_home(tmp_path, monkeypatch, 'echo "SKETCH_ERROR: boom" >&2; exit 2\n')
+    assert paint.render_sketch("x")[1]["render"] == "fail"
+    (tmp_path / "node").write_text('#!/bin/sh\necho "RENDER_ERROR: crash" >&2; exit 3\n')
+    assert paint.render_sketch("x")[1]["render"] == "unavailable"
+
+
+# ─── Probe server protocol and reference pool ─────────────────────────────────
+
+
+def test_hpsv3_probe_talks_to_its_server(monkeypatch, tmp_path):
+    from recipes.rl_quickstart.paint_with_code import probe as probe_module
+
+    fake = tmp_path / "hpsv3"
+    fake.mkdir()
+    (fake / "__init__.py").write_text(
+        textwrap.dedent(
+            """\
+            import os
+            class HPSv3RewardInferencer:
+                def __init__(self, device):
+                    assert device == "cpu"
+                def reward(self, prompts, image_paths):
+                    import torch
+                    return torch.tensor([[float(os.path.getsize(p)), 1.0] for p in image_paths])
+            """
+        )
+    )
+    python = tmp_path / "python"
+    # The real probe Python has hpsv3 installed; this one finds the fake through PYTHONPATH.
+    python.write_text(f'#!/bin/sh\nshift\nPYTHONPATH={tmp_path} exec {sys.executable} "$@"\n')
+    python.chmod(0o755)
+    probe = probe_module.HPSv3Probe(python=str(python))
+    try:
+        assert probe.score_many([b"abc", b"de"]) == [3.0, 2.0]
+        assert probe(b"x") == 1.0
+    finally:
+        probe.close()
+
+
+def test_hpsv3_probe_down_returns_none(tmp_path):
+    from recipes.rl_quickstart.paint_with_code import probe as probe_module
+
+    probe = probe_module.HPSv3Probe(python=str(tmp_path / "missing-python"))
+    assert probe.score_many([b"a", b"b"]) == [None, None]
+
+
+def test_reference_pool_drops_cc_by_sa_and_draws_two_love_two_okay():
+    from recipes.rl_quickstart.paint_with_code.references import ReferencePool
+
+    rows = [
+        {"tier": "love", "image": b"L1", "reference_photo_licence": "cc-by"},
+        {"tier": "love", "image": b"L2", "reference_photo_licence": "cc-by"},
+        {"tier": "love", "image": b"L3", "reference_photo_licence": "cc-by-sa"},
+        {"tier": "okay", "image": b"O1", "reference_photo_licence": "cc0"},
+        {"tier": "okay", "image": b"O2", "reference_photo_licence": "cc-by"},
+        {"tier": "bad", "image": b"B1", "reference_photo_licence": "cc-by"},
+    ]
+    pool = ReferencePool(rows, seed=0)
+    assert pool.pools() == {"love": [b"L1", b"L2"], "okay": [b"O1", b"O2"]}
+    picked = pool()
+    assert sorted(picked[:2]) == [b"L1", b"L2"] and sorted(picked[2:]) == [b"O1", b"O2"]
 
 
 # ─── The loop with a fake client ──────────────────────────────────────────────
@@ -265,6 +467,7 @@ class _FakeClient:
         self.texts = texts
         self.calls: list[str] = []
         self.batches: list[dict] = []
+        self.sync_formats: list[str | None] = []
         self._pending: dict[str, dict] = {}
         self._n = 0
 
@@ -297,6 +500,7 @@ class _FakeClient:
 
     def weight_sync(self, job_id, **kwargs):
         self.calls.append("weight_sync")
+        self.sync_formats.append(kwargs.get("weight_format"))
         return self._request({})
 
     def poll_request(self, job_id, request_id):
@@ -318,9 +522,9 @@ def test_loop_runs_a_few_steps_with_a_fake_client(monkeypatch, tmp_path):
     pytest.importorskip("chz")
     from recipes.rl_quickstart.paint_with_code import train
 
-    short = VALID
-    long = VALID.replace("brush.circle(0, 0, 120);", "brush.circle(0, 0, 120);\n" + "// pad\n" * 400)
-    client = _FakeClient([short, long, "no code here", short])
+    long = _fenced(CODE + "\n" + "// pad\n" * 400)
+    # Per group of 4: a short sketch, a long one, no sketch, and one whose probe is down.
+    client = _FakeClient([VALID, long, "no code here", _fenced(CODE + "\n// probe down")])
     ml_logger = _Logger()
 
     @contextlib.contextmanager
@@ -335,83 +539,47 @@ def test_loop_runs_a_few_steps_with_a_fake_client(monkeypatch, tmp_path):
     monkeypatch.setattr(train, "save_example_checkpoints", lambda *args: {})
     monkeypatch.setattr(train, "log_saved_checkpoints", lambda **kwargs: None)
 
-    class _Task(paint.PaintTask):
-        def load(self, *, seed=0):
-            prompts = [f"prompt {i}" for i in range(6)]
-            return paint.PaintProblems(train=[(p, None) for p in prompts], test=None)
+    renders = {}
 
-    task = _Task(renderer=lambda code: (PAINTED, {"render": "ok"}), probe=lambda png: 0.0)
+    def renderer(code):
+        renders[code] = renders.get(code, 0) + 1
+        return PAINTED, {"render": "ok"}
+
+    def probe(png):
+        return 0.0
+
+    class _Task(paint.PaintTask):
+        def score_many(self, responses):
+            scored = super().score_many(responses)
+            return [(None, {"infra": "hpsv3"}) if "probe down" in r else s for r, s in zip(responses, scored)]
+
+    task = _Task(renderer=renderer, probe=probe)
     config = train.Config(max_steps=3, problems_per_batch=2, group_size=4, log_path=str(tmp_path))
     train.run(config, task)
 
     assert client.calls.count("generate") == 3
     assert client.calls.count("forward_backward") == 3
     assert client.calls.count("step") == 3
-    assert client.calls.count("weight_sync") == 3
+    assert client.sync_formats == ["lora"] * 3
     context = client.batches[0]["context"]
     assert "advantages" in context and "loss_mask" in context
+    # 2 groups x 3 kept samples per step: the dropped sample is not trained on.
+    assert context["advantages"].shape[0] == 6
+    processing = client.batches[0]["processing"]
+    assert processing["loss_fn"] == "grpo"
     assert [step for step, _ in ml_logger.rows] == [0, 1, 2]
+    assert ml_logger.rows[0][1]["rollouts/dropped"] == 2
 
 
-# ─── Extraction and gates (rules stated in the published summary) ─────────────
+def test_loop_builds_the_catalog_inkling_lora_job():
+    pytest.importorskip("chz")
+    from recipes.rl_quickstart.paint_with_code import train
 
-CODE = paint.extract_sketch(VALID)
-
-
-def _fenced(code: str) -> str:
-    return f"Here is the painting.\n```javascript\n{code}\n```\n"
-
-
-def test_valid_completion_extracts_and_passes_the_gates():
-    assert CODE is not None
-    ok, meta = paint.gate_sketch(CODE, PAINTED)
-    assert ok and meta["gate"] == "ok"
-
-
-def test_no_fence_is_refused():
-    assert paint.extract_sketch(CODE) is None
-
-
-def test_no_setup_or_draw_is_refused():
-    assert paint.extract_sketch(_fenced(CODE.replace("function draw()", "function paint()"))) is None
-    assert paint.extract_sketch(_fenced(CODE.replace("function setup()", "function init()"))) is None
-
-
-def test_over_24000_chars_is_refused():
-    padded = CODE + "\n//" + "x" * (paint.MAX_SKETCH_CHARS - len(CODE))
-    assert len(padded) > paint.MAX_SKETCH_CHARS
-    assert paint.extract_sketch(_fenced(padded)) is None
-
-
-@pytest.mark.parametrize("token", paint.BANNED_TOKENS)
-def test_each_banned_token_is_refused(token):
-    assert paint.extract_sketch(_fenced(CODE + f"\n// {token}\n")) is None
-
-
-def test_data_image_uri_is_refused():
-    assert paint.extract_sketch(_fenced(CODE + '\nconst p = "data:image/png;base64,AAAA";\n')) is None
-
-
-def test_text_call_fails_the_text_gate():
-    ok, meta = paint.gate_sketch(CODE.replace("brush.circle(0, 0, 120);", 'brush.circle(0, 0, 120);\ntext("hi", 0, 0);'), None)
-    assert not ok and meta["gate"] == "text"
-
-
-def test_not_webgl_fails():
-    ok, meta = paint.gate_sketch(CODE.replace("WEBGL", "P2D"), None)
-    assert not ok and meta["gate"] == "not_webgl"
-
-
-def test_no_circle_or_end_shape_fails():
-    ok, meta = paint.gate_sketch(CODE.replace("brush.circle(0, 0, 120);", ""), None)
-    assert not ok and meta["gate"] == "no_brush_paint"
-
-
-def test_gate_reasons_are_comma_joined():
-    ok, meta = paint.gate_sketch(CODE.replace("WEBGL", "P2D").replace("brush.circle(0, 0, 120);", ""), None)
-    assert meta["gate"] == "not_webgl,no_brush_paint"
-
-
-def test_blank_render_fails_the_gate():
-    ok, meta = paint.gate_sketch(CODE, BLANK)
-    assert not ok and meta["gate"] == "pigment"
+    config = train.Config(config="unused")
+    body = train.job_body(config)
+    subs = {sub["job_type"]: sub for sub in body["sub_job_configs"]}
+    assert subs["training"]["model_name"] == "thinkingmachines/Inkling-2-Small-MXFP8"
+    assert subs["training"]["training_config"]["n_gpus"] == 32
+    assert subs["sampling"]["inference_config"]["n_gpus"] == 8
+    assert subs["training"]["training_config"]["peft_config"]["r"] > 0
+    assert (config.problems_per_batch, config.group_size) == (8, 8)

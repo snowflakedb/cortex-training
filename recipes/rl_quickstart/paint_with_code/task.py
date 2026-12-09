@@ -1,236 +1,315 @@
-"""Paint with code: prompts, extraction, gates, rendering and reward for the GRPO loop.
+# Copyright 2025 Snowflake Inc.
+# SPDX-License-Identifier: Apache-2.0
 
-DRAFT (call 1). Pieces marked TODO(published) need the published source
-(paint_flowers.py, helpers/__init__.py) verbatim; they are not invented here.
+"""Paint with code: prompts, extraction, gates, rendering and reward.
+
+Ported from Modal's paint_flowers example (modal-labs/modal-examples,
+06_gpu_and_ml/paint_flowers/): the prompts, system prompt, extraction rules,
+gates, length score and reward composition are the published ones.
 """
 
 from __future__ import annotations
 
+import base64
 import io
+import itertools
 import math
+import os
 import random
 import re
+import shutil
+import signal
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from typing import Callable
 
 # ─── Prompts ──────────────────────────────────────────────────────────────────
 
-SPECIES = ("hibiscus",)
-# TODO(published): the 8 palette strings, in published order.
-PALETTES: tuple[str, ...] = ()
-PROMPT_TEMPLATE = (
-    "Paint a {palette} {species} in watercolour: one bloom, seen from the front, "
-    "with a stem and leaves, on coloured paper."
+SPECIES = ["hibiscus"]
+PALETTES = [
+    "peach",
+    "crimson",
+    "butter",
+    "lilac",
+    "coral",
+    "indigo",
+    "blush",
+    "amber",
+]
+USER_TEMPLATE = (
+    "Paint a {palette} {species} in watercolour: one bloom, seen from the "
+    "front, with a stem and leaves, on coloured paper."
 )
 SHUFFLE_SEED = 7
 N_TRAIN = 224
 N_EVAL = 8
-# TODO(published): verbatim system prompt.
-SYSTEM_PROMPT = ""
 
-# ─── Length score ─────────────────────────────────────────────────────────────
+SYSTEM_PROMPT = """\
+You paint watercolours by writing a p5.js 2.x sketch that uses the p5.brush library, available as the global `brush`.
 
-CHARS_PER_TOKEN = 4
-MIN_TOKENS = 150
-FULL_TOKENS = 3000
-MAX_TOKENS = 6000
+Reply with one ```javascript fence containing a complete sketch, and nothing else.
+
+Use exactly this skeleton:
+
+  async function setup() {
+    createCanvas(600, 600, WEBGL);
+    brush.scaleBrushes(3);
+    angleMode(DEGREES);
+    noLoop();
+  }
+
+  function draw() {
+    translate(-width / 2, -height / 2);
+    background(hex);
+    // painting goes here
+  }
+
+So: angles are in degrees, and after the translate the canvas runs from 0 to 600 on both axes with the origin at the top LEFT, not the centre. The centre of the canvas is (300, 300). Every coordinate you paint at must be between 0 and 600: a negative coordinate is off the canvas and paints nothing at all. Colours are hex strings like "#e08a72".
+
+Follow the user brief for species and palette.
+
+Paint one flower, centred, filling most of the frame, with a stem and leaves. Do not fill the canvas edge to edge.
+
+Three numbers matter more than any adjective:
+- Five petals. Paint each petal two or three times over, not once: a first pass at full size, then a smaller and more opaque pass inside it, and a small dark one near the centre. That layering is where a watercolour gets its depth, and it puts the whole painting at fifteen to thirty filled shapes. Keep the petals as five broad lobes, not fifteen separate little marks.
+- Petals reaching 200 to 240 units from the centre, so the flower occupies the frame.
+- Opacity never below 150, and 180 to 230 on the petals, with brush.fillBleed between 0.2 and 0.3. A dilute wash with a wide bleed disperses until no pigment reaches density and the flower comes out invisible.
+
+These ten brush methods exist. Nothing else on `brush` exists, and there is no way to
+name or select a brush: everything is painted as a filled shape. Do not call any other brush
+method, and never use the bare p5 drawing functions such as ellipse, rect, vertex or beginShape:
+  brush.scaleBrushes(factor)
+  brush.noStroke()
+  brush.fill(colorHex, opacity)
+  brush.noFill()
+  brush.fillBleed(amount)
+  brush.fillTexture(amount, borderIntensity)
+  brush.beginShape(curvature)
+  brush.vertex(x, y)
+  brush.endShape(true)
+  brush.circle(x, y, radius, scribble)
+
+colorHex is a string like "#e08a72". opacity runs 0 to 255. amount, curvature,
+borderIntensity and scribble run 0 to 1.
+
+Every mark is a filled shape. Build petals and leaves with brush.beginShape, a run of at least
+three brush.vertex calls, then brush.endShape(true), and call brush.fill before each one. A stem
+is a long narrow filled shape, not a line. brush.circle fills a disc.
+"""
 
 
-def estimated_tokens(source: str) -> float:
-    return len(source) / CHARS_PER_TOKEN
+def _combos() -> list[tuple[str, str]]:
+    combos = list(itertools.product(SPECIES, PALETTES))
+    random.Random(SHUFFLE_SEED).shuffle(combos)
+    return combos
 
 
-def length_score(source: str) -> float:
-    """0 below 150 or above 6000 estimated tokens, 1 from 3000 to 6000, linear from 150 to 3000."""
-    tokens = estimated_tokens(source)
-    if tokens < MIN_TOKENS or tokens > MAX_TOKENS:
-        return 0.0
-    if tokens >= FULL_TOKENS:
-        return 1.0
-    return (tokens - MIN_TOKENS) / (FULL_TOKENS - MIN_TOKENS)
+def build_prompts(combos: list[tuple[str, str]], n: int) -> list[str]:
+    return [
+        USER_TEMPLATE.format(species=species, palette=palette)
+        for species, palette in itertools.islice(itertools.cycle(combos), n)
+    ]
 
 
-# ─── Blank-render (pigment) gate ──────────────────────────────────────────────
-
-MIN_PAINTED_FRACTION = 0.005
-PAINT_L1_THRESHOLD = 30
+def train_prompts() -> list[str]:
+    return build_prompts(_combos(), N_TRAIN)
 
 
-def painted_fraction(png_bytes: bytes) -> float:
-    """Fraction of pixels more than 30 (L1 over RGB) from the mean corner colour."""
+def eval_prompts() -> list[str]:
+    return build_prompts(_combos(), N_EVAL)
+
+
+# ─── Extraction ───────────────────────────────────────────────────────────────
+
+MAX_SKETCH_CHARS = 24000
+_JS_FENCE = re.compile(r"```(?:javascript|js)\s*\n(.*?)```", re.DOTALL)
+_BANNED = re.compile(
+    r"\b(loadImage|loadBytes|loadJSON|fetch|XMLHttpRequest|WebSocket|document\.|window\.|eval|import|require)\b"
+)
+_ENTRY = re.compile(r"\b(?:function\s+(?:setup|draw)\s*\(|(?:setup|draw)\s*=\s*(?:function|\())")
+_DATA_IMAGE = re.compile(r"data\s*:\s*image/", re.I)
+# Inkling's chat markers: the answer is the text part of the model's message.
+_CONTENT_TEXT = "<|content_text|>"
+_MESSAGE_END = re.compile(r"<\|(?:end_message|content_model_end_sampling|endoftext)\|>")
+
+
+def response_content(response: str) -> str:
+    """The answer text of an Inkling completion: after the last text marker, before an end marker."""
+    text = response or ""
+    if _CONTENT_TEXT in text:
+        text = text.rsplit(_CONTENT_TEXT, 1)[1]
+    elif "<|content_thinking|>" in text:
+        return ""
+    return _MESSAGE_END.split(text, 1)[0]
+
+
+def extract_sketch(response: str) -> str | None:
+    """The sketch in the first javascript fence, or None (Modal's extraction rules)."""
+    m = _JS_FENCE.search(response_content(response))
+    if not m:
+        return None
+    code = m.group(1).strip()
+    if not code or not _ENTRY.search(code) or len(code) > MAX_SKETCH_CHARS:
+        return None
+    if _BANNED.search(code) or _DATA_IMAGE.search(code):
+        return None
+    return code
+
+
+# ─── Gates ────────────────────────────────────────────────────────────────────
+
+_BRUSH_CALL = re.compile(r"\bbrush\s*\.\s*([A-Za-z_$][\w$]*)")
+_TEXT_CALL = re.compile(r"(^|[^\w.])text\s*\(")
+_BARE_P5 = re.compile(
+    r"(^|[^.\w])(arc|beginShape|bezier|box|circle|cone|curve|cylinder|ellipse|"
+    r"line|plane|point|quad|rect|sphere|square|torus|triangle|vertex)\s*\(",
+    re.MULTILINE,
+)
+BRUSH_METHODS = (
+    "scaleBrushes",
+    "noStroke",
+    "fill",
+    "noFill",
+    "fillBleed",
+    "fillTexture",
+    "beginShape",
+    "vertex",
+    "endShape",
+    "circle",
+)
+_PAINTING = frozenset({"circle", "endShape"})
+_KNOWN = frozenset(BRUSH_METHODS) | {"load"}
+MIN_PAINT_FRACTION = 0.005
+PAINT_THRESHOLD = 30
+
+
+def paint_fraction(png: bytes) -> float:
+    """Fraction of pixels more than 30 (summed abs RGB difference) from the corner-average background."""
     import numpy as np
     from PIL import Image
 
-    pixels = np.asarray(Image.open(io.BytesIO(png_bytes)).convert("RGB"), dtype=np.int32)
-    corners = np.stack([pixels[0, 0], pixels[0, -1], pixels[-1, 0], pixels[-1, -1]])
-    background = corners.mean(axis=0)
-    distance = np.abs(pixels - background).sum(axis=-1)
-    return float((distance > PAINT_L1_THRESHOLD).mean())
+    pixels = np.asarray(Image.open(io.BytesIO(png)).convert("RGB"), dtype=np.int64)
+    h, w = pixels.shape[:2]
+    if w == 0 or h == 0:
+        return 0.0
+    corners = [pixels[0, 0], pixels[0, w - 1], pixels[h - 1, 0], pixels[h - 1, w - 1]]
+    bg = np.array([sum(int(c[i]) for c in corners) // 4 for i in range(3)], dtype=np.int64)
+    distance = np.abs(pixels - bg).sum(axis=-1)
+    return float((distance > PAINT_THRESHOLD).sum()) / float(h * w)
 
 
-# ─── Reward ───────────────────────────────────────────────────────────────────
+def gate_sketch(code: str, png_bytes: bytes | None) -> tuple[bool, dict]:
+    """Modal's gates. ``meta["gate"]`` is the comma-joined reasons, or ``"ok"``.
+
+    The pigment gate needs the render; with ``png_bytes=None`` only the code gates run.
+    """
+    body = re.sub(r"/\*.*?\*/", " ", code, flags=re.S)
+    body = re.sub(r"//[^\n]*", " ", body)
+    used = set(_BRUSH_CALL.findall(body))
+    reasons = []
+    if "WEBGL" not in code:
+        reasons.append("not_webgl")
+    if _TEXT_CALL.search(body):
+        reasons.append("text")
+    if _BARE_P5.search(body):
+        reasons.append("bare_p5")
+    if used - _KNOWN:
+        reasons.append("unknown_brush")
+    if not (used & _PAINTING):
+        reasons.append("no_brush_paint")
+    meta: dict[str, Any] = {"brush_calls": sorted(used)}
+    if png_bytes is not None:
+        frac = paint_fraction(png_bytes)
+        meta["paint"] = round(frac, 4)
+        if frac < MIN_PAINT_FRACTION:
+            reasons.append("pigment")
+    meta["gate"] = ",".join(reasons) or "ok"
+    return (not reasons), meta
 
 
-def sigmoid(value: float) -> float:
-    return 1.0 / (1.0 + math.exp(-value))
+# ─── Length score and reward ──────────────────────────────────────────────────
+
+GATE_WEIGHT = 0.05
+LENGTH_WEIGHT = 0.05
+PROBE_WEIGHT = 0.30
+JUDGE_WEIGHT = 0.60
+MIN_LENGTH_TOKENS = 150
+TARGET_LENGTH_TOKENS = 3000
+RUNAWAY_LENGTH_TOKENS = 6000
+
+
+def length_score(source: str) -> float:
+    tokens = len(source) / 4
+    if tokens < MIN_LENGTH_TOKENS or tokens > RUNAWAY_LENGTH_TOKENS:
+        return 0.0
+    if tokens >= TARGET_LENGTH_TOKENS:
+        return 1.0
+    return (tokens - MIN_LENGTH_TOKENS) / (TARGET_LENGTH_TOKENS - MIN_LENGTH_TOKENS)
+
+
+def probe_value(mu: float) -> float:
+    return 1.0 / (1.0 + math.exp(-mu / 4.0))
 
 
 def combine_reward(length: float, mu: float, wins: float) -> float:
-    return 0.05 + 0.05 * length + 0.30 * sigmoid(mu / 4.0) + 0.60 * wins
+    return round(GATE_WEIGHT + LENGTH_WEIGHT * length + PROBE_WEIGHT * probe_value(mu) + JUDGE_WEIGHT * wins, 4)
 
 
-def group_advantages(rewards: list[float | None], eps: float = 1e-6) -> list[float | None]:
-    """GRPO advantages over the kept samples; a dropped sample (None) stays None.
-
-    Mean and std are taken over the kept samples only. A group whose kept rewards
-    are all equal gets zero advantages.
-    """
+def group_advantages(rewards: list[float | None]) -> list[float | None]:
+    """Modal's skip_infra_rewards for one group: a dropped sample (None) stays None; the mean
+    and the sample std (+1e-6) are over the kept samples only."""
     kept = [reward for reward in rewards if reward is not None]
     if not kept:
         return [None] * len(rewards)
     mean = sum(kept) / len(kept)
-    std = math.sqrt(sum((reward - mean) ** 2 for reward in kept) / len(kept))
-    # TODO(published): confirm the std normaliser (population vs sample, eps).
-    return [None if reward is None else (reward - mean) / (std + eps) for reward in rewards]
+    if len(kept) > 1:
+        var = sum((v - mean) ** 2 for v in kept) / (len(kept) - 1)
+        scale = var**0.5 + 1e-6
+    else:
+        scale = 1e-6
+    return [None if reward is None else (reward - mean) / scale for reward in rewards]
 
 
-# ─── Renderer ─────────────────────────────────────────────────────────────────
+# ─── Pairwise judge ───────────────────────────────────────────────────────────
 
-import base64
-import os
-import shutil
-import subprocess
-import tempfile
-from pathlib import Path
-
-RENDER_SCRIPT = Path(__file__).resolve().parent / "render.js"
-RENDER_PACKAGES = {"puppeteer-core": "23.11.1", "p5": "2.3.2", "p5.brush": "2.2.1"}
-RENDER_TIMEOUT_S = 180
-CHROMIUM_ENV_VARS = ("PAINT_RENDER_CHROMIUM", "PUPPETEER_EXECUTABLE_PATH", "CHROMIUM_PATH")
-CHROMIUM_NAMES = ("chromium", "chromium-browser", "google-chrome", "chrome")
+JUDGE_REFS = 4
 
 
-def find_chromium() -> str | None:
-    for name in CHROMIUM_ENV_VARS:
-        value = os.environ.get(name)
-        if value and Path(value).is_file() and os.access(value, os.X_OK):
-            return value
-    for name in CHROMIUM_NAMES:
-        found = shutil.which(name)
-        if found:
-            return found
-    return None
-
-
-def find_node() -> str | None:
-    value = os.environ.get("PAINT_RENDER_NODE")
-    if value and Path(value).is_file() and os.access(value, os.X_OK):
-        return value
-    return shutil.which("node")
-
-
-def render_modules() -> Path | None:
-    """``$PAINT_RENDER_HOME/node_modules`` when it holds all three packages, else None.
-
-    TODO(call 2): the install-on-setup path (npm install of RENDER_PACKAGES into a
-    cache folder) when PAINT_RENDER_HOME is unset or incomplete.
-    """
-    home = os.environ.get("PAINT_RENDER_HOME")
-    if not home:
-        return None
-    modules = Path(home) / "node_modules"
-    if all((modules / package / "package.json").is_file() for package in RENDER_PACKAGES):
-        return modules
-    return None
-
-
-def _kill_group(proc: subprocess.Popen) -> None:
-    import signal
-
+def _vote(judge, a: bytes, b: bytes) -> str | None:
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
-    proc.communicate()
-
-
-def render_sketch(code: str, *, seed: int = 0, timeout: float = RENDER_TIMEOUT_S) -> tuple[bytes | None, dict]:
-    """Render ``code`` to a PNG. Returns ``(png, {"render": "ok"})``, ``(None, {"render": "fail", ...})``
-    when the sketch or canvas failed, or ``(None, {"render": "unavailable", ...})`` when the
-    browser, node or the packages are missing (an infrastructure failure)."""
-    chromium = find_chromium()
-    node = find_node()
-    modules = render_modules()
-    missing = [name for name, value in (("chromium", chromium), ("node", node), ("node_modules", modules)) if not value]
-    if missing:
-        return None, {"render": "unavailable", "missing": ",".join(missing)}
-    with tempfile.TemporaryDirectory(prefix="paint-render-") as workdir:
-        sketch_path = Path(workdir) / "sketch.js"
-        sketch_path.write_text(code, encoding="utf-8")
-        env = {
-            "PATH": os.environ.get("PATH", ""),
-            "HOME": workdir,
-            "PAINT_RENDER_CHROMIUM": chromium,
-            "PAINT_RENDER_MODULES": str(modules),
-        }
-        try:
-            proc = subprocess.Popen(
-                [node, str(RENDER_SCRIPT), str(sketch_path), str(seed)],
-                cwd=workdir,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
-        except OSError as err:
-            return None, {"render": "unavailable", "reason": str(err)}
-        try:
-            stdout, stderr = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            # node's chromium children share its session: end them all.
-            _kill_group(proc)
-            return None, {"render": "fail", "reason": "timeout"}
-        finally:
-            if proc.poll() is None:
-                _kill_group(proc)
-    if proc.returncode == 0:
-        for line in stdout.splitlines():
-            if line.startswith("PNGB64:"):
-                return base64.b64decode(line[len("PNGB64:"):]), {"render": "ok"}
-        return None, {"render": "fail", "reason": "no image on stdout"}
-    reason = {2: "sketch_error", 3: "render_error"}.get(proc.returncode, f"exit_{proc.returncode}")
-    return None, {"render": "fail", "reason": reason, "stderr": stderr[-500:]}
-
-
-# ─── Pairwise judge aggregation ───────────────────────────────────────────────
-
-N_REFERENCES = 4
-
-
-def pair_votes(judge: Callable[[bytes, bytes], str | None], sample: bytes, reference: bytes) -> list[float]:
-    """The sample's votes against one reference, judged in both orders (sample as A, then as B).
-
-    A vote the judge could not give (None, or anything but "A"/"B") is left out.
-    """
-    votes: list[float] = []
-    first = judge(sample, reference)
-    if first in ("A", "B"):
-        votes.append(1.0 if first == "A" else 0.0)
-    second = judge(reference, sample)
-    if second in ("A", "B"):
-        votes.append(1.0 if second == "B" else 0.0)
-    return votes
-
-
-def win_rate(judge: Callable[[bytes, bytes], str | None], sample: bytes, references: list[bytes]) -> float | None:
-    """Mean over references of the pair score (mean of its two votes); None if no reference got both votes."""
-    # A reference missing either vote is left out.
-    pairs = [votes for votes in (pair_votes(judge, sample, reference) for reference in references) if len(votes) == 2]
-    if not pairs:
+        winner = judge(a, b)
+    except Exception:  # noqa: BLE001 - a failed judge call is a missing vote, as in Modal
         return None
-    return sum(sum(votes) / len(votes) for votes in pairs) / len(pairs)
+    return winner if winner in ("A", "B") else None
+
+
+def win_rate(judge: Callable[[bytes, bytes], str | None], png: bytes, references: list[bytes]) -> float | None:
+    """Each reference judged in both orders; a reference missing either vote is left out;
+    the mean of the pair scores, or None when no reference got both votes."""
+    jobs = [(ref, flip) for ref in references for flip in (False, True)]
+    with ThreadPoolExecutor(max_workers=max(len(jobs), 1)) as pool:
+        raw = list(pool.map(lambda job: _pair(judge, png, *job), jobs))
+    got = []
+    for i in range(0, len(raw), 2):
+        a, b = raw[i], raw[i + 1]
+        if a is None or b is None:
+            continue
+        got.append((a + b) / 2)
+    if not got:
+        return None
+    return sum(got) / len(got)
+
+
+def _pair(judge, candidate: bytes, reference: bytes, flip: bool) -> float | None:
+    a, b = (reference, candidate) if flip else (candidate, reference)
+    winner = _vote(judge, a, b)
+    if winner is None:
+        return None
+    return float((winner == "A") != flip)
 
 
 # ─── Deterministic stubs (tests) ──────────────────────────────────────────────
@@ -253,77 +332,123 @@ class StubJudge:
         return "A" if len(image_a) >= len(image_b) else "B"
 
 
-# ─── Extraction and gates ─────────────────────────────────────────────────────
+# ─── Renderer ─────────────────────────────────────────────────────────────────
 
-MAX_SKETCH_CHARS = 24_000
-# TODO(published): full list and match rules (the summary elides it with "...").
-BANNED_TOKENS: tuple[str, ...] = (
-    "loadImage",
-    "fetch",
-    "XMLHttpRequest",
-    "document.",
-    "window.",
-    "eval",
-    "import",
-    "require",
-)
-# TODO(published): the ten allowed brush methods and the bare p5 shape list.
-ALLOWED_BRUSH_METHODS: frozenset[str] = frozenset()
-BARE_P5_SHAPES: tuple[str, ...] = ()
-_FENCE = re.compile(r"```(?:javascript|js)[ \t]*\n(.*?)```", re.DOTALL)
+RENDER_SCRIPT = Path(__file__).resolve().parent / "render.js"
+RENDER_PACKAGES = {"p5": "2.3.2", "p5.brush": "2.2.1", "puppeteer-core": "23.11.1"}
+RENDER_TIMEOUT_S = 180
+CHROMIUM_ENV_VARS = ("PAINT_RENDER_CHROMIUM", "PUPPETEER_EXECUTABLE_PATH", "CHROMIUM_PATH")
+CHROMIUM_NAMES = ("chromium", "chromium-browser", "google-chrome", "chrome")
+DEFAULT_RENDER_HOME = Path.home() / ".cache" / "cortex-training" / "paint-render"
 
 
-def _defines(code: str, name: str) -> bool:
-    """``function name(`` or ``name = ...`` (a function expression or arrow assigned to it)."""
-    return bool(re.search(rf"\bfunction\s+{name}\s*\(|(?<![\w.$]){name}\s*=(?!=)", code))
+def find_chromium() -> str | None:
+    for name in CHROMIUM_ENV_VARS:
+        value = os.environ.get(name)
+        if value and Path(value).is_file() and os.access(value, os.X_OK):
+            return value
+    for name in CHROMIUM_NAMES:
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
 
 
-def extract_sketch(response: str) -> str | None:
-    """The sketch in the response's javascript fence, or None when a pre-render rule fails
-    (no fence, no setup/draw, over 24,000 chars, a banned token, a data:image/ URI).
-
-    TODO(published): which fence when several, and the exact setup/draw test.
-    """
-    match = _FENCE.search(response)
-    if match is None:
-        return None
-    code = match.group(1)
-    if len(code) > MAX_SKETCH_CHARS:
-        return None
-    if not (_defines(code, "setup") and _defines(code, "draw")):
-        return None
-    if any(token in code for token in BANNED_TOKENS):
-        return None
-    if "data:image/" in code:
-        return None
-    return code
+def find_node() -> str | None:
+    value = os.environ.get("PAINT_RENDER_NODE")
+    if value and Path(value).is_file() and os.access(value, os.X_OK):
+        return value
+    return shutil.which("node")
 
 
-def gate_sketch(code: str, png_bytes: bytes | None) -> tuple[bool, dict]:
-    """Modal's gates; ``meta["gate"]`` is the comma-joined failing reasons, or ``"ok"``.
+def _has_packages(modules: Path) -> bool:
+    return all((modules / package / "package.json").is_file() for package in RENDER_PACKAGES)
 
-    The pigment gate needs the render, so it is checked only when ``png_bytes`` is given.
-    """
-    reasons: list[str] = []
-    if not re.search(r"createCanvas\s*\([^)]*\bWEBGL\b", code):
-        reasons.append("not_webgl")
-    if re.search(r"(?<![\w.])text\s*\(", code):
-        reasons.append("text")
-    if any(re.search(rf"(?<![\w.]){re.escape(name)}\s*\(", code) for name in BARE_P5_SHAPES):
-        reasons.append("bare_p5")
-    used = set(re.findall(r"\bbrush\.(\w+)", code))
-    if ALLOWED_BRUSH_METHODS and used - ALLOWED_BRUSH_METHODS:
-        reasons.append("unknown_brush")
-    if not re.search(r"\bbrush\.(circle|endShape)\s*\(", code):
-        reasons.append("no_brush_paint")
-    meta: dict[str, Any] = {}
-    if png_bytes is not None:
-        fraction = painted_fraction(png_bytes)
-        meta["painted_fraction"] = fraction
-        if fraction < MIN_PAINTED_FRACTION:
-            reasons.append("pigment")
-    meta["gate"] = ",".join(reasons) if reasons else "ok"
-    return not reasons, meta
+
+def render_home() -> Path:
+    return Path(os.environ.get("PAINT_RENDER_HOME") or DEFAULT_RENDER_HOME)
+
+
+def render_modules() -> Path | None:
+    """``node_modules`` holding p5, p5.brush and puppeteer-core under the render home, else None."""
+    modules = render_home() / "node_modules"
+    return modules if _has_packages(modules) else None
+
+
+def setup_renderer() -> Path:
+    """Install the three pinned packages into the render home with npm (the only step with network)."""
+    modules = render_modules()
+    if modules is not None:
+        return modules
+    npm = shutil.which("npm")
+    if npm is None:
+        raise RuntimeError("npm not found: install node, or point PAINT_RENDER_HOME at a folder with node_modules")
+    home = render_home()
+    home.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [npm, "install", "--no-audit", "--no-fund", "--prefix", str(home)]
+        + [f"{name}@{version}" for name, version in RENDER_PACKAGES.items()],
+        check=True,
+    )
+    modules = render_modules()
+    if modules is None:
+        raise RuntimeError(f"npm install did not produce the packages under {home}")
+    return modules
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    proc.communicate()
+
+
+def render_sketch(code: str, *, timeout: float = RENDER_TIMEOUT_S) -> tuple[bytes | None, dict]:
+    """Render ``code`` in headless chromium. ``(png, {"render": "ok"})``; ``(None, {"render": "fail"})``
+    when the sketch errored without a canvas; ``(None, {"render": "unavailable"})`` when the browser,
+    node or the packages are missing, the renderer crashed or timed out (an infrastructure failure)."""
+    chromium = find_chromium()
+    node = find_node()
+    modules = render_modules()
+    missing = [name for name, value in (("chromium", chromium), ("node", node), ("node_modules", modules)) if not value]
+    if missing:
+        return None, {"render": "unavailable", "stderr": "missing " + ",".join(missing)}
+    with tempfile.TemporaryDirectory(prefix="paint-render-") as workdir:
+        sketch_path = Path(workdir) / "sketch.js"
+        sketch_path.write_text(code, encoding="utf-8")
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": workdir,
+            "PAINT_RENDER_CHROMIUM": chromium,
+            "PAINT_RENDER_MODULES": str(modules),
+        }
+        try:
+            proc = subprocess.Popen(
+                [node, str(RENDER_SCRIPT), str(sketch_path)],
+                cwd=workdir,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+        except OSError as err:
+            return None, {"render": "unavailable", "stderr": str(err)[-400:]}
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # node's chromium children share its session: end them all.
+            _kill_group(proc)
+            return None, {"render": "unavailable", "stderr": f"timed out after {timeout:g} s"}
+        finally:
+            if proc.poll() is None:
+                _kill_group(proc)
+    if "PNGB64:" in out:
+        png = base64.b64decode(out.split("PNGB64:", 1)[1].strip())
+        return png, {"render": "ok"}
+    kind = "fail" if "SKETCH_ERROR:" in err else "unavailable"
+    return None, {"render": kind, "stderr": err[-400:]}
 
 
 # ─── Dataset and task ─────────────────────────────────────────────────────────
@@ -335,22 +460,14 @@ class PaintProblems:
     test: list[tuple[str, None]] | None
 
 
-def all_prompts() -> list[str]:
-    prompts = [PROMPT_TEMPLATE.format(palette=palette, species=species) for species in SPECIES for palette in PALETTES]
-    # TODO(published): how 8 prompts become 224 train + 8 eval (repetition / order) under Random(7).
-    random.Random(SHUFFLE_SEED).shuffle(prompts)
-    return prompts
-
-
-def train_prompts() -> list[str]:
-    raise NotImplementedError("TODO(published): needs the published split rule")
-
-
-def eval_prompts() -> list[str]:
-    raise NotImplementedError("TODO(published): needs the published split rule")
-
-
 class PaintTask:
+    """Scores completions with Modal's rules. Every scorer is optional and pluggable:
+    ``renderer(code) -> (png, meta)``, ``probe(png) -> mu``, ``judge(image_a, image_b) -> "A" | "B" | None``
+    and ``references() -> [png, ...]`` (called once per sample). With no judge, ``wins`` is 0;
+    with no probe, the CPU HPSv3 probe is used.
+    A probe may also offer ``score_many(pngs) -> [mu | None, ...]`` for batched scoring.
+    """
+
     name = "paint_with_code"
     evaluation_name = "paint_with_code reward"
 
@@ -361,13 +478,17 @@ class PaintTask:
         probe: Callable[[bytes], float | None] | None = None,
         judge: Callable[[bytes, bytes], str | None] | None = None,
         references: Callable[[], list[bytes]] | None = None,
+        render_workers: int = 8,
     ) -> None:
         self.renderer = renderer or render_sketch
-        # TODO(call 2): default probe = CPU HPSv3 (lazy); None here means "no probe configured".
+        if probe is None:
+            from recipes.rl_quickstart.paint_with_code.probe import HPSv3Probe
+
+            probe = HPSv3Probe()
         self.probe = probe
         self.judge = judge
         self.references = references
-        self._reference_images: list[bytes] | None = None
+        self.render_workers = render_workers
 
     def load(self, *, seed: int = 0) -> PaintProblems:
         # The split is fixed by Random(7), as published; ``seed`` does not reshuffle it.
@@ -383,53 +504,89 @@ class PaintTask:
             tokens = tokens["input_ids"]
         return [int(token) for token in tokens]
 
-    def _references(self) -> list[bytes]:
-        if self._reference_images is None:
-            self._reference_images = list(self.references()) if self.references else []
-        return self._reference_images
+    # Scoring is split in stages so a batch can render in parallel and probe in one call.
 
-    def score_response(self, response: str, answer: Any, *, result: dict, max_tokens: int | None):
-        code = extract_sketch(response)
-        if code is None:
-            return 0.0, {"gate": "extract"}
-        ok, meta = gate_sketch(code, None)
-        if not ok:
-            return 0.0, meta
+    def _render(self, code: str) -> tuple[bytes | None, dict]:
         try:
-            png, render_meta = self.renderer(code)
+            return self.renderer(code)
         except Exception as err:  # noqa: BLE001 - a renderer that raises is down
-            meta.update({"render": "unavailable", "error": type(err).__name__})
-            return None, meta
-        meta.update(render_meta)
-        if render_meta.get("render") == "unavailable":
-            return None, meta
+            return None, {"render": "unavailable", "stderr": f"{type(err).__name__}: {err}"[-400:]}
+
+    def _probe_many(self, pngs: list[bytes]) -> list[float | None]:
+        many = getattr(self.probe, "score_many", None)
+        if callable(many):
+            try:
+                return list(many(pngs))
+            except Exception:  # noqa: BLE001 - a probe that raises is down
+                return [None] * len(pngs)
+        out: list[float | None] = []
+        for png in pngs:
+            try:
+                out.append(self.probe(png))
+            except Exception:  # noqa: BLE001
+                out.append(None)
+        return out
+
+    def _finish(self, code: str, png: bytes | None, render_meta: dict, mu: float | None, *, probed: bool):
         if png is None:
-            return 0.0, meta
-        ok, pigment_meta = gate_sketch(code, png)
-        meta.update(pigment_meta)
+            if render_meta.get("render") == "unavailable":
+                return None, {**render_meta, "infra": "render"}
+            return 0.0, dict(render_meta)
+        meta = dict(render_meta)
+        ok, gate_meta = gate_sketch(code, png)
+        meta.update(gate_meta)
         if not ok:
             return 0.0, meta
         length = length_score(code)
-        meta["length"] = length
-        try:
-            mu = self.probe(png) if self.probe is not None else None
-        except Exception:  # noqa: BLE001 - a probe that raises is down
-            mu = None
+        meta["length"] = round(length, 3)
+        if not probed:
+            mu = self._probe_many([png])[0]
         if mu is None:
-            meta["probe"] = "unavailable"
-            return None, meta
+            return None, {**meta, "infra": "hpsv3"}
         meta["mu"] = float(mu)
+        meta["probe"] = round(probe_value(float(mu)), 3)
         wins = 0.0
         if self.judge is not None:
             try:
-                references = self._references()
+                references = list(self.references()) if self.references is not None else []
                 wins = win_rate(self.judge, png, references) if references else None
             except Exception:  # noqa: BLE001 - a judge or pool that raises is down
                 wins = None
             if wins is None:
-                meta["judge"] = "unavailable"
-                return None, meta
-        meta["wins"] = wins
+                return None, {**meta, "infra": "judge"}
+            meta["wins"] = round(wins, 3)
         reward = combine_reward(length, float(mu), wins)
         meta["reward"] = reward
         return reward, meta
+
+    def score_response(self, response: str, answer: Any, *, result: dict, max_tokens: int | None):
+        """``(reward, meta)``; reward None is an infrastructure drop."""
+        code = extract_sketch(response)
+        if code is None:
+            return 0.0, {"gate": "no valid sketch"}
+        png, render_meta = self._render(code)
+        return self._finish(code, png, render_meta, None, probed=False)
+
+    def score_many(self, responses: list[str]) -> list[tuple[float | None, dict]]:
+        """``score_response`` for a batch: renders in a thread pool, then one batched probe call."""
+        codes = [extract_sketch(response) for response in responses]
+        todo = [i for i, code in enumerate(codes) if code is not None]
+        renders: dict[int, tuple[bytes | None, dict]] = {}
+        if todo:
+            with ThreadPoolExecutor(max_workers=max(1, min(self.render_workers, len(todo)))) as pool:
+                for i, rendered in zip(todo, pool.map(lambda i: self._render(codes[i]), todo)):
+                    renders[i] = rendered
+        to_probe = [
+            i
+            for i in todo
+            if renders[i][0] is not None and gate_sketch(codes[i], renders[i][0])[0]
+        ]
+        mus = dict(zip(to_probe, self._probe_many([renders[i][0] for i in to_probe]))) if to_probe else {}
+        out: list[tuple[float | None, dict]] = []
+        for i, code in enumerate(codes):
+            if code is None:
+                out.append((0.0, {"gate": "no valid sketch"}))
+                continue
+            png, render_meta = renders[i]
+            out.append(self._finish(code, png, render_meta, mus.get(i), probed=i in mus))
+        return out

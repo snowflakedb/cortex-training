@@ -1,6 +1,9 @@
+# Copyright 2025 Snowflake Inc.
+# SPDX-License-Identifier: Apache-2.0
+
 """Paint-with-code GRPO on Inkling 2 Small (LoRA), text-only.
 
-DRAFT (call 1). The loop follows recipes/rl_quickstart/runner.py, with two
+The loop follows recipes/rl_quickstart/runner.py, with two
 differences that runner.py cannot express without changing math_grpo's
 behaviour: prompts come from Inkling's own tokenizer chat template (there is no
 tinker renderer for Inkling), and a sample whose scoring hit an infrastructure
@@ -20,6 +23,7 @@ from recipes.logging import setup_logging
 from recipes.rl_quickstart.paint_with_code.probe import HPSv3Probe
 from recipes.rl_quickstart.paint_with_code.task import PaintTask
 from recipes.rl_quickstart.paint_with_code.task import group_advantages
+from recipes.rl_quickstart.paint_with_code.task import setup_renderer
 from recipes.rl_quickstart.runner import job_body
 from recipes.rl_quickstart.runner import processing_block
 from recipes.rl_quickstart.runner import write_job_record
@@ -67,6 +71,8 @@ class Config:
     reasoning_effort: str = "none"
     # CPU threads for the HPSv3 probe; None reads PAINT_PROBE_THREADS, else torch's default.
     probe_threads: int | None = None
+    # Sketches rendered at once (one headless chromium each).
+    render_workers: int = 8
 
     problems_per_batch: int = 8
     group_size: int = 8
@@ -94,6 +100,18 @@ def load_tokenizer(name: str):
     from transformers import AutoTokenizer
 
     return AutoTokenizer.from_pretrained(name)
+
+
+def score_batch(task, results: list[dict], answers: list, max_tokens: int | None) -> list[tuple[float | None, dict]]:
+    """Score every rollout of a batch: ``task.score_many`` (parallel renders, one probe call) when
+    the task has it, else ``score_response`` one by one."""
+    many = getattr(task, "score_many", None)
+    if callable(many):
+        return many([result.get("text") or "" for result in results])
+    return [
+        task.score_response(result.get("text") or "", answer, result=result, max_tokens=max_tokens)
+        for result, answer in zip(results, answers)
+    ]
 
 
 def run(config: Config, task: PaintTask) -> None:
@@ -166,6 +184,7 @@ def run(config: Config, task: PaintTask) -> None:
             if len(results_D) != len(prompts_D):
                 raise RuntimeError(f"asked for {len(prompts_D)} rollouts, got {len(results_D)} results")
 
+            scored_D = score_batch(task, results_D, [answer for _, answer in batch for _ in range(config.group_size)], config.max_tokens)
             kept_rewards: list[float] = []
             n_dropped = 0
             task_metrics: dict[str, list[float]] = {}
@@ -174,12 +193,7 @@ def run(config: Config, task: PaintTask) -> None:
             for problem_idx, (prompt_tokens, (_, answer)) in enumerate(zip(prompt_tokens_P, batch)):
                 group_slice = slice(problem_idx * config.group_size, (problem_idx + 1) * config.group_size)
                 group = results_D[group_slice]
-                scored = [
-                    task.score_response(
-                        result.get("text") or "", answer, result=result, max_tokens=config.max_tokens
-                    )
-                    for result in group
-                ]
+                scored = scored_D[group_slice]
                 rewards_G = [reward for reward, _ in scored]
                 for _, meta in scored:
                     for name, value in meta.items():
@@ -266,7 +280,13 @@ def run(config: Config, task: PaintTask) -> None:
 
 def main(config: Config) -> None:
     # The first live run: gates, length and HPSv3 on CPU; no pairwise judge, so its 0.60 weight scores 0.
-    run(config, PaintTask(probe=HPSv3Probe(threads=config.probe_threads)))
+    # npm-installs the pinned renderer packages into PAINT_RENDER_HOME unless they are there.
+    setup_renderer()
+    probe = HPSv3Probe(threads=config.probe_threads)
+    try:
+        run(config, PaintTask(probe=probe, render_workers=config.render_workers))
+    finally:
+        probe.close()
 
 
 if __name__ == "__main__":

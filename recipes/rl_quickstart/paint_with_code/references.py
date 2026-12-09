@@ -3,26 +3,25 @@
 
 """The judge's reference pool, loaded at run time (not vendored).
 
-HF `FineEnvs/watercolour-reference-pool` (CC-BY-4.0): rows whose reference
-photo is cc-by-sa are dropped, leaving 167 of 178 (73 love, 94 okay).
-
-DRAFT (call 1). TODO(published): the column names for the image and the
-love/okay label, and how the 4 references (2 love, 2 okay) are drawn.
+Hugging Face ``FineEnvs/watercolour-reference-pool`` (CC-BY-4.0). Rows whose
+``reference_photo_licence`` is ``cc-by-sa`` are dropped, leaving 167 of 178
+(73 love, 94 okay). As in Modal's example, each call draws 2 "love" and 2 "okay"
+references at random (``tier`` column, ``image`` column).
 """
 
 from __future__ import annotations
 
 import io
 import random
+import threading
 
 DATASET = "FineEnvs/watercolour-reference-pool"
 DROPPED_LICENCES = frozenset({"cc-by-sa"})
-N_LOVE = 2
-N_OKAY = 2
+JUDGE_REFS = 4
 
 
 def keep_row(row: dict) -> bool:
-    return str(row.get("reference_photo_licence", "")).strip().lower() not in DROPPED_LICENCES
+    return str(row.get("reference_photo_licence") or "").strip().lower() not in DROPPED_LICENCES
 
 
 def _png(image) -> bytes:
@@ -31,30 +30,41 @@ def _png(image) -> bytes:
     if isinstance(image, dict) and image.get("bytes"):
         return bytes(image["bytes"])
     buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
+    image.convert("RGB").save(buffer, format="PNG")
     return buffer.getvalue()
 
 
 class ReferencePool:
-    """Callable returning 4 reference PNGs (2 love, 2 okay), drawn once with `seed`."""
+    """``references()`` for ``PaintTask``: ``k // 2`` love and the rest okay, drawn per call."""
 
-    def __init__(self, rows=None, *, seed: int = 0, label_key: str = "label", image_key: str = "image") -> None:
+    def __init__(self, rows=None, *, k: int = JUDGE_REFS, seed: int | None = None) -> None:
         self._rows = rows
-        self.seed = seed
-        self.label_key = label_key
-        self.image_key = image_key
+        self._pools: dict[str, list[bytes]] | None = None
+        self._lock = threading.Lock()
+        self.k = k
+        self._rng = random.Random(seed)
 
-    def rows(self) -> list[dict]:
-        if self._rows is None:
-            from datasets import load_dataset
+    def pools(self) -> dict[str, list[bytes]]:
+        with self._lock:
+            if self._pools is None:
+                rows = self._rows
+                if rows is None:
+                    from datasets import load_dataset
 
-            self._rows = list(load_dataset(DATASET, split="train"))
-        return [row for row in self._rows if keep_row(row)]
+                    rows = load_dataset(DATASET, split="train")
+                pools: dict[str, list[bytes]] = {"love": [], "okay": []}
+                for row in rows:
+                    tier = str(row["tier"])
+                    if tier in pools and keep_row(row):
+                        pools[tier].append(_png(row["image"]))
+                self._pools = pools
+            return self._pools
 
     def __call__(self) -> list[bytes]:
-        rows = self.rows()
-        love = [row for row in rows if row.get(self.label_key) == "love"]
-        okay = [row for row in rows if row.get(self.label_key) == "okay"]
-        rng = random.Random(self.seed)
-        picked = rng.sample(love, N_LOVE) + rng.sample(okay, N_OKAY)
-        return [_png(row[self.image_key]) for row in picked]
+        pools = self.pools()
+        n_love = self.k // 2
+        n_okay = self.k - n_love
+        if len(pools["love"]) < n_love or len(pools["okay"]) < n_okay:
+            raise RuntimeError("reference pool is missing love or okay images")
+        with self._lock:
+            return self._rng.sample(pools["love"], n_love) + self._rng.sample(pools["okay"], n_okay)
