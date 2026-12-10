@@ -1279,6 +1279,21 @@ same id with its `checkpoint_type` and `created_at`. Resolve the id from either;
 `checkpoint_path` is a mount inside the saving job's containers and does not
 resolve from any other job.
 
+`stage_path` is the checkpoint's location on the job's stage, and its scheme
+depends on where that stage lives. On an S3 stage it is `s3://<stage>/...` as
+shown above. On an Azure Blob stage (accounts hosted on Azure) it is an `https`
+URL with the same path below the container:
+
+```json
+{
+  "stage_path": "https://<account>.blob.core.windows.net/<container>/.../checkpoints/cp_00000000-0000-4000-8000-000000000001/global_step1/"
+}
+```
+
+The URL never carries a credential (no SAS token). Do not test for an `s3://`
+prefix or parse the scheme: match the `/checkpoints/(cp_[0-9a-fA-F-]+)/`
+segment as above, which is identical on both.
+
 ### 6.4 Runtime load - `POST /{job_id}/load`
 
 ```json
