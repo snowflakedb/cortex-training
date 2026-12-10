@@ -99,6 +99,16 @@ def test_example_models_take_the_examples_job_and_renderer(monkeypatch, override
     assert task.model == config.model
 
 
+def test_a_default_run_takes_the_examples_release_image(monkeypatch):
+    from recipes.rl_quickstart import runner
+
+    monkeypatch.setenv("CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS", "0")
+    body = runner.job_body(geometry_train.Config(job_config=LORA_JOB))
+
+    assert body["debug"] == {"job": {"image_tag": geometry_train.EXAMPLE_IMAGE_TAG}}
+    assert geometry_train.EXAMPLE_IMAGE_TAG.startswith("release_")
+
+
 class _Tokenizer:
     def encode(self, text, add_special_tokens=False):
         return [ord(character) for character in text]

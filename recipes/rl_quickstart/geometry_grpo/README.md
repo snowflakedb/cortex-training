@@ -6,15 +6,15 @@ question about it. The model is asked to reason step by step and put its final a
 when that answer is numerically the reference, and 0 otherwise. `task.py` loads the problems, builds the prompts and
 scores the answers. It is the task veRL's and NeMo-RL's vision GRPO examples use.
 
-This is internal only. It sends image prompts, which the server serves only on jobs that have media turned on, on a
-serving image with Arctic Platform's media support for these models. Today that means a dev image
-(`debug_image_tag=`, with `CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS=1`).
+It sends image prompts, which the server serves only on jobs that have media turned on, on a serving image with
+Arctic Platform's media support for these models. The deployed image does not have that support yet, so the example
+runs its jobs on `release_20261210_115329_df2c5ddb9c4` (`EXAMPLE_IMAGE_TAG` in `train.py`) as a per-job debug image,
+which the account must be allowed to use. Pass `debug_image_tag=` to use another image.
 
 ## Run
 
 ```bash
-CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS=1 \
-  python -m recipes.rl_quickstart.geometry_grpo.train debug_image_tag=IMAGE_TAG
+python -m recipes.rl_quickstart.geometry_grpo.train
 ```
 
 The default is Qwen3.6-35B-A3B with LoRA. Pass `model=Qwen/Qwen3.8-27B` for the dense model, and `lora=false` for a
@@ -63,8 +63,8 @@ each, up to 1,024 response tokens.
 
 ## Results
 
-On dev images with that media support, each model and mode with this example's job file, 10 steps with an eval at
-steps 0, 5 and 9 on 128 test problems:
+On qa6, on dev images with that media support, each model and mode with this example's job file, 10 steps with an
+eval at steps 0, 5 and 9 on 128 test problems:
 
 | Model | Mode | Test accuracy (steps 0, 5, 9) |
 |---|---|---|
@@ -72,3 +72,11 @@ steps 0, 5 and 9 on 128 test problems:
 | Qwen3.8-27B | full-weight | 0.523, 0.664, 0.750 |
 | Qwen3.6-35B-A3B | LoRA | 0.672, 0.656, 0.719 |
 | Qwen3.6-35B-A3B | full-weight | 0.672, 0.789, 0.852 |
+
+On qa6, on `EXAMPLE_IMAGE_TAG` with the example's defaults, LoRA, 5 steps with an eval at steps 0 and 4 on 64 test
+problems:
+
+| Model | Test accuracy (steps 0, 4) |
+|---|---|
+| Qwen3.8-27B | 0.625, 0.719 |
+| Qwen3.6-35B-A3B | 0.719, 0.719 |

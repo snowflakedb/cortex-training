@@ -20,6 +20,9 @@ EXAMPLE_JOBS = {
 # Qwen3.5's chat format without thinking, for every model with an example job: tinker-cookbook's default renderers
 # for them think, which 1,024 response tokens can't hold.
 EXAMPLE_RENDERER = "qwen3_5_disable_thinking"
+# A serving image with the media support these models need (Arctic Platform's Qwen3.5 vision-language loading, and
+# a vision tower whose attention stays local under sequence parallelism), which the deployed image does not have yet.
+EXAMPLE_IMAGE_TAG = "release_20261210_115329_df2c5ddb9c4"
 
 
 @chz.chz
@@ -65,7 +68,8 @@ class Config:
     entropy_coeff: float = 0.0
     remove_constant_reward_groups: bool = True
 
-    debug_image_tag: str | None = None
+    # Passing a tag also turns on the create-job debug options for the run.
+    debug_image_tag: str | None = EXAMPLE_IMAGE_TAG
     eval_every: int = 5
     eval_temperature: float | None = 0.0
     eval_max_tokens: int | None = None
