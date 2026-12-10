@@ -1,0 +1,14 @@
+id: captain-robot-agent-sft
+title: CaPtain robot-agent multimodal SFT
+status: experimental
+task: sft
+methods:
+  - full-parameter
+datasets:
+  - YijiaFan/CaPtain-SFT-Data
+precision:
+  - bfloat16
+provenance:
+  project: waltstephen/CaPtain
+  recipe: sft/train/train_sft.py
+last_validated: null

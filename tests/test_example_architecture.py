@@ -25,6 +25,7 @@ EXAMPLE_FOLDERS = (
     "sft_quickstart/custom_loss",
     "dpo_quickstart",
     "sft_quickstart/dare",
+    "sft_quickstart/captain",
     "rl_quickstart/math_grpo",
     "inference",
     "model_deployment",

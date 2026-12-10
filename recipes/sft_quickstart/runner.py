@@ -20,11 +20,13 @@ from recipes.logging import setup_logging
 from recipes.utils import build_job
 from recipes.utils import build_renderer
 from recipes.utils import collate
+from recipes.utils import encoded_media_batch
 from recipes.utils import forward
 from recipes.utils import forward_backward_step
 from recipes.utils import inference_job_args
 from recipes.utils import log_saved_checkpoints
 from recipes.utils import make_client
+from recipes.utils import media_batch_inputs
 from recipes.utils import example_connection_args
 from recipes.utils import running_job
 from recipes.utils import save_example_checkpoints
@@ -79,8 +81,11 @@ class Task(Protocol):
 def job_body(config: Config) -> dict:
     """The training job: the catalog file, sft/overrides.json, the example's own
     overrides.json (see :func:`_example_overrides`), then ``config``.
+
+    A config with ``external_stage_path`` starts the training sub-job from the weights at that
+    stage path (see docs/guides/training/external-weights.md), also with ``job_config=``.
     """
-    return build_job(
+    body = build_job(
         "training",
         model=config.model,
         context=config.context,
@@ -95,6 +100,12 @@ def job_body(config: Config) -> dict:
         max_seq_len=config.max_seq_len,
         debug_image_tag=config.debug_image_tag,
     )
+    stage_path = getattr(config, "external_stage_path", None)
+    if stage_path:
+        for sub in body.get("sub_job_configs") or ():
+            if sub.get("job_type") == "training":
+                sub["source_checkpoint_info"] = {"external_stage_path": stage_path}
+    return body
 
 
 def _example_overrides(config: Config) -> list[Path]:
@@ -113,6 +124,53 @@ def causal_cross_entropy_processing() -> dict[str, Any]:
         "post": ["compute_logprobs"],
         "config": {},
     }
+
+
+def weighted_cross_entropy_processing() -> dict[str, Any]:
+    return {"loss_fn": "weighted_cross_entropy", "post": ["compute_logprobs"]}
+
+
+def collate_sequences(
+    sequences: list[Any],
+    *,
+    pad_token_id: int,
+    max_seq_len: int,
+    pad_to_max_seq_len: bool = False,
+) -> tuple[dict[str, Any], dict[str, torch.Tensor]]:
+    """``collate``, plus the media keys of the sequences that carry media (``TrainSequence.media``)."""
+    kwargs, context = collate(
+        sequences,
+        pad_token_id=pad_token_id,
+        max_seq_len=max_seq_len,
+        pad_to_max_seq_len=pad_to_max_seq_len,
+    )
+    media = [getattr(sequence, "media", None) for sequence in sequences]
+    if any(item is not None for item in media):
+        kwargs.update(media_batch_inputs(kwargs["input_ids"], media))
+    return kwargs, context
+
+
+def batch_media_processing(config: Config, kwargs: dict[str, Any]) -> dict | None:
+    """The frame's ``media_processing`` for a batch with encoded media, else None.
+
+    A supervised job has no sampling sub-job to copy media settings from, so they come from
+    ``config.media_processing``; ``{}`` (the default) is vLLM's defaults.
+    """
+    if not encoded_media_batch(kwargs):
+        return None
+    return dict(getattr(config, "media_processing", None) or {})
+
+
+def per_step_normalized(context: dict[str, torch.Tensor], tokens_per_step: float) -> dict[str, torch.Tensor]:
+    """``context`` for ``weighted_cross_entropy`` so that the step's loss is ``sum(loss_mask * NLL) / tokens_per_step``.
+
+    The server sums ``weight * NLL`` over the whole request without normalizing, however it
+    splits the rows across ranks, so a constant per-step denominator reproduces a trainer that
+    divides every step by the same token count instead of by that step's own.
+    """
+    if not tokens_per_step > 0:
+        raise ValueError(f"loss_tokens_per_step must be positive, got {tokens_per_step!r}")
+    return {**context, "logprob_weights_shifted": context["loss_mask"] / float(tokens_per_step)}
 
 
 def lr_multiplier(step: int, total_steps: int, *, schedule: str = "linear", warmup_ratio: float = 0.0) -> float:
@@ -143,12 +201,16 @@ def heldout_nll(
     pad_token_id: int,
     max_seq_len: int,
     pad_to_max_seq_len: bool = False,
+    media_processing: dict | None = None,
 ) -> float:
-    """Token-weighted mean NLL over whole batches, from no-grad forward passes."""
+    """Token-weighted mean NLL over whole batches, from no-grad forward passes.
+
+    ``media_processing`` goes with batches that carry encoded media.
+    """
     total_nll = 0.0
     total_weight = 0.0
     for start in range(0, len(sequences), batch_size):
-        kwargs, context = collate(
+        kwargs, context = collate_sequences(
             sequences[start : start + batch_size],
             pad_token_id=pad_token_id,
             max_seq_len=max_seq_len,
@@ -157,7 +219,12 @@ def heldout_nll(
         loss_mask = context["loss_mask"]
         # forward reads labels as sent, for every model provider.
         kwargs["labels"] = next_token_labels(kwargs["input_ids"], loss_mask)
-        logprobs = forward(client, job_id, kwargs)["logprobs"]
+        logprobs = forward(
+            client,
+            job_id,
+            kwargs,
+            media_processing=media_processing if encoded_media_batch(kwargs) else None,
+        )["logprobs"]
         total_nll -= float((logprobs.float() * loss_mask).sum())
         total_weight += float(loss_mask.sum())
     return total_nll / total_weight
@@ -234,6 +301,9 @@ def train(config: Config, task: Task) -> dict[str, Any]:
         if eval_sequences:
             logger.info("valid_nll on %d held-out examples every %d steps", n_eval, eval_every)
 
+    # Set, every step's loss is sum(loss_mask * NLL) / loss_tokens_per_step; unset, the token-weighted mean.
+    tokens_per_step = getattr(config, "loss_tokens_per_step", None)
+
     client = make_client(config.config, config.connection)
     connection_args = example_connection_args(config.config, config.connection)
 
@@ -247,6 +317,7 @@ def train(config: Config, task: Task) -> dict[str, Any]:
             pad_token_id=pad_token_id,
             max_seq_len=max_seq_len,
             pad_to_max_seq_len=config.pad_to_max_length,
+            media_processing=dict(getattr(config, "media_processing", None) or {}),
         )
         logger.info("valid_nll %.4f", valid_nll)
         return {"valid_nll": valid_nll, "time_valid": time.time() - eval_start}
@@ -278,27 +349,42 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                 )
                 for row in batch_rows
             ]
-            kwargs, context = collate(
+            kwargs, context = collate_sequences(
                 sequences,
                 pad_token_id=pad_token_id,
                 max_seq_len=max_seq_len,
                 pad_to_max_seq_len=config.pad_to_max_length,
             )
+            loss_weight_sum = float(context["loss_mask"].sum())
+            if tokens_per_step:
+                context = per_step_normalized(context, tokens_per_step)
             fwd_bwd_result, step_result = forward_backward_step(
                 client,
                 job_id,
                 kwargs,
                 context=context,
                 learning_rate=current_lr,
-                processing=causal_cross_entropy_processing(),
+                processing=(
+                    weighted_cross_entropy_processing() if tokens_per_step else causal_cross_entropy_processing()
+                ),
+                media_processing=batch_media_processing(config, kwargs),
             )
 
-            train_loss = float(fwd_bwd_result["avg_loss"])
-            metrics.update(fwd_bwd_result.get("metrics") or {})
+            step_metrics = fwd_bwd_result.get("metrics") or {}
+            if tokens_per_step:
+                if "weighted_cross_entropy_objective_sum" not in step_metrics:
+                    raise RuntimeError("the weighted_cross_entropy result has no weighted_cross_entropy_objective_sum")
+                # sum(loss_mask * NLL) / tokens_per_step, the loss the step trained on.
+                objective = float(step_metrics["weighted_cross_entropy_objective_sum"])
+                metrics["train_loss"] = objective
+                train_loss = objective * tokens_per_step / max(loss_weight_sum, 1e-12)
+            else:
+                train_loss = float(fwd_bwd_result["avg_loss"])
+            metrics.update(step_metrics)
             metrics.update(step_result.get("metrics") or {})
             metrics.update(
                 train_nll=train_loss,
-                loss_weight_sum=float(context["loss_mask"].sum()),
+                loss_weight_sum=loss_weight_sum,
                 global_steps=step_result.get("global_steps", step + 1),
                 progress=step / n_train_batches,
                 time_total=time.time() - start_time,
