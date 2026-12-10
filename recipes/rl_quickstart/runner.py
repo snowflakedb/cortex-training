@@ -339,6 +339,8 @@ def train(config: Config, task: Task) -> None:
                 max_cache_bytes=router_replay_max_cache_bytes,
             )
             sampling_job_id = f"{job_id}:sampling:0"
+        # Read on the first batch with encoded media.
+        sampler_media_processing: dict | None = None
 
         for batch_idx in range(total_steps):
             t_start = time.time()
@@ -472,9 +474,18 @@ def train(config: Config, task: Task) -> None:
                 )
                 if any(media is not None for media in media_D):
                     kwargs.update(media_batch_inputs(kwargs["input_ids"], media_D))
-                # Encoded media is preprocessed on the training job with the media settings the job body
-                # gave the sampler, so training sees what the sampler saw.
-                media_processing = media_processing_from_job(body) if encoded_media_batch(kwargs) else None
+                # Encoded media is preprocessed on the training job with the sampler's media settings, so
+                # training sees what the sampler saw. An attached job's sampler runs with its own, which
+                # need not be the body's.
+                media_processing = None
+                if encoded_media_batch(kwargs):
+                    if sampler_media_processing is None:
+                        sampler_media_processing = (
+                            client.sampling_media_processing(job_id)
+                            if config.job_id is not None
+                            else media_processing_from_job(body)
+                        )
+                    media_processing = sampler_media_processing
                 fwd_bwd_result, step_result = forward_backward_step(
                     client,
                     job_id,

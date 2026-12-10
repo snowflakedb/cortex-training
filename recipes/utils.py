@@ -668,6 +668,17 @@ class MediaPrompt:
             raise ValueError(f"media kind must be one of {sorted(MEDIA_BATCH_KEYS)}, got {self.kind!r}")
         if self.media is None:
             _media_chunk(self.model_input, self.kind)
+        # The training row carries only this item, so the sampler must see no other.
+        chunk_names = [
+            type(chunk).__name__ for chunk in self.model_input.chunks if isinstance(chunk, (ImageChunk, VideoChunk))
+        ]
+        expected = _MEDIA_CHUNKS[self.kind].__name__
+        if len(chunk_names) > 1 or set(chunk_names) - {expected}:
+            raise ValueError(
+                f"a {self.kind} media prompt trains on one item, so its model_input holds no media but that one "
+                f"{expected}; got {', '.join(chunk_names)}"
+            )
+        if self.media is None:
             return
         values_key, grid_key, _, _ = MEDIA_BATCH_KEYS[self.kind]
         missing = {values_key, grid_key} - set(self.media)

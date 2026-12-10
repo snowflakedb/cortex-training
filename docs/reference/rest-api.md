@@ -3375,8 +3375,6 @@ the create-job body that made it, and
 `serialize_forward_backward_args(..., media_processing=...)` adds them to the
 frame. A kind comes one way or the other in a batch, not both.
 
-=======
->>>>>>> origin/main
 They are behind the same service media setting as media prompts
 ([section 6.6](#chunked-modelinput-prompts)), off by default. The server
 reads only the frame header, before the batch is staged on the job:

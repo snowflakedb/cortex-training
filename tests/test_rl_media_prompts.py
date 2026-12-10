@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import random
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -38,6 +39,8 @@ from recipes.utils import sequence_from_rollout
 PLACEHOLDER = 18
 PNG_BYTES = b"\x89PNG\r\n\x1a\nfake-image"
 SETTINGS = {"media_io_kwargs": {"video": {"video_backend": "pynvvideocodec"}}, "video_pruning_rate": 0.0}
+# An attached job's sampler, created with other settings than the body built here.
+LIVE_SETTINGS = {"mm_processor_kwargs": {"fps": 2}}
 
 
 def _video_prompt(tubelets: int = 1) -> MediaPrompt:
@@ -141,6 +144,18 @@ class TestMediaBatchInputs:
         with pytest.raises(ValueError, match="needs one ImageChunk"):
             MediaPrompt(model_input=_server_prompt(b"clip").model_input, kind="image", token_id=PLACEHOLDER)
 
+    def test_a_media_prompt_s_model_input_holds_no_other_media(self):
+        image, video = ImageChunk(data=PNG_BYTES, format="png"), VideoChunk(data=b"clip", format="mp4")
+        mixed = ModelInput(chunks=(EncodedTextChunk(tokens=(1,)), image, video))
+        with pytest.raises(ValueError, match="holds no media but that one ImageChunk; got ImageChunk, VideoChunk"):
+            MediaPrompt(model_input=mixed, kind="image", token_id=PLACEHOLDER)
+        client = _video_prompt().media
+        with pytest.raises(ValueError, match="holds no media but that one VideoChunk; got ImageChunk"):
+            MediaPrompt(model_input=ModelInput(chunks=(image,)), kind="video", token_id=PLACEHOLDER, media=client)
+        with pytest.raises(ValueError, match="got VideoChunk, VideoChunk"):
+            MediaPrompt(model_input=ModelInput(chunks=(video, video)), kind="video", token_id=PLACEHOLDER, media=client)
+        assert MediaPrompt(model_input=ModelInput(chunks=(video,)), kind="video", token_id=PLACEHOLDER, media=client)
+
 
 class TestForwardBackwardPayload:
     def test_media_processing_rides_beside_kwargs(self):
@@ -201,15 +216,16 @@ class TestRunnerMediaPrompts:
         assert runner.rollout_prompt_tokens([1, 2], {"prompt_token_ids": [9]}) == [1, 2]
 
     @pytest.mark.parametrize(
-        ("preprocessing", "vllm_config", "sent"),
+        ("preprocessing", "vllm_config", "attached", "sent"),
         [
-            ("server", {"tensor_parallel_size": 4, "extra_engine_kwargs": SETTINGS}, SETTINGS),
-            ("server", {"tensor_parallel_size": 4}, {}),
-            ("client", {"tensor_parallel_size": 4, "extra_engine_kwargs": SETTINGS}, None),
+            ("server", {"tensor_parallel_size": 4, "extra_engine_kwargs": SETTINGS}, False, SETTINGS),
+            ("server", {"tensor_parallel_size": 4}, False, {}),
+            ("server", {"tensor_parallel_size": 4, "extra_engine_kwargs": SETTINGS}, True, LIVE_SETTINGS),
+            ("client", {"tensor_parallel_size": 4, "extra_engine_kwargs": SETTINGS}, False, None),
         ],
     )
-    def test_a_step_trains_on_the_expansion_with_the_job_bodys_media_settings(
-        self, runner, monkeypatch, preprocessing, vllm_config, sent
+    def test_a_step_trains_on_the_expansion_with_the_samplers_media_settings(
+        self, runner, monkeypatch, preprocessing, vllm_config, attached, sent
     ):
         from recipes.rl_quickstart.math_grpo import train as math_train
 
@@ -234,6 +250,10 @@ class TestRunnerMediaPrompts:
         class _Client:
             def wait_for_job(self, job_id):
                 pass
+
+            def sampling_media_processing(self, job_id):
+                assert job_id == "job-1"
+                return LIVE_SETTINGS
 
             def generate(self, job_id, *, prompts, sampling_params):
                 assert prompts == [prompt.model_input] * 2
@@ -265,6 +285,8 @@ class TestRunnerMediaPrompts:
         tokenizer = SimpleNamespace(pad_token_id=0, eos_token_id=0)
         monkeypatch.setattr(runner, "build_renderer", lambda model, renderer_name=None: (tokenizer, renderer, "fake"))
         monkeypatch.setattr(runner, "make_client", lambda *args, **kwargs: _Client())
+        monkeypatch.setattr(runner, "running_job", lambda client, body, job_id=None: nullcontext(job_id or "job-1"))
+        monkeypatch.setattr(runner, "write_job_record", lambda config, body: None)
         monkeypatch.setattr(runner, "setup_logging", lambda *args, **kwargs: ml_logger)
         monkeypatch.setattr(
             runner,
@@ -274,7 +296,9 @@ class TestRunnerMediaPrompts:
         monkeypatch.setattr(runner, "sync_weights", lambda *args, **kwargs: None)
         monkeypatch.setattr(runner, "save_example_checkpoints", lambda client, job_id: {})
         monkeypatch.setattr(runner, "log_saved_checkpoints", lambda **kwargs: None)
-        config = math_train.Config(job_id="job-1", problems_per_batch=1, group_size=2, max_steps=1, eval_every=0)
+        config = math_train.Config(
+            job_id="job-1" if attached else None, problems_per_batch=1, group_size=2, max_steps=1, eval_every=0
+        )
 
         runner.train(config, _Task())
 
