@@ -45,20 +45,30 @@ Cortex sub-jobs.
 
 ## Configure
 
-```bash
-cfg=~/cortex-training-config.json
-export ARCTIC_CORTEX_HOST=$(jq -r .host "$cfg")
-export ARCTIC_CORTEX_DATABASE=$(jq -r .database "$cfg")
-export ARCTIC_CORTEX_SCHEMA=$(jq -r .schema "$cfg")
-export ARCTIC_CORTEX_PAT=$(jq -r .pat "$cfg")
-```
+The Arctic Platform launcher reads its connection only from `ARCTIC_CORTEX_*`
+environment variables, so `cortex-training login` alone is not enough.
+
+Start each launcher command below with `python -m cortex_training.env --`. It
+runs the command with `ARCTIC_CORTEX_HOST`, `ARCTIC_CORTEX_DATABASE`,
+`ARCTIC_CORTEX_SCHEMA` and `ARCTIC_CORTEX_PAT` set from the profile
+`cortex-training login` saved (add `connection=NAME` before `--` for another).
+The token is only in that command's environment: it's never printed or left in
+your shell. Run it where cortex-training is installed; it works from any folder.
+
+<!-- Arctic-Platform#618 row 3a widens this sentence to every profile. -->
+This works for profiles that sign in with a programmatic access token (PAT), as
+profiles `cortex-training login` creates do.
+
+**CI, with no profile:** set `ARCTIC_CORTEX_HOST`, `ARCTIC_CORTEX_DATABASE`,
+`ARCTIC_CORTEX_SCHEMA` and `ARCTIC_CORTEX_PAT` from your CI secrets, and run
+the launcher commands without the prefix.
 
 ## Run
 
 From `Arctic-Platform/recipes/rl/trl/gsm8k_cortex`:
 
 ```bash
-bash run_qwen3_1.7b_gsm8k_grpo_cortex.sh
+python -m cortex_training.env -- bash run_qwen3_1.7b_gsm8k_grpo_cortex.sh
 ```
 
 That is the 250-step recipe: Qwen3-1.7B, 8 samples per prompt, sequence length

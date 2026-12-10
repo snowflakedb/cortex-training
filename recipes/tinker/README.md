@@ -22,15 +22,28 @@ Install the cookbook extra for the recipe you are running. `math-rl` covers GSM8
 
 ## Connect
 
-Use the account host, database, schema, and programmatic access token from
-[connection setup](../../docs/getting-started/setup.md):
+Set up a Snowflake connection profile once (see
+[connection setup](../../docs/getting-started/setup.md)), and confirm capacity:
 
 ```bash
-export ARCTIC_CORTEX_HOST=ACCOUNT.snowflakecomputing.com
-export ARCTIC_CORTEX_DATABASE=CORTEX_TRAINING_DB
-export ARCTIC_CORTEX_SCHEMA=PUBLIC
-export ARCTIC_CORTEX_PAT='YOUR_PROGRAMMATIC_ACCESS_TOKEN'
+cortex-training login
+cortex-training capacity
 ```
+
+Start each command below with `python -m cortex_training.env --`. It
+runs the command with `ARCTIC_CORTEX_HOST`, `ARCTIC_CORTEX_DATABASE`,
+`ARCTIC_CORTEX_SCHEMA` and `ARCTIC_CORTEX_PAT` set from the profile
+`cortex-training login` saved (add `connection=NAME` before `--` for another).
+The token is only in that command's environment: it's never printed or left in
+your shell. Run it where cortex-training is installed; it works from any folder.
+
+<!-- Arctic-Platform#618 row 3a widens this sentence to every profile. -->
+This works for profiles that sign in with a programmatic access token (PAT), as
+profiles `cortex-training login` creates do.
+
+**CI, with no profile:** set `ARCTIC_CORTEX_HOST`, `ARCTIC_CORTEX_DATABASE`,
+`ARCTIC_CORTEX_SCHEMA` and `ARCTIC_CORTEX_PAT` from your CI secrets, and run
+the commands without the prefix.
 
 ## Run a cookbook recipe
 
@@ -38,7 +51,7 @@ GSM8K on `Qwen/Qwen3.5-4B`, with the cookbook recipe's published arguments.
 `--max-response-length` covers `max_tokens`.
 
 ```bash
-python -m arctic_platform.integrations.tinker.run \
+python -m cortex_training.env -- python -m arctic_platform.integrations.tinker.run \
   --training-gpus 1 \
   --sampling-gpus 1 \
   --max-prompt-length 4096 \
@@ -96,6 +109,7 @@ Held-out test accuracy, logged every 20 steps, rose from 0.544 at step 0 to
 ## Call the Tinker client
 
 Import `arctic_platform.integrations.tinker` first, then construct `ServiceClient` with the GPU counts.
+Run the script as the other commands: `python -m cortex_training.env -- python your_script.py`.
 
 ```python
 from arctic_platform.integrations import tinker
