@@ -74,6 +74,10 @@ EXAMPLES = {
         "recipes.sft_quickstart.custom_loss.train",
         ["max_steps=2", "max_seq_len=1024", "train_batch_size=4", "log_path={log_path}"],
     ),
+    "paint_with_code": (
+        "recipes.rl_quickstart.paint_with_code.train",
+        ["max_steps=2", "log_path={log_path}"],
+    ),
     "rl": (
         "recipes.rl_quickstart.math_grpo.train",
         ["max_steps=2", "problems_per_batch=4", "group_size=4", "max_tokens=512",

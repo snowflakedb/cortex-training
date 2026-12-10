@@ -39,6 +39,8 @@ cortex-training = "cortex_training.cli:main"
 ct = "cortex_training.cli:main"
 
 [project.optional-dependencies]
+# cortex_training.media.video_as_frames decodes video clips with OpenCV.
+video = ["opencv-python-headless"]
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
