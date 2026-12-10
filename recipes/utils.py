@@ -647,7 +647,8 @@ class MediaPrompt:
     generate, which expands the media chunk into the model's placeholder tokens and returns the
     expanded ids as the result's ``prompt_token_ids``; a trained rollout starts from those ids,
     not from the client's own tokens. ``token_id`` is the placeholder token the item's
-    embeddings replace.
+    embeddings replace. In either mode ``model_input`` holds exactly one media chunk, the
+    item's, since the training row carries that item alone.
 
     ``media`` is ``None`` for server preprocessing: the training batch carries the media chunk's
     encoded bytes. For client preprocessing it holds the item's tensors in the training batch
@@ -666,8 +667,7 @@ class MediaPrompt:
     def __post_init__(self) -> None:
         if self.kind not in MEDIA_BATCH_KEYS:
             raise ValueError(f"media kind must be one of {sorted(MEDIA_BATCH_KEYS)}, got {self.kind!r}")
-        if self.media is None:
-            _media_chunk(self.model_input, self.kind)
+        _media_chunk(self.model_input, self.kind)
         # The training row carries only this item, so the sampler must see no other.
         chunk_names = [
             type(chunk).__name__ for chunk in self.model_input.chunks if isinstance(chunk, (ImageChunk, VideoChunk))

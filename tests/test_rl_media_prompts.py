@@ -45,7 +45,7 @@ LIVE_SETTINGS = {"mm_processor_kwargs": {"fps": 2}}
 
 def _video_prompt(tubelets: int = 1) -> MediaPrompt:
     return MediaPrompt(
-        model_input=ModelInput.from_ints([1]),
+        model_input=ModelInput(chunks=(EncodedTextChunk(tokens=(1,)), VideoChunk(data=b"clip", format="mp4"))),
         kind="video",
         media={
             "pixel_values_videos": torch.ones(tubelets * 4, 6),
@@ -128,33 +128,34 @@ class TestMediaBatchInputs:
             MediaPrompt(model_input=ModelInput.from_ints([1]), kind="audio", token_id=PLACEHOLDER, media={})
         with pytest.raises(ValueError, match="video_grid_thw"):
             MediaPrompt(
-                model_input=ModelInput.from_ints([1]),
+                model_input=_video_prompt().model_input,
                 kind="video",
                 token_id=PLACEHOLDER,
                 media={"pixel_values_videos": torch.ones(1)},
             )
 
-    def test_a_server_preprocessed_prompt_holds_one_item_of_its_kind(self):
+    @pytest.mark.parametrize("media", [None, _video_prompt().media], ids=["server", "client"])
+    def test_a_media_prompt_holds_one_item_of_its_kind(self, media):
         assert _server_prompt(b"clip").preprocessing == "server" and _video_prompt().preprocessing == "client"
+        text_only = ModelInput.from_ints([1, PLACEHOLDER, 2])
         with pytest.raises(ValueError, match="needs one VideoChunk, got 0"):
-            MediaPrompt(model_input=ModelInput.from_ints([1]), kind="video", token_id=PLACEHOLDER)
+            MediaPrompt(model_input=text_only, kind="video", token_id=PLACEHOLDER, media=media)
         two = ModelInput(chunks=(VideoChunk(data=b"a", format="mp4"), VideoChunk(data=b"b", format="mp4")))
         with pytest.raises(ValueError, match="needs one VideoChunk, got 2"):
-            MediaPrompt(model_input=two, kind="video", token_id=PLACEHOLDER)
-        with pytest.raises(ValueError, match="needs one ImageChunk"):
-            MediaPrompt(model_input=_server_prompt(b"clip").model_input, kind="image", token_id=PLACEHOLDER)
+            MediaPrompt(model_input=two, kind="video", token_id=PLACEHOLDER, media=media)
+        with pytest.raises(ValueError, match="needs one ImageChunk, got 0"):
+            MediaPrompt(
+                model_input=_server_prompt(b"clip").model_input, kind="image", token_id=PLACEHOLDER, media=media
+            )
 
-    def test_a_media_prompt_s_model_input_holds_no_other_media(self):
+    @pytest.mark.parametrize("client", [False, True])
+    def test_a_media_prompt_s_model_input_holds_no_other_media(self, client):
         image, video = ImageChunk(data=PNG_BYTES, format="png"), VideoChunk(data=b"clip", format="mp4")
         mixed = ModelInput(chunks=(EncodedTextChunk(tokens=(1,)), image, video))
+        media = {"pixel_values": torch.ones(4, 6), "image_grid_thw": torch.tensor([[1, 2, 2]])} if client else None
         with pytest.raises(ValueError, match="holds no media but that one ImageChunk; got ImageChunk, VideoChunk"):
-            MediaPrompt(model_input=mixed, kind="image", token_id=PLACEHOLDER)
-        client = _video_prompt().media
-        with pytest.raises(ValueError, match="holds no media but that one VideoChunk; got ImageChunk"):
-            MediaPrompt(model_input=ModelInput(chunks=(image,)), kind="video", token_id=PLACEHOLDER, media=client)
-        with pytest.raises(ValueError, match="got VideoChunk, VideoChunk"):
-            MediaPrompt(model_input=ModelInput(chunks=(video, video)), kind="video", token_id=PLACEHOLDER, media=client)
-        assert MediaPrompt(model_input=ModelInput(chunks=(video,)), kind="video", token_id=PLACEHOLDER, media=client)
+            MediaPrompt(model_input=mixed, kind="image", token_id=PLACEHOLDER, media=media)
+        assert MediaPrompt(model_input=ModelInput(chunks=(image,)), kind="image", token_id=PLACEHOLDER, media=media)
 
 
 class TestForwardBackwardPayload:
