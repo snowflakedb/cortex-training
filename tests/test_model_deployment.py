@@ -403,13 +403,18 @@ def test_public_model_deployment_helpers_reject_nonopaque_ids(deployment_id, err
 
 
 def client() -> CortexTrainingClient:
-    return CortexTrainingClient(
+    instance = CortexTrainingClient(
         base_url="http://test.local",
         database="DB",
         schema="SCH",
         poll_interval=0.001,
         poll_timeout=0.05,
     )
+    # These existing scenarios exercise the legacy fallback. The enabled and
+    # disabled service routes are covered in test_deployment_records.py.
+    instance._read_deployment_record = MagicMock(return_value=None)
+    instance._list_deployment_records = MagicMock(return_value=None)
+    return instance
 
 
 def test_client_create_model_deployment_posts_existing_create_job_shape():

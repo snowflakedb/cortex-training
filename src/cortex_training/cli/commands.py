@@ -46,6 +46,9 @@ from cortex_training.model_deployment import OUT_DEPLOYMENT
 from cortex_training.model_deployment import OUT_FAILURE
 from cortex_training.model_deployment import OUT_MODEL
 from cortex_training.model_deployment import OUT_NOTE
+from cortex_training.model_deployment import OUT_NAME
+from cortex_training.model_deployment import OUT_DEPLOYMENT_CLASS
+from cortex_training.model_deployment import PRODUCTION_DEPLOYMENT_CLASS
 from cortex_training.model_deployment import OUT_STATUS
 from cortex_training.model_deployment import ModelDeploymentSpec
 from cortex_training.model_deployment import _check_gateway_option
@@ -1059,8 +1062,8 @@ def build_parser(
     deployment_list = deployment_commands.add_parser(
         "list",
         help=(
-            "List the ID and status of each model deployment in the database and "
-            "schema. Use describe for details."
+            "List model deployments in the database and schema. PRODUCTION entries "
+            "also show their name and model. Use describe for details."
         ),
     )
     _add_model_deployment_common_args(deployment_list)
@@ -1083,14 +1086,20 @@ def build_parser(
         ),
     )
     _add_model_deployment_common_args(deployment_describe)
-    _add_model_deployment_positional_arg(deployment_describe)
+    _add_model_deployment_positional_arg(
+        deployment_describe,
+        help_text="The deployment: an sf-ct-<UUID> ID, or the name of a PRODUCTION deployment.",
+    )
 
     deployment_wait = deployment_commands.add_parser(
         "wait", help="Wait until one model deployment is READY or terminal."
     )
     _add_model_deployment_common_args(deployment_wait)
     _add_model_deployment_timeout_arg(deployment_wait)
-    _add_model_deployment_positional_arg(deployment_wait)
+    _add_model_deployment_positional_arg(
+        deployment_wait,
+        help_text="The deployment: an sf-ct-<UUID> ID, or the name of a PRODUCTION deployment.",
+    )
 
     deployment_download_log = deployment_commands.add_parser(
         "download-log", help="Download logs for one model deployment."
@@ -2755,15 +2764,15 @@ def _cmd_model_deployment_create(
 
 
 def _cmd_model_deployment_list(args: argparse.Namespace, client, stdout: TextIO) -> int:
-    """Run ``model-deployment list``: each deployment's ID and status only.
-
-    ``describe`` shows the rest. Rows are ordered by creation time first.
-    """
+    """List IDs and statuses, with PRODUCTION names and models, oldest first."""
     deployments = _jobs_latest_last(client.list_model_deployments(status=args.status))
-    rows = [
-        {"deployment": item["deployment"], "status": item["status"]}
-        for item in deployments
-    ]
+    rows = []
+    for item in deployments:
+        row = {OUT_DEPLOYMENT: item[OUT_DEPLOYMENT], OUT_STATUS: item[OUT_STATUS]}
+        if item.get(OUT_DEPLOYMENT_CLASS) == PRODUCTION_DEPLOYMENT_CLASS:
+            row["class"] = item[OUT_DEPLOYMENT_CLASS]
+            row.update({key: item[key] for key in (OUT_NAME, OUT_MODEL) if key in item})
+        rows.append(row)
     _print_json({"deployments": rows}, stdout, compact=args.compact)
     return 0
 

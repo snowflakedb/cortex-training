@@ -22,13 +22,18 @@ DEPLOYMENT_JOB_ID = "87654321-4321-4321-8321-cba987654321"
 
 
 def client() -> CortexTrainingClient:
-    return CortexTrainingClient(
+    instance = CortexTrainingClient(
         base_url="http://test.local",
         database="DB",
         schema="SCH",
         poll_interval=0.001,
         poll_timeout=0.05,
     )
+    # These existing scenarios exercise the legacy fallback. The enabled and
+    # disabled service routes are covered in test_deployment_records.py.
+    instance._read_deployment_record = MagicMock(return_value=None)
+    instance._list_deployment_records = MagicMock(return_value=None)
+    return instance
 
 
 
@@ -979,6 +984,7 @@ def test_production_read_backs_have_no_schema_base_url():
 
 def test_describe_of_a_production_deployment_reads_its_name_for_the_model():
     instance = client()
+    del instance._read_deployment_record
     instance.get_job = MagicMock(return_value=ready_production_job())
     instance._session = MagicMock()
     instance._session.get.return_value = http_response(200, deployment_record())
@@ -998,12 +1004,18 @@ def test_describe_of_a_production_deployment_reads_its_name_for_the_model():
         error_response(403, {"code": "517600", "message": "Model deployments are not enabled for this account"}),
     ],
 )
-def test_describe_still_works_when_the_name_cannot_be_read(answer):
+def test_describe_falls_back_only_when_deployment_reads_are_disabled(answer):
     instance = client()
+    del instance._read_deployment_record
     instance.get_job = MagicMock(return_value=ready_production_job())
     instance._session = MagicMock()
     instance._session.get.return_value = answer
 
+    if answer.status_code == 404:
+        with pytest.raises(RuntimeError, match="not found"):
+            instance.describe_model_deployment(f"sf-ct-{DEPLOYMENT_JOB_ID}")
+        instance.get_job.assert_not_called()
+        return
     out = instance.describe_model_deployment(f"sf-ct-{DEPLOYMENT_JOB_ID}")
 
     assert out["status"] == "READY"
@@ -1013,6 +1025,7 @@ def test_describe_still_works_when_the_name_cannot_be_read(answer):
 
 def test_describe_of_a_production_deployment_without_a_name_has_no_model():
     instance = client()
+    del instance._read_deployment_record
     instance.get_job = MagicMock(return_value=ready_production_job())
     instance._session = MagicMock()
     instance._session.get.return_value = http_response(200, deployment_record(name=None))

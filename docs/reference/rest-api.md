@@ -3951,10 +3951,12 @@ runs `SHOW AI GATEWAYS` first and also returns that gateway's `base_url` plus
 `/v1`; a gateway the current role can't see is an error, raised before
 anything is registered or created. `describe`, `list`, and `wait` leave
 `base_url` out for a `PRODUCTION` deployment. While the deployment can serve,
-`describe` also reads `GET /deployments/sf-ct-<UUID>`, whose top-level `class`
-and `name` the job record lacks, and returns `model` and `note` the way
-`create` builds them. If that read fails, or returns no name, `describe`
-returns the rest without `model` and `note`. `create --wait` keeps the fields
+`describe` and `wait` read `GET /deployments/{id_or_name}`, whose top-level
+`class` and `name` identify the deployment. They return `model` and `note`
+the way `create` builds them. `model` is included whenever the service
+returns a name; `note` is included only while the deployment can serve. If
+the response has no name, those fields are omitted. Request errors are
+raised, except for the explicit API-disabled fallback described below. `create --wait` keeps the fields
 from `create`: the gateway's `base_url` while the deployment can serve, when
 `gateway` was given, and otherwise no `base_url`.
 
@@ -4003,17 +4005,42 @@ can serve: it is omitted for `FAILED`, `DROPPING`, `DROPPED`, and
 
 In the CLI, `create`, `create --wait`, and `wait` print the same summary:
 `deployment`, `status`, `base_url`, and `failure` when present. For a
-`PRODUCTION` deployment, `create` and `create --wait` add `model` and `note`,
-and show `base_url` only when `--gateway` was given; `wait` shows no
-`base_url` ([section 14.2](#142-deployment-spec)). `list` prints
-only `deployment` and `status` per deployment, oldest first, and `describe`
-prints the full record. The client methods return the full metadata in every
+`PRODUCTION` deployment, the summary also includes the fully qualified
+`model` when the name is available, with a `note` while the deployment can
+serve. `create` and `create --wait` show `base_url` only when `--gateway` was
+given; `wait` shows no `base_url` ([section 14.2](#142-deployment-spec)).
+`list` prints `deployment` and `status`, oldest first. PRODUCTION rows also
+include `class`, `name` when available, and `model` as `DB.SCHEMA.NAME`.
+Database, schema, and name use the same stored SQL spelling as `create`.
+`describe` prints the full record and includes the stored name under
+`spec.deployment.name`. The client methods return the full metadata in every
 case.
 
-`list_model_deployments` (`GET /`, keeping only deployments) and
-`describe_model_deployment` (`GET /{job_id}`) report what the server stored and
-do not re-check admission rules, so a deployment using a model or GPU shape
-this client does not know about is still listed. A record is rejected only if
+`list_model_deployments` uses `GET /deployments`. The response contains a
+`deployments` list and, when more records remain, `next_page_token`. The
+client sends that token as `page_token` on the next request, including after
+an empty page. The client reads every page and applies deployment-status
+filters locally; the service's status parameter instead names job states.
+
+`get_model_deployment`, `describe_model_deployment`, and
+`wait_for_model_deployment` read `GET /deployments/{id_or_name}`. The reference
+can be an `sf-ct-<UUID>` ID or a PRODUCTION name such as `SUPPORT_BOT`.
+Deployment responses contain job-shaped fields plus `model_id` (the public
+deployment ID), `class`, and the stored `name` when present. These reads and
+the list use visibility of the MODEL DEPLOYMENT for PRODUCTION, so a role
+doesn't also need access to the backing job. A name-based wait keeps the
+first returned ID for later polls, even if the name is reused.
+
+When the first list request or an ID read answers HTTP 403 with code
+`517600` (deployments API disabled), the client falls back to `GET /` or
+`GET /{job_id}`, respectively. The fallback sees only jobs visible to the
+current role. Name reads cannot use that fallback. Other errors, including
+403 permission errors, 404, and a failure on a later page, are raised rather
+than hidden by a fallback.
+
+The client reports what the server stored and does not re-check admission rules,
+so a deployment using a model or GPU shape this client does not know about is
+still listed. A record is rejected only if
 it is malformed: non-positive counts,
 `n_gpus != num_replicas * tensor_parallel_size`, or
 `max_seq_len != max_model_len`.
@@ -4036,20 +4063,29 @@ Missing metadata is reported, not guessed:
 
 ### 14.5 Dropping
 
-`drop_model_deployment` looks the job up with `GET /{job_id}` and refuses a job
-that is not a deployment. If the deployment is `PENDING`, `INITIALIZING`, or
+For an ID, `drop_model_deployment` first reads
+`GET /deployments/sf-ct-<UUID>`. A PRODUCTION response is ended with
+`DELETE /deployments/sf-ct-<UUID>`, with no client-side job read. The DELETE
+still requires access to the backing job as well as ownership of MODEL
+DEPLOYMENT; a role without job access must drop by name. The client keeps the
+requested ID instead of silently deleting by a name that might have been
+reused. PRODUCTION records are deleted even after failure or termination.
+
+For EVALUATION, or when ID reads explicitly report the deployments API
+disabled, the client retains the job-based cancel behavior and refuses a
+job that is not a deployment. If the deployment is `PENDING`, `INITIALIZING`, or
 `READY` (or in a status this client does not know), it calls
 `POST /{job_id}:cancel`, and the status moves through `DROPPING` to `DROPPED`.
 The other statuses are handled without a cancel, as described below.
 
-Dropping by ID is idempotent. When the job read gets the server's job-not-found
-error, `drop` still sends `DELETE /deployments/sf-ct-<UUID>`, since a role can
-own a `PRODUCTION` deployment's MODEL DEPLOYMENT without seeing its job. If the
-DELETE succeeds, the deployment is reported as dropped. If it also answers 404,
-`drop` raises "not found, or the current role can't see it", and suggests
-dropping by name: by ID, the service also needs the job to be visible. Any other 404 on the job read is raised, since
-the deployment may still be running. A `DROPPING` or `DROPPED` deployment is
-reported as dropped without a second cancel.
+Dropping by ID is idempotent. When a deployment read, or its legacy job
+fallback, answers not-found (code `517601`), `drop` still sends
+`DELETE /deployments/sf-ct-<UUID>`. If the DELETE succeeds, the deployment is
+reported as dropped. If it also answers 404, `drop` raises "not found, or the
+current role can't see it", and suggests dropping by name: by ID, the service
+also needs the job to be visible. Any other 404 is raised, since the
+deployment may still be running. A `DROPPING` or `DROPPED` EVALUATION
+deployment is reported as dropped without a second cancel.
 
 `drop` also takes a `PRODUCTION` deployment's name, such as `SUPPORT_BOT`: any
 argument that is an unquoted identifier is a name. For a name, `drop` sends only
@@ -4063,8 +4099,8 @@ Dropping by name isn't idempotent: once the deployment is dropped, its name is
 free, so a second drop by name gets the 404. The result echoes the name:
 `{"deployment": "SUPPORT_BOT", "dropped": true}`.
 
-A `FAILED` or `TERMINATED` deployment holds no GPUs and cannot be dropped: the
-server rejects cancelling a failed or terminated job
+A `FAILED` or `TERMINATED` EVALUATION deployment holds no GPUs and cannot be
+dropped: the server rejects cancelling a failed or terminated job
 ([section 5.5](#55-cancel-job---post-job_idcancel)). `drop` does not call
 cancel for it and returns `dropped: false` with its status. This is not an
 error, and the CLI still exits `0`:

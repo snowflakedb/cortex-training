@@ -62,6 +62,9 @@ def handler_type(state: ServerState):
             self.wfile.write(encoded)
 
         def do_GET(self):
+            if self.path.startswith(f"{PREFIX}/deployments"):
+                self.send_json(403, {"code": "517600", "message": "Model deployments are not enabled"})
+                return
             if self.path == PREFIX:
                 self.send_json(
                     200,

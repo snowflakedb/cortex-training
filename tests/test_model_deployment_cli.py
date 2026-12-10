@@ -410,7 +410,7 @@ def test_single_deployment_commands_name_the_positional_deployment(command, caps
     assert "DEPLOYMENT_ID" not in help_text
     expected = (
         "The deployment: an sf-ct-<UUID> ID, or the name of a PRODUCTION deployment."
-        if command == "drop"
+        if command in {"drop", "describe", "wait"}
         else "The deployment (currently an sf-ct-<UUID> ID)."
     )
     assert expected in " ".join(help_text.split())

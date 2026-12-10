@@ -168,6 +168,7 @@ OUT_BASE_URL = "base_url"
 # find the gateway's address, which the client cannot know.
 OUT_MODEL = "model"
 OUT_NOTE = "note"
+OUT_NAME = "name"
 OUT_DROPPED = "dropped"
 OUT_LOGS = "logs"
 OUT_METRICS = "metrics"

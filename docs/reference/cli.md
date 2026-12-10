@@ -1214,10 +1214,26 @@ a terminal failure state, for up to `--timeout SECONDS` (default
 printed, and the deployment keeps running and holding GPUs until you `drop` it.
 
 A `PRODUCTION` deployment's summary has no `base_url` unless `create` was given
-`--gateway`; see [Registered Models](#registered-models).
+`--gateway`; see [Registered Models](#registered-models). `describe` and `wait`
+also accept a PRODUCTION deployment name, such as `SUPPORT_BOT`, and use the
+MODEL DEPLOYMENT's access rules. Neither command requires access to the
+backing job. `wait` keeps following the first deployment it finds if its name
+is later reused. For example:
 
-`list` shows only each deployment's ID and status, oldest first. `--status`
-(repeatable, case-insensitive) keeps only `PENDING`, `INITIALIZING`, `READY`,
+```bash
+cortex-training model-deployment describe SUPPORT_BOT
+cortex-training model-deployment wait SUPPORT_BOT --timeout 1800
+```
+
+`list` shows each deployment's ID and status, oldest first. A PRODUCTION
+entry also includes `class`, its `name` when available, and `model` as
+`DB.SCHEMA.NAME`, ready to copy into a chat request. The list includes
+deployments whose MODEL DEPLOYMENT the current role can see, even when the
+role can't see the backing job. The client reads every page before filtering.
+When deployment listing isn't enabled, the client uses the job list and can
+show only deployments whose jobs the role can see.
+
+`--status` (repeatable, case-insensitive) keeps only `PENDING`, `INITIALIZING`, `READY`,
 `FAILED`, `DROPPING`, `DROPPED`, `TERMINATED`, or `UNKNOWN` deployments:
 
 ```json
@@ -1269,10 +1285,11 @@ deployment. It prints `"dropped": true` only when the service accepts; otherwise
 it says the deployment was not found or the current role can't see it. A role
 that owns a `PRODUCTION` deployment's MODEL DEPLOYMENT but can't see its job
 drops it by name. `drop` by name isn't safe to retry: once the deployment is
-dropped, a second `drop` by name says it was not found and exits `1`. A
-deployment that has already failed or terminated holds no GPUs and
+dropped, a second `drop` by name says it was not found and exits `1`. An
+EVALUATION deployment that has already failed or terminated holds no GPUs and
 cannot be dropped, so `drop` prints `"dropped": false` with its `status` and
-still exits `0`.
+still exits `0`. A PRODUCTION deployment's record is deleted even after the
+deployment has failed or ended, so its name becomes available again.
 
 #### Calling A Deployment
 
@@ -1439,9 +1456,11 @@ take your gateway's `base_url` column, and add `/v1`. Or pass `--gateway NAME`:
 creates anything, and prints it as `base_url`. A gateway that the current role
 can't see fails with a clear error, and nothing is created. The gateway must
 allow the deployment's name. `create --wait` keeps these fields. `describe`,
-`list`, and `wait` show no `base_url` for a `PRODUCTION` deployment. While the
-deployment can serve, `describe` reads its name from the service and shows
-`model` and `note` too; if the name can't be read, it shows the rest.
+`list`, and `wait` show no `base_url` for a `PRODUCTION` deployment. When the
+service returns the deployment name, `list` prints `name` and `model`;
+`describe` and `wait` also return the model, with a `note` on calling it while
+the deployment can serve. When the name isn't available, those fields are
+omitted.
 
 `model-deployment drop` ends a `PRODUCTION` deployment through the
 deployments route, which also frees its name; job cancel refuses it. Only a
