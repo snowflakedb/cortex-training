@@ -5,8 +5,9 @@ which models Cortex Training supports: a model supports a combination of
 context, GPU type, training or inference, and LoRA or full weights when the
 catalog has a job file for it. The table lists H200 support. Every Qwen and
 Nemotron model also has B300 files that match its H200 files, except
-`Qwen/Qwen3.6-35B-A3B`, which has no B300 LoRA files; pick them with
-`hardware=b300`. Treat GPU
+`Qwen/Qwen3.6-35B-A3B`, which has no B300 LoRA files.
+`deepseek-ai/DeepSeek-V4.1-Flash-1017` has a standard-context B300 LoRA
+training file. Pick B300 files with `hardware=b300`. Treat GPU
 counts and optimization values as starting points that might need adjustment
 for a specific workload.
 
@@ -23,6 +24,7 @@ for a specific workload.
 | `Qwen/Qwen3-30B-A3B` | MoE | standard | standard | — |
 | `Qwen/Qwen3.6-35B-A3B` | MoE | standard, long | standard, long | 262,144 |
 | `Qwen/Qwen4-35B-A3B` | MoE | — | standard, long | 262,144 |
+| `meta-models/Muse-Spark-Open-816B-A42B` | MoE | — | standard, long | 262,144 |
 | `deepseek-ai/DeepSeek-V4.1-Flash-1017` | MoE | standard, long | standard, long | 262,144 |
 | `openai/gpt-oss-120b` | MoE | — | long | 131,072 |
 | `google/gemma-3-4b-it` | dense | standard, long | standard, long | 131,072 |
@@ -92,6 +94,15 @@ prompts with its own tokenizer.
   (`swa_bounded_replay` off). The sampler names the attention projections
   `wq_a`, `wkv`, `wq_b`, and `wo_b`. tinker-cookbook renders it as
   `deepseekv4_1`, and `deepseekv4_1_disable_thinking` with thinking off.
+- **Muse Spark Open 816B-A42B:** sampling only, in bf16 on 16 H200s (two
+  nodes) with `tensor_parallel_size` 16. The weights take about 104 GiB per GPU,
+  so `gpu_memory_utilization` is 0.92; at the 0.8 used by smaller models the KV
+  cache has no room. Sampling returns the model's raw reasoning and answer
+  text; apply its chat template to the prompt tokens. The long tier stops at
+  262,144 tokens, although the model supports about 1,000,000. LoRA, training,
+  longer contexts, image, video and audio input are not offered or validated. The model is
+  gated on Hugging Face, and its license adds terms for products and services
+  built on it; read it before use.
 - **Qwen4-35B-A3B:** sampling only, on eight H200s with one GPU per replica. The
   long tier stops at 262,144 tokens, although the model supports about
   1,000,000. It runs on a preview vLLM build, so the catalog pins it to a

@@ -1,0 +1,443 @@
+"""Deployment-record reads must not depend on permission to read the backing job."""
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+from unittest.mock import MagicMock
+
+import pytest
+import requests
+
+import cortex_training.cli.commands as cli
+from cortex_training.client import (
+    CortexTrainingClient,
+    ModelDeploymentWaitError,
+    ModelDeploymentWaitTimeout,
+)
+from tests.test_registry_model_deployments import deployment_record, evaluation_job
+
+JOB_ID = "87654321-4321-4321-8321-cba987654321"
+DEPLOYMENT_ID = f"sf-ct-{JOB_ID}"
+NAME = "SUPPORT_BOT"
+PREFIX = "http://test.local/api/v2/databases/DB/schemas/SCH/cortex-training"
+
+
+def response(body, status=200):
+    result = requests.Response()
+    result.status_code = status
+    result.headers["Content-Type"] = "application/json"
+    result._content = json.dumps(body).encode()
+    return result
+
+
+def api_client(*pages, **options):
+    instance = CortexTrainingClient(
+        base_url="http://test.local",
+        database="DB",
+        schema="SCH",
+        poll_interval=0.001,
+        poll_timeout=1.0,
+        max_retries=0,
+        **options,
+    )
+    instance._session = MagicMock()
+    instance._session.get.side_effect = list(pages)
+    instance.get_job = MagicMock(side_effect=AssertionError("backing-job read was attempted"))
+    instance.list_jobs = MagicMock(side_effect=AssertionError("job-list read was attempted"))
+    instance.cancel_job = MagicMock(side_effect=AssertionError("job cancel was attempted"))
+    return instance
+
+
+def disabled():
+    return response(
+        {"code": "517600", "message": "Model deployments are not enabled for this account"}, 403
+    )
+
+
+def evaluation_record():
+    return {**evaluation_job(), "model_id": DEPLOYMENT_ID, "class": "EVALUATION"}
+
+
+def assert_no_job_access(instance):
+    instance.get_job.assert_not_called()
+    instance.list_jobs.assert_not_called()
+    instance.cancel_job.assert_not_called()
+
+
+def test_list_reads_all_pages_including_an_empty_page_and_filters_locally():
+    pending = deployment_record("WAITING_BOT")
+    pending["job_id"] = "22345678-1234-4234-8234-123456789abc"
+    pending["model_id"] = f"sf-ct-{pending['job_id']}"
+    pending["status"] = "JOB_STATE_PENDING"
+    instance = api_client(
+        response({"deployments": [pending], "next_page_token": "page-2"}),
+        response({"deployments": [], "next_page_token": "page-3"}),
+        response({"deployments": [deployment_record()]}),
+    )
+
+    [record] = instance.list_model_deployments(status="ready")
+
+    assert (record["deployment"], record["deployment_class"], record["name"], record["model"]) == (
+        DEPLOYMENT_ID,
+        "PRODUCTION",
+        NAME,
+        "DB.SCH.SUPPORT_BOT",
+    )
+    assert "base_url" not in record
+    assert [c.args[0] for c in instance._session.get.call_args_list] == [
+        f"{PREFIX}/deployments"
+    ] * 3
+    assert [c.kwargs["params"] for c in instance._session.get.call_args_list] == [
+        {},
+        {"page_token": "page-2"},
+        {"page_token": "page-3"},
+    ]
+    assert_no_job_access(instance)
+
+
+@pytest.mark.parametrize(
+    "method", ["get_model_deployment", "describe_model_deployment", "wait_for_model_deployment"]
+)
+@pytest.mark.parametrize("reference", [NAME, DEPLOYMENT_ID])
+def test_owner_can_read_or_wait_by_name_or_id_without_job_access(method, reference):
+    instance = api_client(response(deployment_record()))
+
+    out = getattr(instance, method)(reference)
+
+    assert out["deployment"] == DEPLOYMENT_ID
+    assert out["status"] == "READY"
+    assert out["model"] == "DB.SCH.SUPPORT_BOT"
+    assert "base_url" not in out
+    if method == "describe_model_deployment":
+        assert out["spec"]["deployment"]["name"] == NAME
+    else:
+        assert out["name"] == NAME
+    instance._session.get.assert_called_once()
+    assert instance._session.get.call_args.args[0] == f"{PREFIX}/deployments/{reference}"
+    assert_no_job_access(instance)
+
+
+def test_wait_by_name_keeps_the_first_identifier_instead_of_following_a_reused_name():
+    pending = deployment_record()
+    pending["status"] = "JOB_STATE_PENDING"
+    instance = api_client(response(pending), response(deployment_record()))
+
+    assert instance.wait_for_model_deployment(NAME)["deployment"] == DEPLOYMENT_ID
+
+    assert [c.args[0] for c in instance._session.get.call_args_list] == [
+        f"{PREFIX}/deployments/{NAME}",
+        f"{PREFIX}/deployments/{DEPLOYMENT_ID}",
+    ]
+    assert_no_job_access(instance)
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["JOB_STATE_RUNNING", "JOB_STATE_FAILED", "JOB_STATE_TERMINATED", "JOB_STATE_CANCELLED"],
+)
+def test_production_drop_by_id_uses_only_deployment_routes_even_for_ended_records(status):
+    record = deployment_record()
+    record["status"] = status
+    instance = api_client(response(record))
+    instance._session.delete.return_value = response({})
+
+    assert instance.drop_model_deployment(DEPLOYMENT_ID) == {
+        "deployment": DEPLOYMENT_ID,
+        "dropped": True,
+    }
+
+    assert instance._session.get.call_args.args[0] == f"{PREFIX}/deployments/{DEPLOYMENT_ID}"
+    assert instance._session.delete.call_args.args[0] == f"{PREFIX}/deployments/{DEPLOYMENT_ID}"
+    assert_no_job_access(instance)
+
+
+def test_drop_does_not_replace_an_id_with_a_name_and_explains_the_server_limit():
+    instance = api_client(response(deployment_record()))
+    instance._session.delete.return_value = response(
+        {"code": "517601", "message": "Deployment not found or not authorized"}, 404
+    )
+
+    with pytest.raises(RuntimeError, match="drop the deployment by its name instead"):
+        instance.drop_model_deployment(DEPLOYMENT_ID)
+
+    instance._session.delete.assert_called_once()
+    assert instance._session.delete.call_args.args[0].endswith(DEPLOYMENT_ID)
+    assert_no_job_access(instance)
+
+
+def test_drop_by_name_still_needs_only_the_delete():
+    instance = api_client()
+    instance._session.delete.return_value = response({})
+
+    assert instance.drop_model_deployment(NAME) == {"deployment": NAME, "dropped": True}
+
+    instance._session.get.assert_not_called()
+    assert instance._session.delete.call_args.args[0] == f"{PREFIX}/deployments/{NAME}"
+    assert_no_job_access(instance)
+
+
+def test_explicitly_disabled_list_falls_back_to_the_legacy_job_list():
+    instance = api_client(disabled())
+    instance.list_jobs.side_effect = None
+    instance.list_jobs.return_value = [evaluation_job()]
+
+    [record] = instance.list_model_deployments()
+
+    assert record["deployment"] == DEPLOYMENT_ID
+    assert record["deployment_class"] == "EVALUATION"
+    instance.list_jobs.assert_called_once_with()
+    assert instance._session.get.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "method", ["get_model_deployment", "describe_model_deployment", "wait_for_model_deployment"]
+)
+def test_explicitly_disabled_id_reads_fall_back_to_the_legacy_job(method):
+    instance = api_client(disabled())
+    instance.get_job.side_effect = None
+    instance.get_job.return_value = evaluation_job()
+
+    out = getattr(instance, method)(DEPLOYMENT_ID)
+
+    assert out["deployment"] == DEPLOYMENT_ID
+    assert out["status"] == "READY"
+    assert "base_url" in out
+    instance.get_job.assert_called_once()
+
+
+@pytest.mark.parametrize("method", ["describe_model_deployment", "wait_for_model_deployment"])
+def test_disabled_name_reads_preserve_the_service_error_without_a_job_fallback(method):
+    instance = api_client(disabled())
+
+    with pytest.raises(RuntimeError, match="517600"):
+        getattr(instance, method)(NAME)
+
+    assert_no_job_access(instance)
+
+
+@pytest.mark.parametrize("status,code", [(403, "42501"), (404, "517601"), (503, "517604")])
+@pytest.mark.parametrize("method", ["list_model_deployments", "get_model_deployment"])
+def test_other_errors_never_fall_back_to_jobs(status, code, method):
+    instance = api_client(
+        response({"code": code, "message": "not authorized or unavailable"}, status)
+    )
+    error = requests.HTTPError if method == "list_model_deployments" else RuntimeError
+
+    with pytest.raises(error):
+        getattr(instance, method)(*(() if method == "list_model_deployments" else (DEPLOYMENT_ID,)))
+
+    assert instance._session.get.call_count == 1
+    assert_no_job_access(instance)
+
+
+def test_a_later_page_failure_is_raised_instead_of_returning_a_partial_or_legacy_list():
+    instance = api_client(
+        response({"deployments": [deployment_record()], "next_page_token": "page-2"}), disabled()
+    )
+
+    with pytest.raises(requests.HTTPError):
+        instance.list_model_deployments()
+
+    assert instance._session.get.call_count == 2
+    assert_no_job_access(instance)
+
+
+@pytest.mark.parametrize("token", [42, "repeated"])
+def test_list_rejects_invalid_or_repeated_page_tokens(token):
+    page = {"deployments": [], "next_page_token": token}
+    instance = api_client(response(page), response(page))
+
+    with pytest.raises(ValueError, match="invalid deployment page token"):
+        instance.list_model_deployments()
+
+    assert_no_job_access(instance)
+
+
+@pytest.mark.parametrize("method", ["describe_model_deployment", "wait_for_model_deployment"])
+@pytest.mark.parametrize("reference", ["support-bot", '"Support Bot"', "../../jobs", "sf-ct-BAD"])
+def test_invalid_references_fail_before_any_request(method, reference):
+    instance = api_client()
+
+    with pytest.raises(ValueError):
+        getattr(instance, method)(reference)
+
+    instance._session.get.assert_not_called()
+    assert_no_job_access(instance)
+
+
+@pytest.mark.parametrize(
+    "status,expected",
+    [
+        ("JOB_STATE_FAILED", "FAILED"),
+        ("JOB_STATE_TERMINATED", "TERMINATED"),
+        ("JOB_STATE_CANCELLED", "DROPPED"),
+    ],
+)
+def test_wait_failures_keep_the_last_deployment_metadata(status, expected):
+    record = deployment_record()
+    record["status"] = status
+    record["reason_details"] = f"worker {JOB_ID}:sampling:0 stopped"
+    instance = api_client(response(record))
+
+    with pytest.raises(ModelDeploymentWaitError) as raised:
+        instance.wait_for_model_deployment(NAME)
+
+    metadata = raised.value.deployment
+    assert metadata["deployment"] == DEPLOYMENT_ID
+    assert metadata["status"] == expected
+    assert metadata["model"] == "DB.SCH.SUPPORT_BOT"
+    assert "base_url" not in metadata
+    assert "note" not in metadata
+    if "failure" in metadata:
+        assert JOB_ID not in metadata["failure"]["message"].replace(DEPLOYMENT_ID, "")
+    assert_no_job_access(instance)
+
+
+def test_wait_timeout_keeps_the_last_record_and_does_not_drop_the_deployment():
+    record = deployment_record()
+    record["status"] = "JOB_STATE_PENDING"
+    instance = api_client()
+    instance.poll_timeout = 0.01
+    instance._session.get.side_effect = None
+    instance._session.get.return_value = response(record)
+
+    with pytest.raises(ModelDeploymentWaitTimeout) as raised:
+        instance.wait_for_model_deployment(NAME)
+
+    assert raised.value.deployment["deployment"] == DEPLOYMENT_ID
+    assert raised.value.deployment["model"] == "DB.SCH.SUPPORT_BOT"
+    assert raised.value.deployment["status"] == "PENDING"
+    instance._session.delete.assert_not_called()
+    assert_no_job_access(instance)
+
+
+@pytest.mark.parametrize(
+    "database,schema,model",
+    [
+        ("my_db", "my_schema", "MY_DB.MY_SCHEMA.SUPPORT_BOT"),
+        ('"MixedDb"', '"MixedSchema"', '"MixedDb"."MixedSchema".SUPPORT_BOT'),
+        ("my-db", "schema", '"my-db".SCHEMA.SUPPORT_BOT'),
+    ],
+)
+def test_list_uses_the_same_stored_model_spelling_as_create(database, schema, model):
+    instance = api_client(response({"deployments": [deployment_record()]}))
+    instance.database, instance.schema = database, schema
+
+    [record] = instance.list_model_deployments()
+
+    assert record["model"] == model
+    assert_no_job_access(instance)
+
+
+def test_named_request_errors_and_debug_logs_hide_backing_job_identifiers(caplog):
+    instance = api_client(
+        response({"code": "517604", "message": f"worker {JOB_ID}:sampling:0 unavailable"}, 503)
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="cortex_training"):
+        with pytest.raises(RuntimeError) as raised:
+            instance.get_model_deployment(NAME)
+
+    assert "517604" in str(raised.value)
+    assert JOB_ID not in str(raised.value)
+    assert JOB_ID not in (getattr(raised.value, "server_message", "") or "")
+    assert JOB_ID not in caplog.text
+    assert_no_job_access(instance)
+
+
+def test_enabled_evaluation_reads_keep_the_existing_endpoint_and_source():
+    instance = api_client(response(evaluation_record()))
+
+    out = instance.describe_model_deployment(DEPLOYMENT_ID)
+
+    assert out["spec"]["deployment"]["class"] == "EVALUATION"
+    assert out["base_url"] == instance.model_deployment_base_url
+    assert "model" not in out
+    assert_no_job_access(instance)
+
+
+def test_enabled_evaluation_drop_uses_the_record_and_the_existing_cancel():
+    instance = api_client(response(evaluation_record()))
+    instance.cancel_job.side_effect = None
+
+    assert instance.drop_model_deployment(DEPLOYMENT_ID)["dropped"] is True
+
+    instance.cancel_job.assert_called_once_with(JOB_ID)
+    instance.get_job.assert_not_called()
+    instance._session.delete.assert_not_called()
+
+
+def test_cli_list_prints_the_production_class_name_and_callable_model():
+    production = deployment_record()
+    production["created_at"] = "2026-12-01T12:00:00Z"
+    evaluation = evaluation_record()
+    evaluation["created_at"] = "2026-12-02T12:00:00Z"
+    evaluation["job_id"] = "22345678-1234-4234-8234-123456789abc"
+    evaluation["model_id"] = f"sf-ct-{evaluation['job_id']}"
+    instance = api_client(response({"deployments": [evaluation, production]}))
+    stdout, stderr = io.StringIO(), io.StringIO()
+
+    result = cli.main(
+        [
+            "--base-url",
+            "http://test.local",
+            "--database",
+            "DB",
+            "--schema",
+            "SCH",
+            "model-deployment",
+            "list",
+        ],
+        client_factory=lambda _: instance,
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+    assert result == 0, stderr.getvalue()
+    assert json.loads(stdout.getvalue()) == {
+        "deployments": [
+            {
+                "deployment": DEPLOYMENT_ID,
+                "status": "READY",
+                "class": "PRODUCTION",
+                "name": NAME,
+                "model": "DB.SCH.SUPPORT_BOT",
+            },
+            {"deployment": evaluation["model_id"], "status": "READY"},
+        ]
+    }
+    assert_no_job_access(instance)
+
+
+@pytest.mark.parametrize(
+    "changes", [{"model_id": "invalid"}, {"class": "EVALUATION"}, {"name": "invalid/name"}]
+)
+def test_malformed_deployment_records_are_rejected_without_a_job_fallback(changes):
+    instance = api_client(response({**deployment_record(), **changes}))
+
+    with pytest.raises(ValueError):
+        instance.get_model_deployment(DEPLOYMENT_ID)
+
+    assert_no_job_access(instance)
+
+
+def test_a_record_without_a_name_does_not_invent_a_callable_model():
+    instance = api_client(response(deployment_record(name=None)))
+
+    out = instance.describe_model_deployment(DEPLOYMENT_ID)
+
+    assert "model" not in out and "note" not in out and "base_url" not in out
+    assert "name" not in out["spec"]["deployment"]
+    assert_no_job_access(instance)
+
+
+def test_an_invalid_status_filter_fails_before_reading_deployments():
+    instance = api_client()
+
+    with pytest.raises(ValueError, match="unknown deployment status"):
+        instance.list_model_deployments(status="running")
+
+    instance._session.get.assert_not_called()
+    assert_no_job_access(instance)

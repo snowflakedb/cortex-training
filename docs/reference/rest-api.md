@@ -1420,7 +1420,9 @@ Rules:
   `sub_job_id` and the server chooses the sub-job. Currently it uses the job's only
   sampling sub-job, and rejects the request (listing the valid ids) when there are
   several. Applies to `generate-stream` identically.
-- `prompts` is a list of string prompts and/or token-id lists. A flat list of
+- `prompts` is a list of string prompts, token-id lists, and/or chunked
+  `{"chunks": [...]}` prompts (see
+  [Chunked prompts](#chunked-modelinput-prompts) below). A flat list of
   integers such as `[1, 2, 3]`, and a bare 1-D tensor, are each read as one
   pre-tokenized prompt rather than as a batch. For a batch of several prompts,
   use the nested form `[[1, 2, 3], [4, 5]]`.
@@ -1447,6 +1449,156 @@ validate.
 Generate uses the same DSSST1 response options as forward/backward, but unlike
 forward/backward it sends the frame unwrapped when it fits, and only splits it
 into request chunks above 60 MiB. See [section 9.3](#93-request-chunking).
+
+#### Chunked (`ModelInput`) prompts
+
+A third prompt shape is an ordered list of text and media chunks:
+
+```json
+{"chunks": [
+  {"type": "encoded_text", "tokens": [1, 2, 3]},
+  {"type": "image", "data": "<uint8 tensor>", "format": "png"},
+  {"type": "encoded_text", "tokens": [4, 5]}
+]}
+```
+
+`chunks` must hold at least one chunk. Each chunk is selected by its `type` and
+takes only the fields below; an unknown `type` or an unknown field is a 400, so
+media is never dropped silently.
+
+| `type` | Field | Type | Notes |
+|---|---|---|---|
+| `encoded_text` | `tokens` | non-empty token-id list, or a 1-D integer tensor | Token ids from the model's tokenizer |
+| `image` | `data` | non-empty 1-D `uint8` tensor | Encoded image bytes |
+| `image` | `format` | `"png"` or `"jpeg"` | Must match the bytes (see below) |
+| `video` | `data` | non-empty 1-D `uint8` tensor | Encoded video bytes |
+| `video` | `format` | `"mp4"` | Must match the bytes (see below) |
+| `image`, `video` | `expected_tokens` | integer >= 1, optional | Refused when set (see below) |
+| `video` | `fps` | number > 0, optional | Refused when set (see below) |
+
+The server also parses `image_asset_pointer` and `video_asset_pointer`
+(`format`, `location`, plus `fps` on video) and `dmel` (`dmel` bytes) chunks,
+and refuses them (see below).
+
+In the DSSST1 frame, media `data` is always a 1-D `uint8` tensor in the tensor
+section; the server has no JSON form for it and refuses media bytes sent any
+other way. `encoded_text` tokens follow the rule for pre-tokenized prompts
+above: `int32` tensors, or JSON lists when
+`CORTEX_TRAINING_DISABLE_TENSOR_PROMPTS` is set. Media bytes stay tensors in
+both cases. Fields that are `None` are left out of the frame.
+
+The server puts one placeholder token id per image or video chunk into the
+prompt's token ids, in the chunk's position, and passes the media alongside;
+the model's processor expands each placeholder to the media's real token
+count. A chunked prompt with only `encoded_text` chunks is sent to the engine
+as a plain token-id list.
+
+Python client: pass a `cortex_training.model_input.ModelInput` as a prompt,
+alone or in a batch with string and token-list prompts:
+
+```python
+from cortex_training.model_input import EncodedTextChunk, ImageChunk, ModelInput
+
+prompt = ModelInput(chunks=[
+    EncodedTextChunk(tokens=[1, 2, 3]),
+    ImageChunk(data=open("cat.png", "rb").read(), format="png"),
+    EncodedTextChunk(tokens=[4, 5]),
+])
+request_id = client.generate(job_id, prompts=[prompt])
+```
+
+The client's length check counts text tokens plus each media chunk's
+`expected_tokens`; a media chunk without `expected_tokens` counts as zero, so
+the check is a lower bound. The client leaves `expected_tokens` out of the
+request, since the server refuses it on a media chunk (below) and expands each
+item itself, so a prompt built with it, as a renderer builds one, is sent as is.
+`generate_stream` sends a text-only `ModelInput` as its token ids and raises
+`ValueError` for one with media before anything is sent.
+
+When a chunked prompt is accepted:
+
+- `POST /{job_id}/generate` accepts `encoded_text`-only chunked prompts on
+  every sampling job, whatever its model and whatever the media setting below.
+- `image` and `video` chunks are accepted only when media is turned on in the
+  service (it is off by default) and the sampling job's model reports that
+  modality. The setting and the limits below are read when the service starts.
+  A job learns its model's modalities when it is created, so a job created
+  while media was off takes no media until it is recreated.
+- `POST /{job_id}/generate-stream` refuses every chunked prompt, text-only
+  included ([section 6.7](#67-streaming-generate---post-job_idgenerate-stream)).
+
+Refusals. All of these come before a request is created; each `detail` entry
+has `type` `unsupported_prompt_shape`, and its `msg` says what was refused
+(the chunk, the setting, or the limit) without quoting the media bytes. The
+server checks in this order and answers the first that fails: chunk types and
+fields, the media setting, the job's modalities, the count and byte limits
+(413), then each media chunk's content (400, or 413 for image or video size).
+With media on, a request sent in several chunks is also checked as its chunks
+arrive: past the per-request media bytes plus frame overhead it answers 413
+then, text-only requests included.
+
+- 400 `unsupported_prompt_shape`:
+  - `image_asset_pointer`, `video_asset_pointer`, or `dmel` chunks, whatever
+    the media setting;
+  - an `image` or `video` chunk that sets `expected_tokens`, or a `video`
+    chunk that sets `fps` (leave them unset or `null`; the video is sampled at
+    the model processor's own rate);
+  - `image` or `video` chunks while media is turned off (the message names
+    the setting);
+  - a modality the job's model does not take ("this job's model takes no
+    images");
+  - a chunk whose bytes are not its declared `format`, checked by content
+    (the check the inference worker runs before it decodes): `png` must open
+    with the PNG signature, `jpeg` with `FF D8 FF`, and `mp4` with an `ftyp`
+    box as its first box whose major brand is `isom`, `iso2`, `iso4`, `iso5`,
+    `iso6`, `mp41`, `mp42` or `avc1`. Any other MP4-family file (HEVC
+    `hvc1`/`hev1`, AV1 `av01`, DASH, 3GPP, QuickTime `qt  `) is refused here
+    rather than queued and refused by the worker;
+  - an image whose PNG `IHDR` or JPEG `SOFn` header states no readable width
+    and height: truncated before it, a zero size, a JPEG with no frame header or
+    more than one before its scan, or with a reserved `JPG`/`JPGn` marker, or
+    whose markers before the scan run past 4096 bytes of fill, marker codes and
+    length fields. An image cut off after its header passes this check; if the
+    inference worker cannot decode it, the request fails with `error_type`
+    `invalid_argument`;
+  - a video whose MP4 `moov` box (read wherever it sits in the file, without
+    decoding) cannot be walked, or states no video track, a zero frame size or
+    no duration. A fragmented MP4 whose `mvhd` states no duration and that has
+    no `mvex/mehd` box (common in fragmented ffmpeg output) states no duration:
+    the duration limit cannot be checked, so it is refused, and the message
+    says to remux it to a non-fragmented MP4 (for example
+    `ffmpeg -i in.mp4 -c copy -movflags +faststart out.mp4`) or give it an
+    `mehd` box.
+- 413 `unsupported_prompt_shape`, naming the limit (defaults in parentheses):
+  - image and video chunks in one prompt (64);
+  - video chunks in one prompt (1);
+  - encoded bytes of one image or video chunk (64 MiB);
+  - image and video chunks across all prompts of a request (256);
+  - encoded media bytes across a request (512 MiB). With media on, a
+    request-chunked generate whose staged chunks pass this plus frame
+    overhead is refused before it is reassembled;
+  - width or height of one image (8000), read from its header without
+    decoding;
+  - width x height of one image (25000000);
+  - frame width or height of one video (4096), the largest any video track
+    states in its MP4 `tkhd` box or `stsd` sample entry;
+  - frame width x height of one video (8847360, 4096 x 2160);
+  - duration of one video, from the MP4 `mvhd` box (600 seconds).
+
+A media chunk that passes these checks but that the inference worker cannot
+decode fails the request with error type `invalid_argument`.
+
+A malformed prompt (none of a string, a token-id list, or a `{"chunks": [...]}`
+prompt) answers 400 with one `detail` entry per member of the prompt union:
+string, token-id list, `ModelInputPrompt`, and the batch list of them. Older
+servers named only the string and token-list shapes.
+
+Not supported yet: asset pointers, `dmel` audio, `expected_tokens`, video
+`fps`, chunked prompts on `/generate-stream`, and more than one video per
+prompt by default. A video's frame size and duration are checked from its MP4
+header only; the codec's own parameters (the H.264 SPS) are not read. How many
+frames are sampled from a video is set by the sampling job's engine
+configuration, not by the request.
 
 Typical polled result:
 
@@ -1571,6 +1723,12 @@ pre-tokenized prompts described in [section 6.6](#66-generate---post-job_idgener
 
 Unlike `generate`, this path is not request-chunked: the client sends the frame
 in a single POST, and the encoded body must not exceed 60 MiB.
+
+This path refuses every chunked `{"chunks": [...]}` prompt, `encoded_text`-only
+included, with 400 `unsupported_prompt_shape`; send chunked prompts to
+`/generate` ([section 6.6](#chunked-modelinput-prompts)). The Python client's
+`generate_stream` never sends one: a text-only `ModelInput` goes as its token
+ids, and one with media raises `ValueError` before the request.
 
 **Breaking change.** `POST /{job_id}/generate-stream` no longer accepts a
 UTF-8 JSON body. There is no dual encoding and no negotiation — the frame is
@@ -3190,7 +3348,70 @@ The result's `metrics["weighted_cross_entropy_objective_sum"]` is
 `L_surrogate`, not `L`; read it rather than `avg_loss`, whose scale depends on
 how the server combines its ranks' losses.
 
-### 10.6 Row assignment across data-parallel ranks
+### 10.6 Media in training batches
+
+A forward/backward ([section 6.1](#61-forwardbackward---post-job_idforward-backward))
+or forward ([section 7.1](#71-forward)) batch may carry media leaves next to
+its model kwargs, at the top level of the batch or of its `kwargs`:
+`pixel_values`, `image_grid_thw`, and `image_row_ids` for images, and their
+video counterparts (such as `pixel_values_videos` and `video_grid_thw`). A
+leaf that is `None` does not count as media.
+
+They are behind the same service media setting as media prompts
+([section 6.6](#chunked-modelinput-prompts)), off by default. The server
+reads only the frame header, before the batch is staged on the job:
+
+- Media off: any media leaf answers 400 `unsupported_prompt_shape` with
+  `loc` `["batch"]`, naming the leaves and the setting.
+- Media on, the job's model takes no media: 400 `unsupported_prompt_shape`
+  with `loc` `["batch"]` when the service has no media layout for the model's
+  `model_type`, naming the type, or when that layout does not fit the model's
+  config, giving the reason. A job does not fail at create for either; it
+  takes text-only batches.
+- Media on: 413 `unsupported_prompt_shape` naming the limit when a batch
+  exceeds either cap:
+  - 1024 images and videos, counted as rows of `image_grid_thw` and
+    `video_grid_thw`;
+  - 4194304 patches, counted as rows of `pixel_values` and
+    `pixel_values_videos`.
+
+For a request-chunked forward/backward whose frame header does not fit in its
+first chunk, or a job whose model type the server could not learn at create,
+the training job applies the same checks when it decodes the batch, and the
+request fails with error type `invalid_argument` instead of an HTTP error.
+
+A batch that passes those checks must also carry `mm_token_type_ids`, which
+places each image and video token in its row, and 2-D `input_ids`, and its
+media leaves must agree with each other and with the batch's rows:
+
+- A kind's three leaves travel together: `pixel_values`, `image_grid_thw` and
+  `image_row_ids` for images, `pixel_values_videos`, `video_grid_thw` and
+  `video_row_ids` for videos. Sending one or two of them is refused, the row
+  ids included, also for a one-row batch.
+- The grid is `[items, 3]` (`t`, `h`, `w` per item), and the row ids hold one
+  row index per item, each in `[0, rows)` of the batch's `input_ids`, and
+  non-decreasing (items in row order).
+- The values have exactly as many rows (patches) as the grid describes: the
+  sum over items of `t * h * w`.
+- Media leaves sit at the top level of the batch or of its `kwargs`; a media
+  leaf inside `context` (or any other nested dict) is refused.
+
+These are checked by the training job when it dispatches the batch, not by the
+HTTP layer: a batch that breaks one is accepted, and the request then fails
+with error type `invalid_argument`, naming the leaf, the shapes or the row ids
+(never the pixels).
+
+Under sequence parallelism the job cuts each packed call into `sp_size` equal
+windows, and the windows are not media-aware: an image or video whose tokens
+straddle a window boundary fails the request with error type
+`invalid_argument`, naming the item's kind, index, token span and the boundary
+(never its pixels). Where the boundaries fall follows from the row lengths and
+`max_tokens_per_mb` (`training_config.mb_spec.max_tokens_per_mb`, section 8),
+which together decide which rows pack into a call. To fix it, lower `sp_size`
+(`sp_size` 1 never splits), or change `max_tokens_per_mb` or the rows' lengths
+so each item's tokens sit inside one window.
+
+### 10.7 Row assignment across data-parallel ranks
 
 The service splits the rows of each training request (a forward/backward
 request, or a `forward` operation on a training sub-job) across the training
@@ -3964,8 +4185,10 @@ Client-side checks (all others are left to the server):
 | Field | Rule |
 |---|---|
 | every object | no unknown keys; an error names both unknown and missing keys, so a typo such as `min_replica` is reported as such |
-| `deployment.class` | exactly `"EVALUATION"`; only `EVALUATION` is supported today |
-| `source.type` | `base_model` or `checkpoint`; every source field a non-empty string |
+| `deployment.class` | `"EVALUATION"` or `"PRODUCTION"`; `PRODUCTION` needs a `checkpoint` or `registry_model` source and `gpus_per_replica` 1 |
+| `deployment.name` | required for `PRODUCTION`, refused for `EVALUATION`; an unquoted identifier (a letter or `_`, then letters, digits, `_` or `$`), at most 255 characters. Checked before a checkpoint source is registered |
+| `source.type` | `base_model`, `checkpoint`, or `registry_model`; every source field a non-empty string |
+| `registry_model` source | `model` and `version` required; `gpus_per_replica` must be `1` |
 | counts | positive integers (`true`/`false` and fractions rejected) |
 | `deployment.gpu_type` | `H200`, `B200`, or `B300`, case-insensitive |
 | `gpus_per_replica` | 1, 2, 4, or 8 |
@@ -3983,6 +4206,90 @@ The spec becomes a `POST /` body with `idle_timeout_seconds: 0`, top-level
 `inference_config.vllm_config.{tensor_parallel_size, max_model_len}`, and
 `source_checkpoint_info: {source_job_id, checkpoint_id}` for a checkpoint
 source. `n_gpus` is `min_replicas * gpus_per_replica`.
+
+A `registry_model` source, `{"type": "registry_model", "model": "[[db.]schema.]name", "version": "V1"}`,
+serves a registered Model Registry version ([section 16](#16-registered-model-versions)).
+The client sends the model fully qualified: a name without a database or schema gets the
+client's `database` and `schema` (the CLI's `--database` and `--schema`) filled in.
+It is sent to `POST /deployments` instead, as
+`{"deployment": {class, min_replicas, gpu_type}, "source": {"type": "registry_model",
+"registry_model": {"name", "version"}}, "inference": {"max_seq_len"}}`; the server reads the
+version's base model and folders, and chooses the GPUs per replica. Read back, such a
+deployment shows `{"type": "registry_model", "model": <base model>}`: the job keeps the
+version's folders, not its name. A deployment of weights imported from a stage, which
+this client does not create, reads back as `{"type": "external", "model": <base model>}`:
+the job does not echo the stage path back.
+
+A `PRODUCTION` deployment always goes to `POST /deployments` with a
+`registry_model` source. With a `checkpoint` source the client first checks the
+name with `GET /deployments/<NAME>`, which finds a deployment by its
+`sf-ct-<UUID>` ID or its name. A 200 means the name is taken: the client raises
+an error that names the existing deployment, before anything is registered. A
+404 means the name looks free. A name whose deployment belongs to a role the
+caller can't see also answers 404, so it still looks free; the create then
+fails as described below. Any other error stops `create` before registration.
+The client then calls
+`:register` ([section 16](#16-registered-model-versions)), waits for it, and
+finds the version by its `source_job` / `source_checkpoint` metadata: the
+version with the requested name, which that metadata must name, or without a
+name the first version it names. A registration that lost a race to another
+registration (error `002002` or `092917`), such as a rerun, deploys the version
+it asked for when that version came from this checkpoint: the requested name,
+or the default `CP_<checkpoint>` name ([section 16](#16-registered-model-versions)).
+Every other failed registration raises its own error, even when an older
+version of this checkpoint exists. The server does
+not register implicitly. `model` and `version` name the version a checkpoint is
+registered as, so they are refused, before any request, when nothing is
+registered: for an `EVALUATION` checkpoint source without `register`, and for
+a `registry_model` or `base_model` source. `create --dry-run` refuses them the
+same way, and also refuses `--register` without a `checkpoint` source and
+`--gateway` for an `EVALUATION` deployment. A dry run doesn't look the gateway
+up, since it sends no request.
+
+When the deployment request fails after a registration, the error names the
+registered version. For most failures it also says that creating the
+deployment again reuses that version. It leaves that advice out for refusals
+that sending the same request again cannot fix, which the client can't check
+before registering:
+
+| Refusal | HTTP status and code |
+|---|---|
+| MODEL DEPLOYMENT records are off for the account (`Model deployments served by Cortex Training are not enabled for this account`), or another feature the request needs is off | 403, `517600` |
+| The account's `PRODUCTION` backend can't run a registered version (`source_checkpoint_info is not supported for PRODUCTION deployments on backend ...`) | 400, `517604` |
+| The name was taken after the check, or is used by a model, service, or bundle instance in the schema | 409, `517602` |
+
+`drop` ends a `PRODUCTION` deployment
+with `DELETE /deployments/sf-ct-<UUID>`, since job cancel refuses it. It sends
+the DELETE whatever the status: a failed or ended `PRODUCTION` deployment keeps
+its MODEL DEPLOYMENT record until then, and the server refuses to drop a model
+a record names. The server answers 404 both for a deployment that is gone and
+for one whose record the caller's role does not own; `drop` reports that as
+"not found, or the current role does not own it".
+
+A `PRODUCTION` deployment is not served by `<prefix>/inference/v1`, which
+answers it with HTTP 403 `deployment_class_not_served`. It is called through an
+AI Gateway: `POST https://<account host>/api/v2/aigateways/<gateway>/v1/chat/completions`,
+with `model` set to the MODEL DEPLOYMENT's fully qualified name,
+`DB.SCHEMA.NAME`, where `NAME` is stored upper-cased. The gateway must allow
+that name. Nothing links a deployment to a gateway, so `create` returns
+`model` (built from the client's `database` and `schema` and the `name` in the
+`POST /deployments` response, or the spec's name, each part written as it is
+stored: upper-cased when unquoted, such as `MY_DB`, and quoted otherwise, such
+as `"my-db"`) and a `note`:
+`SHOW AI GATEWAYS` lists each gateway's address in its `base_url` column, to
+which `/v1` is added. It returns no `base_url`. With `gateway` given, the client
+runs `SHOW AI GATEWAYS` first and also returns that gateway's `base_url` plus
+`/v1`; a gateway the current role can't see is an error, raised before
+anything is registered or created. `describe`, `list`, and `wait` leave
+`base_url` out for a `PRODUCTION` deployment. While the deployment can serve,
+`describe` and `wait` read `GET /deployments/{id_or_name}`, whose top-level
+`class` and `name` identify the deployment. They return `model` and `note`
+the way `create` builds them. `model` is included whenever the service
+returns a name; `note` is included only while the deployment can serve. If
+the response has no name, those fields are omitted. Request errors are
+raised, except for the explicit API-disabled fallback described below. `create --wait` keeps the fields
+from `create`: the gateway's `base_url` while the deployment can serve, when
+`gateway` was given, and otherwise no `base_url`.
 
 ### 14.3 Statuses
 
@@ -4022,20 +4329,49 @@ active`), except that the server's `cancelled_by_client` is not repeated for
 is omitted with it. Backing job and sub-job IDs in `reason_details` are
 replaced by the deployment ID. `base_url` is shown only while the deployment
 can serve: it is omitted for `FAILED`, `DROPPING`, `DROPPED`, and
-`TERMINATED`.
+`TERMINATED`. A `PRODUCTION` deployment never shows the schema route's
+`base_url` ([section 14.2](#142-deployment-spec)).
 
 ### 14.4 Reading deployments
 
 In the CLI, `create`, `create --wait`, and `wait` print the same summary:
-`deployment`, `status`, `base_url`, and `failure` when present. `list` prints
-only `deployment` and `status` per deployment, oldest first, and `describe`
-prints the full record. The client methods return the full metadata in every
+`deployment`, `status`, `base_url`, and `failure` when present. For a
+`PRODUCTION` deployment, the summary also includes the fully qualified
+`model` when the name is available, with a `note` while the deployment can
+serve. `create` and `create --wait` show `base_url` only when `--gateway` was
+given; `wait` shows no `base_url` ([section 14.2](#142-deployment-spec)).
+`list` prints `deployment` and `status`, oldest first. PRODUCTION rows also
+include `class`, `name` when available, and `model` as `DB.SCHEMA.NAME`.
+Database, schema, and name use the same stored SQL spelling as `create`.
+`describe` prints the full record and includes the stored name under
+`spec.deployment.name`. The client methods return the full metadata in every
 case.
 
-`list_model_deployments` (`GET /`, keeping only deployments) and
-`describe_model_deployment` (`GET /{job_id}`) report what the server stored and
-do not re-check admission rules, so a deployment using a model or GPU shape
-this client does not know about is still listed. A record is rejected only if
+`list_model_deployments` uses `GET /deployments`. The response contains a
+`deployments` list and, when more records remain, `next_page_token`. The
+client sends that token as `page_token` on the next request, including after
+an empty page. The client reads every page and applies deployment-status
+filters locally; the service's status parameter instead names job states.
+
+`get_model_deployment`, `describe_model_deployment`, and
+`wait_for_model_deployment` read `GET /deployments/{id_or_name}`. The reference
+can be an `sf-ct-<UUID>` ID or a PRODUCTION name such as `SUPPORT_BOT`.
+Deployment responses contain job-shaped fields plus `model_id` (the public
+deployment ID), `class`, and the stored `name` when present. These reads and
+the list use visibility of the MODEL DEPLOYMENT for PRODUCTION, so a role
+doesn't also need access to the backing job. A name-based wait keeps the
+first returned ID for later polls, even if the name is reused.
+
+When the first list request or an ID read answers HTTP 403 with code
+`517600` (deployments API disabled), the client falls back to `GET /` or
+`GET /{job_id}`, respectively. The fallback sees only jobs visible to the
+current role. Name reads cannot use that fallback. Other errors, including
+403 permission errors, 404, and a failure on a later page, are raised rather
+than hidden by a fallback.
+
+The client reports what the server stored and does not re-check admission rules,
+so a deployment using a model or GPU shape this client does not know about is
+still listed. A record is rejected only if
 it is malformed: non-positive counts,
 `n_gpus != num_replicas * tensor_parallel_size`, or
 `max_seq_len != max_model_len`.
@@ -4058,19 +4394,44 @@ Missing metadata is reported, not guessed:
 
 ### 14.5 Dropping
 
-`drop_model_deployment` looks the job up with `GET /{job_id}` and refuses a job
-that is not a deployment. If the deployment is `PENDING`, `INITIALIZING`, or
+For an ID, `drop_model_deployment` first reads
+`GET /deployments/sf-ct-<UUID>`. A PRODUCTION response is ended with
+`DELETE /deployments/sf-ct-<UUID>`, with no client-side job read. The DELETE
+still requires access to the backing job as well as ownership of MODEL
+DEPLOYMENT; a role without job access must drop by name. The client keeps the
+requested ID instead of silently deleting by a name that might have been
+reused. PRODUCTION records are deleted even after failure or termination.
+
+For EVALUATION, or when ID reads explicitly report the deployments API
+disabled, the client retains the job-based cancel behavior and refuses a
+job that is not a deployment. If the deployment is `PENDING`, `INITIALIZING`, or
 `READY` (or in a status this client does not know), it calls
 `POST /{job_id}:cancel`, and the status moves through `DROPPING` to `DROPPED`.
 The other statuses are handled without a cancel, as described below.
 
-Dropping is idempotent. The server's job-not-found error counts as already
-dropped; any other 404 is raised, since the deployment may still be running. A
-`DROPPING` or `DROPPED` deployment is reported as dropped without a second
-cancel.
+Dropping by ID is idempotent. When a deployment read, or its legacy job
+fallback, answers not-found (code `517601`), `drop` still sends
+`DELETE /deployments/sf-ct-<UUID>`. If the DELETE succeeds, the deployment is
+reported as dropped. If it also answers 404, `drop` raises "not found, or the
+current role can't see it", and suggests dropping by name: by ID, the service
+also needs the job to be visible. Any other 404 is raised, since the
+deployment may still be running. A `DROPPING` or `DROPPED` EVALUATION
+deployment is reported as dropped without a second cancel.
 
-A `FAILED` or `TERMINATED` deployment holds no GPUs and cannot be dropped: the
-server rejects cancelling a failed or terminated job
+`drop` also takes a `PRODUCTION` deployment's name, such as `SUPPORT_BOT`: any
+argument that is an unquoted identifier is a name. For a name, `drop` sends only
+`DELETE /deployments/<NAME>`, with no job read. The service finds the
+deployment through its MODEL DEPLOYMENT and checks only that the current role
+may drop the MODEL DEPLOYMENT, so the role doesn't need to see the job. This is
+the way to drop a deployment whose job the role can't see: by ID, the service
+also needs the job to be visible. A 404 raises "not found, or the current
+role doesn't own its MODEL DEPLOYMENT", and says it might already be dropped.
+Dropping by name isn't idempotent: once the deployment is dropped, its name is
+free, so a second drop by name gets the 404. The result echoes the name:
+`{"deployment": "SUPPORT_BOT", "dropped": true}`.
+
+A `FAILED` or `TERMINATED` EVALUATION deployment holds no GPUs and cannot be
+dropped: the server rejects cancelling a failed or terminated job
 ([section 5.5](#55-cancel-job---post-job_idcancel)). `drop` does not call
 cancel for it and returns `dropped: false` with its status. This is not an
 error, and the CLI still exits `0`:
@@ -4135,7 +4496,7 @@ rows are not exercised by a live test. The streaming example
 
 | Item | Behavior |
 |---|---|
-| Path | `POST {base_url}/chat/completions`, with `base_url` = `<prefix>/inference/v1` ([section 14.1](#141-deployment-ids)) |
+| Path | `POST {base_url}/chat/completions`, with `base_url` = `<prefix>/inference/v1` ([section 14.1](#141-deployment-ids)). A `PRODUCTION` deployment is called through an AI Gateway instead ([section 14.2](#142-deployment-spec)) |
 | Auth | `Authorization: Bearer <PAT>` and `X-Snowflake-Authorization-Token-Type: PROGRAMMATIC_ACCESS_TOKEN` |
 | `model` | The deployment ID, `sf-ct-<UUID>`; responses echo it as `model` |
 | Length limit | `max_completion_tokens`. `max_tokens` is rejected with HTTP 400, `{"error": {"type": "invalid_request_error", "param": "max_tokens", "code": "unsupported_parameter"}}` |
@@ -4193,6 +4554,13 @@ These are current gaps, not supported API behavior:
    completions ([section 14.8](#148-calling-a-deployment)). Use
    `list_model_deployments` or `cortex-training model-deployment list` to find
    deployments.
+7. Chunked `{"chunks": [...]}` prompts are partly supported: `/generate`
+   takes `encoded_text`, `image`, and `video` chunks (media only where the
+   service has it turned on), and refuses asset pointers, `dmel`,
+   `expected_tokens`, and video `fps`; `/generate-stream` refuses every
+   chunked prompt. The Python client leaves `expected_tokens` out of the
+   request and sends a text-only `ModelInput` to `generate_stream` as token
+   ids. See [section 6.6](#chunked-modelinput-prompts).
 
 ## 16. Registered model versions
 
