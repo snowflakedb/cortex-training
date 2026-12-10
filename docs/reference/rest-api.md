@@ -4405,7 +4405,9 @@ rows are not exercised by a live test. The streaming example
 | Item | Behavior |
 |---|---|
 | Path | `POST {base_url}/chat/completions`, with `base_url` = `<prefix>/inference/v1` ([section 14.1](#141-deployment-ids)). A `PRODUCTION` deployment is called through an AI Gateway instead ([section 14.2](#142-deployment-spec)) |
-| Auth | `Authorization: Bearer <PAT>` and `X-Snowflake-Authorization-Token-Type: PROGRAMMATIC_ACCESS_TOKEN` |
+| Auth | A Snowflake session token, `Authorization: Snowflake Token="<session token>"`, as `cortex_training.credentials` provides for a profile; or a PAT, `Authorization: Bearer <PAT>` with `X-Snowflake-Authorization-Token-Type: PROGRAMMATIC_ACCESS_TOKEN`. Checked live on this schema route (an `EVALUATION` deployment); a `PRODUCTION` deployment is called through AI Gateway, which hasn't been checked with a session token |
+| Expired session | HTTP 401 with code `390112` when the session token has expired: refresh it once (`credential_provider().refresh()`) and retry. `is_auth_expired()` recognizes it |
+| Wrong token type | HTTP 401 with code `390303` (`Invalid OAuth access token.`) for a session token sent as `Bearer`: send it as `Snowflake Token="..."`. Refreshing doesn't help |
 | `model` | The deployment ID, `sf-ct-<UUID>`; responses echo it as `model` |
 | Length limit | `max_completion_tokens`. `max_tokens` is rejected with HTTP 400, `{"error": {"type": "invalid_request_error", "param": "max_tokens", "code": "unsupported_parameter"}}` |
 | Not ready | HTTP 503 `endpoint_failed` while the deployment is `PENDING` or `INITIALIZING`, and possibly briefly after it is dropped. Check its status with `get_model_deployment` |

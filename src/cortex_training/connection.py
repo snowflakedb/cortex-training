@@ -80,6 +80,9 @@ class ResolvedConnection:
     schema: str | None
     verify_ssl: bool
     pat: str | None = field(default=None, repr=False)
+    # The Snowflake connection profile the client signed in with; None for a PAT
+    # connection (an old JSON config, the CI variables, --host/--pat) or a base_url.
+    profile: str | None = None
 
     def describe(self) -> str:
         """Return a log line naming the target and the source, never the token."""
@@ -108,8 +111,10 @@ def resolve_connection(
     client = _cli.build_client(args, CortexTrainingClient)
     for note in args._deprecations:
         logger.warning("%s", note)
+    profile = None
     if args.use_connection_profile:
         resolution = getattr(args, "resolution", None) or _cli._picker_choice(args)
+        profile = resolution.profile
         # A profile that signs in with a PAT holds the same token an old JSON file did.
         pat = profile_pat(resolution.profile) if resolution.profile else resolution.pat
     else:
@@ -122,6 +127,7 @@ def resolve_connection(
         schema=client.schema,
         verify_ssl=not args.no_verify_ssl,
         pat=pat,
+        profile=profile,
     )
 
 

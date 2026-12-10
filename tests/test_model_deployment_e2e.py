@@ -269,11 +269,11 @@ def test_tc6_base_url_serves_openai_chat_completions(ready_deployment):
     strict=False,
 )
 def test_tc6_models_lists_the_ready_deployment(ready_deployment):
-    from recipes.model_deployment.streaming import deployment_headers
+    from recipes.model_deployment.streaming import deployment_headers, pat_headers
 
     models = requests.get(
         f"{ready_deployment['base_url']}/models",
-        headers=deployment_headers(deployment_pat()),
+        headers=deployment_headers(pat_headers(deployment_pat())),
         timeout=60,
     )
     skip_if_not_permitted(models.status_code, models.text)
@@ -289,12 +289,12 @@ def deployment_pat() -> str:
 
 
 def test_tc6_base_url_streams_chat_completions_as_sse(ready_deployment):
-    from recipes.model_deployment.streaming import deployment_headers, iter_sse_chunks
+    from recipes.model_deployment.streaming import deployment_headers, iter_sse_chunks, pat_headers
 
     deployment_id = ready_deployment["deployment"]
     with requests.post(
         f"{ready_deployment['base_url']}/chat/completions",
-        headers={**deployment_headers(deployment_pat()), "Accept": "text/event-stream"},
+        headers={**deployment_headers(pat_headers(deployment_pat())), "Accept": "text/event-stream"},
         json={
             "model": deployment_id,
             "messages": [{"role": "user", "content": "Count from one to ten."}],
@@ -328,13 +328,13 @@ def test_tc6_base_url_streams_chat_completions_as_sse(ready_deployment):
 
 
 def test_tc6_example_stream_chat_reads_the_deployment(ready_deployment):
-    from recipes.model_deployment.streaming import chat_messages, stream_chat
+    from recipes.model_deployment.streaming import chat_messages, pat_headers, stream_chat
 
     deltas: list[str] = []
     try:
         result = stream_chat(
             ready_deployment["base_url"],
-            deployment_pat(),
+            pat_headers(deployment_pat()),
             model=ready_deployment["deployment"],
             messages=chat_messages("Count from one to ten."),
             max_completion_tokens=64,
@@ -356,11 +356,11 @@ def test_tc6_example_stream_chat_reads_the_deployment(ready_deployment):
 
 
 def test_tc6_max_tokens_is_rejected_in_favor_of_max_completion_tokens(ready_deployment):
-    from recipes.model_deployment.streaming import deployment_headers
+    from recipes.model_deployment.streaming import deployment_headers, pat_headers
 
     response = requests.post(
         f"{ready_deployment['base_url']}/chat/completions",
-        headers=deployment_headers(deployment_pat()),
+        headers=deployment_headers(pat_headers(deployment_pat())),
         json={
             "model": ready_deployment["deployment"],
             "messages": [{"role": "user", "content": "Hello"}],
