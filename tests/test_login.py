@@ -3,14 +3,18 @@ from __future__ import annotations
 import io
 import json
 import textwrap
+from unittest.mock import MagicMock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import snowflake.connector
 
 import cortex_training.cli.commands as _cli
 from cortex_training import _database_setup
 from cortex_training import _login
 from cortex_training import _picker
 from cortex_training import _profiles
+from cortex_training.client.auth import SnowflakeProfileAuth
 
 
 @pytest.fixture(autouse=True)
@@ -37,6 +41,80 @@ def write_profiles(snowflake, text):
 def config():
     path = _picker.config_path()
     return json.loads(path.read_text()) if path.exists() else None
+
+
+@pytest.mark.parametrize(
+    ("answers", "expiry_days", "pat_works"),
+    [("\n", 30, True), ("60\n", 60, False), ("0\n366\n1.5\n365\n", 365, True)],
+)
+def test_setup_pat_verifies_before_switching(isolated, monkeypatch, answers, expiry_days, pat_works):
+    browser_values = {
+        "account": "ACCOUNT", "user": "ME", "database": "TRAIN_DB", "schema": "PUBLIC",
+        "authenticator": "OAUTH_AUTHORIZATION_CODE", "oauth_enable_refresh_tokens": True,
+    }
+    _profiles.write_profile("browser", browser_values)
+    _profiles.write_profile("browser-pat", {"account": "OTHER"})
+    _picker.save_profile("browser")
+    browser = MagicMock(role="TRAINER")
+    cursor = browser.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = ("TOKEN_NAME", "fake-secret")
+    pat_connection = MagicMock()
+
+    def connect(**values):
+        if values == browser_values:
+            return browser
+        assert values == {
+            "account": "ACCOUNT", "user": "ME", "database": "TRAIN_DB", "schema": "PUBLIC",
+            "authenticator": "PROGRAMMATIC_ACCESS_TOKEN", "role": "TRAINER", "token": "fake-secret",
+        }
+        assert config() == {"profile": "browser"}
+        assert "browser-pat-2" not in _profiles.read_profiles()
+        if not pat_works:
+            raise RuntimeError("rejected fake-secret")
+        return pat_connection
+
+    monkeypatch.setattr(snowflake.connector, "connect", connect)
+    stdout, stderr = io.StringIO(), _Terminal()
+    code = _cli.main(["setup-pat"], stdin=_Terminal(f"y\n{answers}"), stdout=stdout, stderr=stderr)
+
+    statements = [call.args[0] for call in cursor.execute.call_args_list]
+    token_name = statements[0].split()[4]
+    assert statements[0] == (
+        f"ALTER USER ADD PAT {token_name} ROLE_RESTRICTION = 'TRAINER' DAYS_TO_EXPIRY = {expiry_days}"
+    )
+    assert "PAT lifetime in days [30]" in stderr.getvalue()
+    assert stderr.getvalue().count("Enter a whole number from 1 to 365.") == len(answers.splitlines()) - 1
+    assert "fake-secret" not in stdout.getvalue() + stderr.getvalue()
+    assert _profiles.read_profiles()["browser"] == browser_values
+    assert _profiles.read_profiles()["browser-pat"] == {"account": "OTHER"}
+    browser.close.assert_called_once()
+    if pat_works:
+        assert code == 0
+        assert len(statements) == 1
+        assert _picker.resolve().profile == "browser-pat-2"
+        assert _profiles.read_profiles()["browser-pat-2"]["token"] == "fake-secret"
+        assert (isolated / "connections.toml").stat().st_mode & 0o777 == 0o600
+        pat_connection.close.assert_called_once()
+    else:
+        assert code == 1
+        assert statements[1:] == [f"ALTER USER REMOVE PAT IF EXISTS {token_name}"]
+        assert "Could not verify the new PAT" in stderr.getvalue()
+        assert _picker.resolve().profile == "browser"
+        assert "browser-pat-2" not in _profiles.read_profiles()
+
+
+def test_setup_pat_uses_explicit_profile_and_requires_confirmation(isolated, monkeypatch):
+    _profiles.write_profile("browser", {"authenticator": "externalbrowser"})
+    _profiles.write_profile("saved", {"authenticator": "PROGRAMMATIC_ACCESS_TOKEN"})
+    _picker.save_profile("saved")
+    connect = MagicMock(side_effect=AssertionError("declining must not sign in"))
+    monkeypatch.setattr(snowflake.connector, "connect", connect)
+    stderr = _Terminal()
+
+    assert _cli.main(["--connection", "browser", "setup-pat"], stdin=_Terminal("\n"), stderr=stderr) == 0
+    assert "Create a PAT for profile 'browser'" in stderr.getvalue()
+    assert _picker.resolve().profile == "saved"
+    connect.assert_not_called()
 
 
 class FakeClient:
@@ -151,11 +229,134 @@ PROFILES = """\
 # ─── New users ──────────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("existing_profile", [False, True])
+def test_quick_setup_uses_and_checks_the_default_browser_profile(existing_profile):
+    world = World(databases={"CORTEX_TRAINING_DB"})
+    answers = ["", "ACCOUNT.snowflakecomputing.com", "ME", ""]
+    expected_name = "cortex-training"
+    if existing_profile:
+        _profiles.write_profile(expected_name, {"account": "OTHER", "user": "OTHER_USER"})
+        answers.insert(0, "2")  # Create a new profile.
+        expected_name += "-2"
+
+    code, summary, err = login(world, answers)
+
+    assert code == 0, err
+    profile = _profiles.read_profiles()[expected_name]
+    assert profile["authenticator"] == "OAUTH_AUTHORIZATION_CODE"
+    assert profile["oauth_scope"] == "refresh_token"
+    assert "role" not in profile and "token" not in profile
+    assert summary["profile"] == expected_name
+    assert summary["database"] == "CORTEX_TRAINING_DB"
+    assert summary["schema"] == "PUBLIC"
+    assert summary["checked"] is True
+    assert config() == {"profile": expected_name}
+    assert [client.profile for client in world.opened] == [expected_name]
+    assert "How do you want to get started? [1]" in err
+    assert "Check it now?" not in err
+    assert "Role (press Enter" not in err
+    for line in (
+        "Quick setup summary",
+        f"Profile: {expected_name}",
+        "Sign-in: Browser sign-in (Snowflake OAuth)",
+        "Role: Your default Snowflake role",
+        "Database: CORTEX_TRAINING_DB",
+        "Schema: PUBLIC",
+        "Profile check: Passed",
+    ):
+        assert line in err
+
+
+@pytest.mark.parametrize("entry", ["fresh", "profile-picker", "named"])
+def test_login_can_hand_off_to_trial_signup(monkeypatch, entry):
+    if entry == "profile-picker":
+        _profiles.write_profile("existing", {"account": "ACCOUNT", "user": "ME"})
+    profiles_before = _profiles.read_profiles()
+    open_tab = MagicMock(return_value=True)
+    monkeypatch.setattr(_login.webbrowser, "open_new_tab", open_tab)
+    world = World()
+    stdout, stderr = io.StringIO(), io.StringIO()
+    stdin = io.StringIO("2\n2\n" if entry == "profile-picker" else "2\n")
+
+    code = _login.run_login(
+        "new-profile" if entry == "named" else None,
+        stdin=stdin,
+        stdout=stdout,
+        stderr=stderr,
+        interactive=True,
+        open_client=world.open,
+    )
+
+    assert code == 0
+    open_tab.assert_called_once_with("https://signup.snowflake.com/")
+    err = stderr.getvalue()
+    assert "1  Use an existing Snowflake account" in err
+    assert "2  Create a new trial account" in err
+    assert "Account address or Snowsight URL" not in err
+    assert "After you activate your Snowflake account, run `ct login`" in err
+    assert stdout.getvalue() == ""
+    assert world.opened == []
+    assert _profiles.read_profiles() == profiles_before
+    assert config() is None
+
+
+@pytest.mark.parametrize("opened", [True, False, OSError("Browser unavailable")])
+def test_signup_command_opens_browser_or_prints_url(monkeypatch, opened):
+    if isinstance(opened, OSError):
+        open_tab = MagicMock(side_effect=opened)
+    else:
+        open_tab = MagicMock(return_value=opened)
+    monkeypatch.setattr(_login.webbrowser, "open_new_tab", open_tab)
+    stdout, stderr = io.StringIO(), io.StringIO()
+
+    code = _cli.main(
+        ["signup"], stdin=io.StringIO(), stdout=stdout, stderr=stderr,
+        client_factory=MagicMock(side_effect=AssertionError("Signup needs no client")),
+    )
+
+    assert code == 0
+    open_tab.assert_called_once_with("https://signup.snowflake.com/")
+    assert ("Opened Snowflake trial signup" if opened is True else "Could not open a browser") in stderr.getvalue()
+    assert "https://signup.snowflake.com/" in stderr.getvalue()
+    assert "`ct login`" in stderr.getvalue()
+    assert stdout.getvalue() == ""
+    assert config() is None
+
+
+def test_quick_setup_still_asks_before_creating_the_database():
+    world = World()
+    code, _, err = login(world, ["1", "ACCOUNT.snowflakecomputing.com", "ME", "", ""])
+
+    assert code == 1
+    assert "Run it? [y/N]" in err
+    assert world.created == []
+    assert config() is None
+
+
+def test_advanced_setup_can_reuse_a_deleted_quick_profile_name():
+    world = World()
+    world.sign_in_error["cortex-training"] = "Browser sign-in failed."
+    code, summary, err = login(
+        world,
+        [
+            "1", "ACCOUNT.snowflakecomputing.com", "ME", "", "",  # Quick setup, then delete the failed profile.
+            "1", "ACCOUNT.snowflakecomputing.com", "ME", "2", "", "", "tok", "", "", "", "n",
+        ],
+    )
+
+    assert code == 0, err
+    assert "Deleted profile cortex-training" in err
+    assert "Check it now? [Y/n]" in err
+    assert "Quick setup summary" not in err
+    assert summary["checked"] is False
+    assert _profiles.read_profiles()["cortex-training"]["authenticator"] == "PROGRAMMATIC_ACCESS_TOKEN"
+
+
 def test_a_new_user_creates_a_pat_profile(isolated):
     world = World(databases={"CORTEX_TRAINING_DB"})
     code, summary, err = login(
         world,
-        ["acme-main.snowflakecomputing.com", "ME", "", "my-secret-token", "", "", "", ""],
+        ["1", "acme-main.snowflakecomputing.com", "ME", "2", "", "", "my-secret-token", "", "", "", ""],
     )
     assert code == 0
     assert _profiles.read_profiles() == {
@@ -176,11 +377,92 @@ def test_a_new_user_creates_a_pat_profile(isolated):
     assert all(client.closed for client in world.opened)
 
 
+@pytest.mark.parametrize(
+    ("role", "scope", "check_now"),
+    [("", "refresh_token", ""), ("TRAINER", "refresh_token session:role:TRAINER", "n")],
+)
+def test_login_creates_a_browser_profile_without_a_token(capsys, monkeypatch, role, scope, check_now):
+    world = World(databases={"CORTEX_TRAINING_DB"})
+    open_client = world.open
+
+    def sign_in(profile, database, schema):
+        assert _profiles.read_profiles()[profile]["authenticator"] == "OAUTH_AUTHORIZATION_CODE"
+        print("Opening browser to sign in")
+        return open_client(profile, database, schema)
+
+    monkeypatch.setattr(world, "open", sign_in)
+    code, summary, err = login(
+        world,
+        ["1", "ACCOUNT.snowflakecomputing.com", "ME", "2", role, "2", "", "", check_now],
+        name="abc-123",
+    )
+    assert code == 0, err
+    profile = _profiles.read_profiles()["abc-123"]
+    assert profile.pop("role", None) == (role or None)
+    assert profile == {
+        "account": "ACCOUNT",
+        "host": "ACCOUNT.snowflakecomputing.com",
+        "user": "ME",
+        "authenticator": "OAUTH_AUTHORIZATION_CODE",
+        "oauth_scope": scope,
+        "oauth_enable_refresh_tokens": True,
+        "client_store_temporary_credential": True,
+        "database": "CORTEX_TRAINING_DB",
+        "schema": "PUBLIC",
+    }
+    assert config() == {"profile": "abc-123"}
+    assert "Browser sign-in (Snowflake OAuth)" in err
+    assert "hidden as you type" not in err
+    assert summary["checked"] is (check_now == "")
+    assert ("Opening browser to sign in\n" in err) is summary["checked"]
+    assert not capsys.readouterr().out
+    assert [client.profile for client in world.opened] == (["abc-123"] if summary["checked"] else [])
+
+
+def test_browser_profile_uses_snowflake_oauth_scope(monkeypatch):
+    code, _, err = login(
+        World(),
+        ["1", "ACCOUNT.snowflakecomputing.com", "ME", "2", "", "2", "", "", "n"],
+        name="browser",
+    )
+    assert code == 0, err
+
+    class AuthorizationRequestChecked(Exception):
+        pass
+
+    def check_request(self, auth_instance):
+        url = auth_instance._construct_authorization_request("http://127.0.0.1:8080")
+        params = parse_qs(urlsplit(url).query)
+        assert params["client_id"] == ["LOCAL_APPLICATION"]
+        assert params["scope"] == ["refresh_token"]
+        raise AuthorizationRequestChecked
+
+    monkeypatch.setattr(snowflake.connector.SnowflakeConnection, "_authenticate", check_request)
+    profile = _profiles.read_profiles()["browser"]
+    profile["client_store_temporary_credential"] = False
+    with pytest.raises(AuthorizationRequestChecked):
+        snowflake.connector.connect(**profile)
+
+
+def test_failed_browser_sign_in_offers_to_delete_the_new_profile():
+    world = World()
+    world.sign_in_error["abc-123"] = "Browser sign-in failed."
+    code, _, err = login(
+        world, ["1", "ACCOUNT.snowflakecomputing.com", "ME", "2", "", "2", "", "", "", ""], name="abc-123"
+    )
+    assert code == 1
+    assert "Browser sign-in failed." in err
+    assert "try signing in through your browser again" in err
+    assert "Delete profile abc-123 for now?" in err
+    assert "abc-123" not in _profiles.read_profiles()
+    assert config() is None
+
+
 def test_a_new_user_can_choose_the_profile_and_database_names(isolated):
     world = World()
     code, summary, err = login(
         world,
-        ["https://app.snowflake.com/acme/main", "ME", "TRAINER", "tok", "mine", "MY_DB", "", "", "y"],
+        ["1", "https://app.snowflake.com/acme/main", "ME", "2", "TRAINER", "1", "tok", "mine", "MY_DB", "", "", "y"],
     )
     assert code == 0
     profile = _profiles.read_profiles()["mine"]
@@ -195,7 +477,7 @@ def test_a_create_that_fails_explains_why_without_a_traceback(isolated):
     world.create_error = "Role TRAINER can't find database MY_DB and can't create it."
     code, _, err = login(
         world,
-        ["https://app.snowflake.com/acme/main", "ME", "TRAINER", "tok", "mine", "MY_DB", "", "", "y"],
+        ["1", "https://app.snowflake.com/acme/main", "ME", "2", "TRAINER", "", "tok", "mine", "MY_DB", "", "", "y"],
     )
     assert code == 1
     assert "Role TRAINER can't find database MY_DB and can't create it." in err
@@ -333,8 +615,8 @@ def test_login_name_uses_an_existing_profile(isolated):
 
 def test_a_new_profile_can_use_its_own_schema(isolated):
     world = World(databases={"TEAM_DB"})
-    # host, user, role, PAT, database, schema, then check [Y]
-    code, summary, err = login(world, ["acme-new.snowflakecomputing.com", "ME", "", "tok", "TEAM_DB", "TEAM_SCHEMA", ""], name="fresh")
+    # account choice, host, user, setup mode, role, sign-in method, PAT, database, schema, then check [Y]
+    code, summary, err = login(world, ["1", "acme-new.snowflakecomputing.com", "ME", "2", "", "", "tok", "TEAM_DB", "TEAM_SCHEMA", ""], name="fresh")
     assert code == 0, err
     assert "Schema [PUBLIC]:" in err
     profile = _profiles.read_profiles()["fresh"]
@@ -354,14 +636,14 @@ def test_a_separate_database_can_use_its_own_schema(isolated):
 
 def test_login_name_creates_that_profile_when_it_does_not_exist(isolated):
     write_profiles(isolated, PROFILES)
-    code, summary, _ = login(World(databases={"CORTEX_TRAINING_DB"}), ["acme-new.snowflakecomputing.com", "ME", "", "tok", "", "", ""], name="fresh")
+    code, summary, _ = login(World(databases={"CORTEX_TRAINING_DB"}), ["1", "acme-new.snowflakecomputing.com", "ME", "2", "", "", "tok", "", "", ""], name="fresh")
     assert code == 0
     assert _profiles.read_profiles()["fresh"]["host"] == "acme-new.snowflakecomputing.com"
     assert summary["profile"] == "fresh"
 
 
-# Answers for `login fresh`: host, user, role, PAT, database, schema.
-NEW_PROFILE = ["acme-new.snowflakecomputing.com", "ME", "", "tok", "", ""]
+# Answers for advanced `login fresh`: account choice, host, user, setup mode, role, sign-in method, PAT, database, schema.
+NEW_PROFILE = ["1", "acme-new.snowflakecomputing.com", "ME", "2", "", "", "tok", "", ""]
 
 
 def test_a_new_profile_is_checked_only_after_asking(isolated):
@@ -419,22 +701,102 @@ def test_a_profile_that_just_failed_is_not_used_to_check_its_account(isolated):
     world = World(databases={"CORTEX_TRAINING_DB"})
     world.sign_in_error["cortex-training"] = "Programmatic access token is invalid."
     # No profiles -> create one -> check [Y] -> it fails -> keep it (n) -> back to the list.
-    code, _, err = login(world, ["acme-new.snowflakecomputing.com", "ME", "", "tok", "", "", "", "", "n"])
+    code, _, err = login(world, ["1", "acme-new.snowflakecomputing.com", "ME", "2", "", "", "tok", "", "", "", "", "n"])
     assert code != 0
     assert "Profile cortex-training can't be used." in err
     assert "Which of your accounts have Cortex Training?" not in err
     assert [client.profile for client in world.opened] == []
 
 
-def test_a_new_profile_on_an_account_without_cortex_training_can_be_deleted(isolated):
+def test_a_new_profile_waiting_for_enablement_does_not_replace_the_active_profile(isolated):
+    write_profiles(isolated, PROFILES)
+    _picker.save_profile("train")
     world = World(databases={"CORTEX_TRAINING_DB"})
     world.not_enabled.add("fresh")
-    code, _, err = login(world, [*NEW_PROFILE, "", ""], name="fresh")
+    code, _, err = login(world, [*NEW_PROFILE, ""], name="fresh")
     assert code == 1
     assert "Cortex Training isn't enabled on account acme-new" in err
-    # It signed in, so the typed sign-in details aren't the problem.
-    assert "Please check the account, user, and PAT you entered." not in err
-    assert "fresh" not in _profiles.read_profiles()
+    assert "cortex-training login fresh" in err
+    assert "Delete profile" not in err
+    assert "fresh" in _profiles.read_profiles()
+    assert config() == {"profile": "train"}
+
+
+def test_a_cross_region_refusal_does_not_report_pending_enablement(isolated, monkeypatch):
+    def cross_region_refused(client):
+        raise ApiError(403, "517600", "Set CORTEX_ENABLED_CROSS_REGION to use Cortex Training from this region")
+
+    monkeypatch.setattr(FakeClient, "get_capacity", cross_region_refused)
+    code, _, err = login(World(), [*NEW_PROFILE, "", "n"], name="fresh")
+
+    assert code == 1
+    assert "CORTEX_ENABLED_CROSS_REGION" in err
+    assert "isn't enabled on account" not in err
+    assert "Delete profile fresh" in err
+
+
+@pytest.mark.parametrize("query_fails", [False, True])
+def test_login_resumes_a_saved_browser_profile_after_enablement(isolated, monkeypatch, query_fails):
+    details = {"ACCOUNT_LOCATOR": "LOCATOR", "ORGANIZATION_NAME": "ORG", "REGION": "REGION"}
+    connect = MagicMock()
+    connection = connect.return_value
+    cursor = connection.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = details
+    if query_fails:
+        cursor.execute.side_effect = RuntimeError("Account information query failed")
+
+    world = World()
+    world.not_enabled.add("browser")
+    open_client = world.open
+
+    def open_profile(profile, database, schema):
+        client = open_client(profile, database, schema)
+        client._auth_provider = SnowflakeProfileAuth(profile, connect_factory=connect)
+        return client
+
+    monkeypatch.setattr(world, "open", open_profile)
+    code, _, err = login(world, ["1", "ACCOUNT.snowflakecomputing.com", "ME", ""], name="browser")
+
+    assert code == 1
+    assert "Quick setup summary" in err
+    assert "Profile check: Waiting for Cortex Training enablement" in err
+    assert "Cortex Training isn't enabled on account ACCOUNT" in err
+    assert "Kept profile browser." in err
+    assert "cortex-training login browser" in err
+    assert "Delete profile" not in err
+    assert "Pick another" not in err
+    assert "CREATE DATABASE" not in err
+    assert world.created == []
+    assert config() is None
+    if query_fails:
+        assert "Could not retrieve the account details" in err
+    else:
+        assert "Email these account details to cortex-training@snowflake.com to request activation." in err
+        report = err[err.index("{"):err.index("}") + 1]
+        assert json.loads(report) == details
+    connect.assert_called_once_with(connection_name="browser")
+    connection.cursor.assert_called_once_with(snowflake.connector.DictCursor)
+    cursor.execute.assert_called_once()
+    connection.cursor.return_value.__exit__.assert_called_once()
+
+    before_retry = (isolated / "connections.toml").read_bytes()
+    assert _profiles.read_profiles()["browser"]["authenticator"] == "OAUTH_AUTHORIZATION_CODE"
+    world.not_enabled.clear()
+    code, summary, err = login(world, ["y"], name="browser")
+
+    assert code == 0, err
+    assert "Connected to Cortex Training on this account" in err
+    assert "CREATE DATABASE IF NOT EXISTS CORTEX_TRAINING_DB;" in err
+    assert "Snowflake creates the PUBLIC schema with the database." in err
+    assert "Run it? [y/N]" in err
+    assert world.created == [("database", "CORTEX_TRAINING_DB")]
+    assert summary["profile"] == "browser"
+    assert summary["schema"] == "PUBLIC"
+    assert summary["created_database"] is True
+    assert summary["created_profiles"] == []
+    assert (isolated / "connections.toml").read_bytes() == before_retry
+    assert config() == {"profile": "browser"}
+    assert all(client.closed for client in world.opened)
 
 
 def test_an_existing_profile_is_never_offered_for_deletion(isolated):
@@ -612,7 +974,7 @@ def test_ctrl_d_at_the_token_prompt_cancels_without_a_traceback(isolated, monkey
     def end_of_input(*args, **kwargs):
         raise EOFError
 
-    monkeypatch.setattr(sys, "stdin", io.StringIO("acme-main.snowflakecomputing.com\nME\n\n"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("1\nacme-main.snowflakecomputing.com\nME\n2\n\n\n"))
     monkeypatch.setattr(_login.getpass, "getpass", end_of_input)
     stderr = io.StringIO()
     code = _login.run_login(None, stdin=sys.stdin, stdout=io.StringIO(), stderr=stderr, interactive=True, open_client=World().open)
@@ -701,6 +1063,7 @@ def test_the_cli_runs_the_new_login(monkeypatch, isolated):
         ({"account": "A", "user": "U", "authenticator": "SNOWFLAKE_JWT"}, "Signs in without prompts", "a key file (no prompts)"),
         ({"account": "A", "user": "U", "private_key_file": "/k.p8"}, "Signs in without prompts", "a key file"),
         ({"account": "A", "user": "U", "authenticator": "externalbrowser"}, "Signs in with a prompt", "opens a browser window"),
+        ({"account": "A", "user": "U", "authenticator": "OAUTH_AUTHORIZATION_CODE"}, "Signs in with a prompt", "Snowflake OAuth"),
         ({"account": "A", "user": "U", "authenticator": "username_password_mfa", "password": "p"}, "Signs in with a prompt", "approve each sign-in"),
         ({"account": "A", "user": "U", "password": "p"}, "Sign-in unclear", "saved by `snow connection add`"),
         ({"account": "A", "user": "U", "token": "t"}, "Likely won't sign in", "Snowflake will ignore it"),
@@ -844,15 +1207,21 @@ def test_declining_the_check_signs_in_to_nothing_before_the_pick(isolated):
     assert [client.profile for client in world.opened] == ["beta"]  # only the profile picked
 
 
-def test_checking_shows_each_accounts_status_and_signs_in_once_per_account(isolated):
+def test_checking_shows_each_accounts_status_and_signs_in_once_per_account(isolated, monkeypatch):
     write_profiles(isolated, ACCOUNTS)
     world = World(databases={"CORTEX_TRAINING_DB"})
     world.not_enabled = {"beta"}
+    auth = MagicMock()
+    auth._account_info.return_value = {"ACCOUNT_LOCATOR": "LOCATOR", "ORGANIZATION_NAME": "ORG", "REGION": "REGION"}
+    monkeypatch.setattr(FakeClient, "_auth_provider", auth, raising=False)
     code, summary, err = login(world, ["y", "1"])
     assert code == 0
     assert status(err, "alpha") == "✓ Connects to Cortex Training on ACME-ALPHA"
     assert status(err, "alpha2") == "✓ Connects to Cortex Training on ACME-ALPHA"
     assert status(err, "beta") == "✗ ACME-BETA doesn't have Cortex Training access"
+    assert "Email these account details to cortex-training@snowflake.com to request activation." in err
+    assert '"ACCOUNT_LOCATOR": "LOCATOR"' in err
+    auth._account_info.assert_called_once_with()
     assert status(err, "desk") == "? Cortex Training not checked yet; checked when you pick it"
     probed = [client.profile for client in world.opened[:2]]
     assert sorted(probed) == ["alpha", "beta"]  # one per account; desk never signed in
@@ -1056,8 +1425,8 @@ def test_save_profile_writes_through_a_symlinked_config_json(isolated, tmp_path)
 @pytest.mark.parametrize("bad", ["my db", "DB;DROP", "it's", "1DB"])
 def test_a_database_name_that_is_not_an_identifier_is_asked_again(isolated, bad):
     world = World(databases={"TEAM_DB"})
-    # host, user, role, PAT, a bad database, then a good one, schema, check
-    code, _, err = login(world, ["acme-new.snowflakecomputing.com", "ME", "", "tok", bad, "TEAM_DB", "", ""], name="fresh")
+    # Account choice, host, user, setup mode, role, sign-in method, PAT, database retry, schema, check.
+    code, _, err = login(world, ["1", "acme-new.snowflakecomputing.com", "ME", "2", "", "", "tok", bad, "TEAM_DB", "", ""], name="fresh")
     assert code == 0, err
     assert f"{bad!r} isn't a valid database name." in err
     assert _profiles.read_profiles()["fresh"]["database"] == "TEAM_DB"
@@ -1065,7 +1434,7 @@ def test_a_database_name_that_is_not_an_identifier_is_asked_again(isolated, bad)
 
 def test_a_quoted_schema_name_is_accepted(isolated):
     world = World(databases={"TEAM_DB"})
-    code, _, err = login(world, ["acme-new.snowflakecomputing.com", "ME", "", "tok", "TEAM_DB", '"My Schema"', ""], name="fresh")
+    code, _, err = login(world, ["1", "acme-new.snowflakecomputing.com", "ME", "2", "", "", "tok", "TEAM_DB", '"My Schema"', ""], name="fresh")
     assert code == 0, err
     assert _profiles.read_profiles()["fresh"]["schema"] == '"My Schema"'
 

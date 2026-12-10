@@ -113,6 +113,10 @@ from cortex_training.client.optimizer import normalize_optimizer_config
 from cortex_training.client.peft import normalize_lora_peft_config
 from cortex_training.client.telemetry import CachedSessionTokenProvider
 from cortex_training.client.telemetry import OtlpMetricEmitter
+from cortex_training.model_input import BYTE_FIELDS
+from cortex_training.model_input import EncodedTextChunk
+from cortex_training.model_input import ModelInput
+from cortex_training import model_registry as _registry
 from cortex_training.model_deployment import DEPLOYMENT_CLASS
 from cortex_training.model_deployment import DEPLOYMENT_GPUS_PER_REPLICA
 from cortex_training.model_deployment import DEPLOYMENT_GPU_TYPE
@@ -2709,10 +2713,21 @@ def _pack_token_prompts(prompts):
     the one that rejects them, rather than this becoming a second, differently
     worded validation.
 
+    A `ModelInput` prompt becomes a `{"chunks": [...]}` dict, even with tensor prompts
+    disabled: its media bytes have no JSON form (see `_encode_model_input`).
+
     Returns:
         `prompts` with each non-empty token-id list replaced by a tensor.
     """
-    if _tensor_prompts_disabled():
+    pack_tokens = not _tensor_prompts_disabled()
+    if isinstance(prompts, ModelInput):
+        return _encode_model_input(prompts, pack_tokens=pack_tokens)
+    if isinstance(prompts, list) and any(isinstance(p, ModelInput) for p in prompts):
+        prompts = [
+            _encode_model_input(p, pack_tokens=pack_tokens) if isinstance(p, ModelInput) else p
+            for p in prompts
+        ]
+    if not pack_tokens:
         return prompts
     torch = _load_torch()
     if torch.is_tensor(prompts) or not isinstance(prompts, list) or not prompts:
@@ -2732,9 +2747,99 @@ def _pack_token_prompts(prompts):
     return packed
 
 
+def _bytes_as_uint8_tensor(data: bytes):
+    torch = _load_torch()
+    if not data:
+        # ``frombuffer`` refuses an empty buffer. Sent as an empty tensor so the
+        # service's own check is the one that rejects it.
+        return torch.empty(0, dtype=torch.uint8)
+    # bytearray makes the buffer writable, which ``frombuffer`` wants.
+    return torch.frombuffer(bytearray(data), dtype=torch.uint8)
+
+
+def _encode_model_input(prompt: ModelInput, *, pack_tokens: bool) -> dict:
+    """Encode one `ModelInput` in the frame's `{"chunks": [...]}` prompt shape.
+
+    Each chunk becomes a dict with its `type` and fields, `None` fields left out. Media bytes
+    always go to the tensor section as 1-D `uint8`: the header is JSON, which would need base64
+    and a third more bytes. Token ids follow the same rule as a plain pre-tokenized prompt
+    (`int32` tensors unless tensor prompts are disabled).
+
+    `expected_tokens` stays on the client: it sizes the prompt for the length check, and the
+    service, which expands each item itself, refuses a media chunk that carries it.
+
+    Returns:
+        The prompt as a `{"chunks": [...]}` dict.
+    """
+    chunks = []
+    for chunk in prompt.chunks:
+        encoded = chunk.to_dict()
+        encoded.pop("expected_tokens", None)
+        if isinstance(chunk, EncodedTextChunk) and pack_tokens and chunk.tokens:
+            encoded["tokens"] = _as_token_tensor(list(chunk.tokens))
+        for name in BYTE_FIELDS:
+            if name in encoded:
+                encoded[name] = _bytes_as_uint8_tensor(encoded[name])
+        chunks.append(encoded)
+    return {"chunks": chunks}
+
+
+def _model_input_min_length(prompt: ModelInput) -> tuple[int, bool]:
+    """Count the positions `prompt` occupies.
+
+    A media chunk without `expected_tokens` has no client-side length, so it counts as zero
+    and the result is only a lower bound. A lower bound can still reject: if it already fills
+    the window, the full prompt does too.
+
+    Returns:
+        The count, and whether it's exact.
+    """
+    total = 0
+    exact = True
+    for chunk in prompt.chunks:
+        if isinstance(chunk, EncodedTextChunk):
+            total += len(chunk.tokens)
+        elif chunk.expected_tokens is None:
+            exact = False
+        else:
+            total += chunk.expected_tokens
+    return total, exact
+
+
+def _stream_prompts(prompts):
+    """`prompts` with each text-only `ModelInput` turned into its token ids, for `generate_stream`.
+
+    The streaming route takes no chunked prompt, so a `ModelInput` with media is refused here,
+    before any request is sent.
+
+    Returns:
+        `prompts`, with token-id lists in place of the `ModelInput` prompts.
+
+    Raises:
+        ValueError: If a `ModelInput` prompt has a media chunk.
+    """
+
+    def tokens(prompt: ModelInput, location: str) -> list[int]:
+        if prompt.has_media:
+            raise ValueError(
+                f"{location} has media chunks, which generate_stream does not take; send it to generate"
+            )
+        return prompt.to_ints()
+
+    if isinstance(prompts, ModelInput):
+        return tokens(prompts, "the prompt")
+    if isinstance(prompts, list) and any(isinstance(p, ModelInput) for p in prompts):
+        return [tokens(p, f"prompts[{i}]") if isinstance(p, ModelInput) else p for i, p in enumerate(prompts)]
+    return prompts
+
+
 def _sql_string_literal(value: str) -> str:
-    """Return ``value`` as a single-quoted Snowflake SQL string."""
-    return "'" + value.replace("'", "''") + "'"
+    """Return ``value`` as a single-quoted Snowflake SQL string.
+
+    Backslashes are doubled as well as quotes, since a Snowflake string reads a
+    backslash as the start of an escape.
+    """
+    return "'" + value.replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 def _artifact_login_options() -> dict[str, Any]:
@@ -2756,6 +2861,16 @@ def _artifact_login_options() -> dict[str, Any]:
     if "platform_detection_timeout_seconds" not in DEFAULT_CONFIGURATION:
         return {}
     return {"platform_detection_timeout_seconds": 0.0}
+
+
+# A registration's operation ID is a Snowflake query ID.
+_QUERY_ID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def _require_query_id(operation: Any) -> None:
+    """Reject anything but a query ID before it reaches a URL or the Connector."""
+    if not isinstance(operation, str) or not _QUERY_ID_RE.fullmatch(operation):
+        raise ValueError(f"not a registration operation ID: {operation!r}")
 
 
 _PLAIN_IDENTIFIER_RE = re.compile(r"[A-Z_][A-Z0-9_$]*")
@@ -4112,6 +4227,477 @@ class CortexTrainingClient:
         raise ValueError(
             f"{SPEC_SOURCE}.{SOURCE_JOB_ID} {job_id} has no training sub-job model_name"
         )
+
+    # ------------------------------------------------------------------
+    # Registered model versions (``cortex-training model``). See
+    # ``docs/reference/rest-api.md`` section 16.
+
+    @_track_operation("register_checkpoint")
+    def register_checkpoint(
+        self,
+        job_id: str,
+        checkpoint_id: str,
+        *,
+        model: str | None = None,
+        version: str | None = None,
+        comment: str | None = None,
+    ) -> dict[str, Any]:
+        """Start registering a saved checkpoint as a Model Registry version.
+
+        Args:
+            job_id: The training job that owns the checkpoint.
+            checkpoint_id: A completed weights-only checkpoint from the job.
+            model: The target model, as name, schema.name, or database.schema.name.
+                Defaults to JOB_<job>, with hyphens removed and letters uppercased.
+            version: The target version name. Defaults to CP_<checkpoint>, with
+                hyphens removed and letters uppercased; a checkpoint ID that already
+                starts with cp_ gets no second prefix (cp_ep3 becomes CP_EP3).
+            comment: An optional comment for the new version.
+
+        Returns:
+            A dictionary with status RUNNING and an operation ID to pass to
+            wait_for_registration, or status ALREADY_REGISTERED and a message
+            when the checkpoint already made that version.
+
+        Raises:
+            ValueError: If the registration response has no valid operation ID.
+        """
+        body: dict[str, Any] = {}
+        for key, value in (
+            (_registry.REGISTER_MODEL, model),
+            (_registry.REGISTER_VERSION, version),
+            (_registry.REGISTER_COMMENT, comment),
+        ):
+            if value is not None:
+                body[key] = value
+        resp = self._send(
+            "POST",
+            f"{self._prefix}/{quote(job_id, safe='')}/checkpoints/"
+            f"{quote(checkpoint_id, safe='')}:register",
+            json=body,
+            retry_on=_is_connect_error,
+        )
+        data = resp.json() if resp.content else {}
+        if resp.status_code == 200:
+            return {
+                _registry.OUT_STATUS: _registry.OPERATION_ALREADY_REGISTERED,
+                _registry.OUT_MESSAGE: (data or {}).get("status"),
+            }
+        operation = (data or {}).get("job_id")
+        if not isinstance(operation, str) or not _QUERY_ID_RE.fullmatch(operation):
+            raise ValueError("register response did not include an operation ID")
+        return {_registry.OUT_OPERATION: operation, _registry.OUT_STATUS: _registry.OPERATION_RUNNING}
+
+    def _registration_status(self, connection: Any, operation: str) -> dict[str, Any]:
+        """One status read of ``operation`` on an open connector session."""
+        status = connection.get_query_status(operation)
+        state = _registry.operation_state(getattr(status, "name", status))
+        result = {_registry.OUT_OPERATION: operation, _registry.OUT_STATUS: state}
+        if state in (_registry.OPERATION_FAILED, _registry.OPERATION_CANCELLED):
+            code = None
+            try:
+                connection.get_query_status_throw_if_error(operation)
+            except Exception as exc:  # noqa: BLE001 - the error is the result
+                result[_registry.OUT_ERROR] = _redact_secrets(str(exc)).strip()
+                code = _registry.error_code(exc)
+            if code is not None:
+                result[_registry.OUT_ERROR_CODE] = code
+            # A cancelled statement ends as FAILED_WITH_ERROR with error 000604.
+            if code == _registry.CANCELLED_ERROR_CODE:
+                result[_registry.OUT_STATUS] = _registry.OPERATION_CANCELLED
+            elif code in _registry.LOST_RACE_ERROR_CODES:
+                result[_registry.OUT_MESSAGE] = (
+                    "another registration made this model or version first; run the same "
+                    "`model register` command again: it reports ALREADY_REGISTERED when "
+                    "this checkpoint made the version"
+                )
+        return result
+
+    @_track_operation("get_registration")
+    def get_registration(self, operation: str) -> dict[str, Any]:
+        """Return the current status of a checkpoint registration.
+
+        Args:
+            operation: The operation ID returned by register_checkpoint.
+
+        Returns:
+            A dictionary with operation and status, and an error message when
+            the registration failed or was canceled.
+        """
+        _require_query_id(operation)
+        connection = self._open_experiment_artifact_connection()
+        try:
+            return self._registration_status(connection, operation)
+        finally:
+            connection.close()
+
+    @_track_operation("wait_for_registration")
+    def wait_for_registration(self, operation: str, *, timeout: float | None = None) -> dict[str, Any]:
+        """Wait for a checkpoint registration to finish.
+
+        Args:
+            operation: The operation ID returned by register_checkpoint.
+            timeout: Seconds to wait. Defaults to 95 minutes: the registration's
+                own 90-minute timeout, plus 5 minutes.
+
+        Returns:
+            A dictionary with operation and its final status: SUCCEEDED, FAILED,
+            or CANCELLED. Failed or canceled registrations include an error
+            message, and error_code when Snowflake gave one, and leave no model
+            or version behind. A registration that
+            another registration of the same model or version beat also has a
+            message saying how to check whether this checkpoint made the version.
+
+        Raises:
+            TimeoutError: If the timeout expires. The registration keeps running.
+            ValueError: If Snowflake still knows no statement with this operation
+                ID after a minute, such as for a mistyped ID.
+        """
+        _require_query_id(operation)
+        if timeout is None:
+            timeout = _registry.REGISTRATION_WAIT_SECONDS
+        started = time.monotonic()
+        deadline = started + timeout
+        delay = self.poll_interval
+        connection = self._open_experiment_artifact_connection()
+        try:
+            while True:
+                result = self._registration_status(connection, operation)
+                status = result[_registry.OUT_STATUS]
+                if status == _registry.OPERATION_NOT_FOUND:
+                    # A new statement can take a moment to appear; a wrong ID never does.
+                    if time.monotonic() - started >= _registry.REGISTRATION_NOT_FOUND_SECONDS:
+                        raise ValueError(
+                            f"no registration {operation} was found; check the operation ID"
+                        )
+                elif status != _registry.OPERATION_RUNNING:
+                    return result
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"registration {operation} did not finish within {timeout}s; "
+                        "it keeps running"
+                    )
+                delay = self._sleep_with_backoff(delay, deadline)
+        finally:
+            connection.close()
+
+    @_track_operation("cancel_registration")
+    def cancel_registration(self, operation: str, *, timeout: float | None = None) -> dict[str, Any]:
+        """Cancel a checkpoint registration and wait for its final status.
+
+        Args:
+            operation: The operation ID returned by register_checkpoint.
+            timeout: Seconds to wait for the final status, as in
+                wait_for_registration.
+
+        Returns:
+            A dictionary with operation and its final status. A registration
+            that already finished keeps its final status: SUCCEEDED leaves its
+            version in place.
+
+        Raises:
+            TimeoutError: If the timeout expires before the final status.
+        """
+        _require_query_id(operation)
+        self._send(
+            "POST",
+            f"{self.base_url}/api/v2/statements/{operation}/cancel",
+            explain_database=False,
+        )
+        return self.wait_for_registration(operation, timeout=timeout)
+
+    def _sql_rows(self, statement: str, *, retry_on=_is_transient) -> list[dict[str, Any]]:
+        """Run one SQL statement in this client's database and schema; return its rows.
+
+        A statement still running when the SQL API answers comes back as 202 with
+        its handle. Its status is then read until it ends, for up to poll_timeout,
+        so an empty result always means a finished statement. A large result comes
+        in pages (partitions), and every page is read.
+
+        Args:
+            statement: The SQL statement.
+            retry_on: Which failures resend the statement. A statement that changes
+                something passes ``_is_connect_error``, so it is resent only when
+                the first one never reached Snowflake.
+
+        Returns:
+            The statement's rows, as dictionaries keyed by lower-case column name.
+
+        Raises:
+            TimeoutError: If the statement is still running after poll_timeout.
+            ValueError: If an answer has no valid statement handle where one is needed.
+        """
+        resp = self._send(
+            "POST",
+            f"{self.base_url}/api/v2/statements",
+            json={"statement": statement, "database": self.database, "schema": self.schema},
+            retry_on=retry_on,
+        )
+        deadline = time.monotonic() + self.poll_timeout
+        delay = self.poll_interval
+        while resp.status_code == 202:
+            handle = (resp.json() or {}).get("statementHandle")
+            if not isinstance(handle, str) or not _QUERY_ID_RE.fullmatch(handle):
+                raise ValueError("the SQL API answered 202 without a valid statement handle")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"statement {handle} did not finish within {self.poll_timeout}s; it keeps running"
+                )
+            delay = self._sleep_with_backoff(delay, deadline)
+            resp = self._send(
+                "GET", f"{self.base_url}/api/v2/statements/{handle}", explain_database=False
+            )
+        body = resp.json()
+        metadata = body.get("resultSetMetaData") or {}
+        columns = [str(column.get("name", "")).lower() for column in (metadata.get("rowType") or [])]
+        rows = list(body.get("data") or [])
+        pages = len(metadata.get("partitionInfo") or [])
+        if pages > 1:
+            handle = body.get("statementHandle")
+            if not isinstance(handle, str) or not _QUERY_ID_RE.fullmatch(handle):
+                raise ValueError("the SQL API answered in pages without a valid statement handle")
+            for page in range(1, pages):
+                resp = self._send(
+                    "GET",
+                    f"{self.base_url}/api/v2/statements/{handle}",
+                    params={"partition": page},
+                    explain_database=False,
+                )
+                rows.extend(resp.json().get("data") or [])
+        return [dict(zip(columns, row)) for row in rows]
+
+    def _model_version_spec(self, connection: Any, model: str, version: str) -> dict[str, Any]:
+        """Read ``kind`` and ``base_model`` from one version's ``model/model.yaml``."""
+        # In a snow:// path the database, schema and model are quoted if needed; the version never is.
+        uri = (
+            f"snow://model/{_registry.sql_name_part(self.database)}."
+            f"{_registry.sql_name_part(self.schema)}.{_sql_identifier(model)}/versions/{version}/"
+            f"{_registry.MODEL_SPEC_PATH}"
+        )
+        with tempfile.TemporaryDirectory(prefix="cortex-training-model-") as folder:
+            cursor = connection.cursor()
+            try:
+                target = "file://" + Path(folder).as_posix() + "/"
+                cursor.execute(f"GET {_sql_string_literal(uri)} {_sql_string_literal(target)}")
+            finally:
+                cursor.close()
+            path = Path(folder) / Path(_registry.MODEL_SPEC_PATH).name
+            # GET of a missing file copies nothing and raises nothing.
+            if not path.exists():
+                raise FileNotFoundError(f"the version has no {_registry.MODEL_SPEC_PATH}")
+            text = path.read_text(encoding="utf-8")
+        return _registry.parse_model_spec(text)
+
+    @_track_operation("list_registered_versions")
+    def list_registered_versions(
+        self, *, job_id: str | None = None, kind: str | None = None
+    ) -> list[dict[str, Any]]:
+        """List the registered Cortex Training model versions in this schema.
+
+        Args:
+            job_id: Include only versions registered from this training job.
+            kind: Include only FULL or LORA versions. Case doesn't matter.
+
+        Returns:
+            A list of dictionaries with model, version, kind, base_model,
+            source_job, source_checkpoint, created_on, and comment. A version
+            whose spec can't be read has empty kind and base_model and an error
+            saying so, and stays in the list even when kind is given.
+
+        Raises:
+            ValueError: If kind is neither FULL nor LORA.
+        """
+        wanted_kind = kind.upper() if kind else None
+        if wanted_kind is not None and wanted_kind not in _registry.KINDS:
+            raise ValueError(f"kind must be one of {', '.join(_registry.KINDS)}")
+        models = [
+            row
+            for row in self._sql_rows("SHOW MODELS IN SCHEMA")
+            if str(row.get("model_type", "")).upper() == _registry.MODEL_TYPE_CORTEX_TRAINING
+        ]
+        found: list[dict[str, Any]] = []
+        connection = None
+        try:
+            for model in models:
+                name = model.get("name")
+                for version in self._sql_rows(f"SHOW VERSIONS IN MODEL {_sql_identifier(name)}"):
+                    metadata = _registry.version_metadata(version.get("metadata"))
+                    if job_id is not None and metadata.get(_registry.METADATA_SOURCE_JOB) != job_id:
+                        continue
+                    if connection is None:
+                        connection = self._open_experiment_artifact_connection()
+                    unreadable = None
+                    try:
+                        spec = self._model_version_spec(connection, name, version.get("name"))
+                    except Exception as exc:  # noqa: BLE001 - one unreadable spec must not hide the rest
+                        logger.warning("could not read the spec of %s/%s", name, version.get("name"))
+                        spec = {_registry.OUT_KIND: None, _registry.OUT_BASE_MODEL: None}
+                        unreadable = (
+                            f"could not read {_registry.MODEL_SPEC_PATH}, so kind and base_model "
+                            f"are unknown: {_redact_secrets(str(exc)).strip()}"
+                        )
+                    # An unknown kind may be the one asked for, so the version stays listed.
+                    if (
+                        wanted_kind is not None
+                        and unreadable is None
+                        and spec[_registry.OUT_KIND] != wanted_kind
+                    ):
+                        continue
+                    row = {
+                        _registry.OUT_MODEL: name,
+                        _registry.OUT_VERSION: version.get("name"),
+                        _registry.OUT_KIND: spec[_registry.OUT_KIND],
+                        _registry.OUT_BASE_MODEL: spec[_registry.OUT_BASE_MODEL],
+                        _registry.OUT_SOURCE_JOB: metadata.get(_registry.METADATA_SOURCE_JOB),
+                        _registry.OUT_SOURCE_CHECKPOINT: metadata.get(
+                            _registry.METADATA_SOURCE_CHECKPOINT
+                        ),
+                        _registry.OUT_CREATED_ON: _registry.readable_time(version.get("created_on")),
+                        _registry.OUT_COMMENT: version.get("comment"),
+                    }
+                    if unreadable is not None:
+                        row[_registry.OUT_ERROR] = unreadable
+                    found.append(row)
+        finally:
+            if connection is not None:
+                connection.close()
+        return found
+
+    def _sql_model_name(self, model: str) -> str:
+        """``model`` as ``database.schema.name`` for SQL, with this client's parts quoted if needed."""
+        return _registry.qualify_model_name(
+            model, _registry.sql_name_part(self.database), _registry.sql_name_part(self.schema)
+        )
+
+    def _model_deployments_using(self, model: str, version: str | None) -> list[dict[str, Any]]:
+        """Named model deployments, in any schema, that use ``model`` (and ``version``, if given).
+
+        Snowflake looks the deployments up by the model's ID, so a model of the
+        same name elsewhere doesn't match. Failed or ended ones are included,
+        since they still block the drop. EVALUATION deployments keep no record,
+        so they are not found.
+
+        Returns:
+            The named deployment records that still reference the target.
+        """
+        statement = f"SHOW MODEL DEPLOYMENTS IN ACCOUNT FOR MODEL {model}"
+        if version is not None:
+            statement += f" VERSION {version}"
+        return [
+            {
+                "name": row.get("name"),
+                "status": row.get("status"),
+                "model": row.get("model"),
+                "version": row.get("version"),
+            }
+            for row in self._sql_rows(statement)
+            if str(row.get("status", "")).upper() not in _registry.ENDED_MODEL_DEPLOYMENT_STATUSES
+        ]
+
+    def _require_cortex_training_model(self, model: str) -> None:
+        """Refuse to go on unless ``model`` is a ``CORTEX_TRAINING`` model.
+
+        Raises:
+            ValueError: If the model doesn't exist, or is another type of model.
+        """
+        model_schema, name = _registry.model_schema_and_name(model, self.database, self.schema)
+        rows = self._sql_rows(
+            f"SHOW MODELS LIKE {_sql_string_literal(name)} IN SCHEMA {model_schema}"
+        )
+        found = [row for row in rows if row.get("name") == name]
+        if not found:
+            raise ValueError(f"model {model} was not found")
+        if str(found[0].get("model_type", "")).upper() != _registry.MODEL_TYPE_CORTEX_TRAINING:
+            raise ValueError(
+                f"model {model} is not a Cortex Training model, so this command doesn't drop it"
+            )
+
+    @_track_operation("drop_registered_model")
+    def drop_registered_model(
+        self, model: str, version: str | None = None, *, force: bool = False
+    ) -> dict[str, Any]:
+        """Drop a registered model or one of its versions.
+
+        Args:
+            model: The model, as name, schema.name, or database.schema.name.
+            version: The version to drop. Omit it to drop the whole model.
+            force: Skip the check for named deployments and send the drop.
+                Snowflake still refuses to drop a model a named deployment uses.
+
+        Returns:
+            A dictionary with model, version, deployments, and dropped. When a
+            named deployment still references the target and force is false,
+            dropped is false and warning explains how to proceed. Failed and
+            ended deployment records also block the drop. When Snowflake refuses
+            the drop because a named deployment still uses the target (error
+            402156), dropped is false and warning says so too.
+
+        Raises:
+            ValueError: If the model doesn't exist or is not a Cortex Training
+                model; only Cortex Training models are dropped.
+            HTTPError: If Snowflake refuses the drop for another reason, such as
+                dropping a model's only version.
+        """
+        model = self._sql_model_name(_registry.require_model_name(model))
+        if version is not None:
+            version = _registry.require_version_name(version)
+        self._require_cortex_training_model(model)
+        deployments = [] if force else self._model_deployments_using(model, version)
+        result: dict[str, Any] = {
+            _registry.OUT_MODEL: model,
+            _registry.OUT_VERSION: version,
+            _registry.OUT_DEPLOYMENTS: deployments,
+        }
+        in_use_warning = (
+            "model deployments still serve this model. Snowflake refuses to drop a model or "
+            "version that a named model deployment uses: drop those deployments first "
+            "(cortex-training model-deployment drop)."
+        )
+        if deployments:
+            result[_registry.OUT_DROPPED] = False
+            result[_registry.OUT_WARNING] = in_use_warning
+            return result
+        statement = (
+            f"DROP MODEL {model}" if version is None else f"ALTER MODEL {model} DROP VERSION {version}"
+        )
+        try:
+            # A drop that timed out may have worked, so it is resent only if it never arrived.
+            self._sql_rows(statement, retry_on=_is_connect_error)
+        except requests.HTTPError as exc:
+            if _response_error_code(exc.response) != _registry.MODEL_DEPLOYMENT_IN_USE_ERROR_CODE:
+                raise
+            result[_registry.OUT_DROPPED] = False
+            result[_registry.OUT_WARNING] = in_use_warning
+            return result
+        result[_registry.OUT_DROPPED] = True
+        return result
+
+    def find_registered_version(
+        self, model: str, job_id: str, checkpoint_id: str, *, version: str | None = None
+    ) -> str | None:
+        """Find a model version registered from a training checkpoint.
+
+        Args:
+            model: The model, as name, schema.name, or database.schema.name.
+            job_id: The training job that owns the checkpoint.
+            checkpoint_id: The checkpoint used to register the version.
+            version: Only this version counts, in its stored form. By default
+                any version registered from the checkpoint does.
+
+        Returns:
+            The matching version name, or None if no version matches.
+        """
+        model = self._sql_model_name(_registry.require_model_name(model))
+        for row in self._sql_rows(f"SHOW VERSIONS IN MODEL {model}"):
+            if version is not None and row.get("name") != version:
+                continue
+            metadata = _registry.version_metadata(row.get("metadata"))
+            if (
+                metadata.get(_registry.METADATA_SOURCE_JOB) == job_id
+                and metadata.get(_registry.METADATA_SOURCE_CHECKPOINT) == checkpoint_id
+            ):
+                return row.get("name")
+        return None
 
     @staticmethod
     def _normalize_job_status(status) -> str:
@@ -7327,7 +7913,7 @@ class CortexTrainingClient:
         self,
         op: str,
         job_id: str,
-        prompts: list[str | list[int]],
+        prompts,
         sub_job_id: str | None = None,
     ) -> None:
         """Fail fast when a pre-tokenized prompt cannot fit the sampling window.
@@ -7345,13 +7931,18 @@ class CortexTrainingClient:
         silently trading a clear client-side error for vLLM's much later
         ``maximum model length`` failure.
 
+        A `ModelInput` counts its text tokens plus each media chunk's `expected_tokens`. A media
+        chunk without `expected_tokens` adds nothing, so the count is a lower bound and only
+        rejects a prompt that is too long whatever its media expands to.
+
         Raises:
-            ValueError: If a pre-tokenized prompt is too long for the sampling window.
+            ValueError: If a pre-tokenized prompt or a `ModelInput` is too long for the sampling
+                window.
         """
         torch = _load_torch()
 
         def _pretokenized(p) -> bool:
-            return isinstance(p, list) or torch.is_tensor(p)
+            return isinstance(p, (list, ModelInput)) or torch.is_tensor(p)
 
         # ``prompts`` is either one prompt or a batch of them. Iterating one
         # prompt yields its tokens, which the loop below would then read as
@@ -7361,7 +7952,7 @@ class CortexTrainingClient:
         # raises on them. Wrapping first means one prompt is checked as one
         # prompt in either shape, and reads the argument the same way
         # ``_pack_token_prompts`` does.
-        if torch.is_tensor(prompts) or (
+        if torch.is_tensor(prompts) or isinstance(prompts, ModelInput) or (
             isinstance(prompts, list) and prompts and _is_token_id(prompts[0])
         ):
             prompts = [prompts]
@@ -7373,6 +7964,19 @@ class CortexTrainingClient:
             return
         for i, prompt in enumerate(prompts):
             if not _pretokenized(prompt):
+                continue
+            if isinstance(prompt, ModelInput):
+                n, exact = _model_input_min_length(prompt)
+                if n >= max_seq_len:
+                    qualifier = "" if exact else "at least "
+                    raise ValueError(
+                        f"{op} prompt at index {i} occupies {qualifier}{n} positions "
+                        "(text tokens plus each media chunk's expected_tokens), which "
+                        f"does not fit the sampling job's max_seq_len of {max_seq_len}: "
+                        "a prompt must be shorter than max_seq_len to leave room for at "
+                        "least one generated token. Shorten the text, send fewer or "
+                        "smaller media, or recreate the job with a larger max_seq_len."
+                    )
                 continue
             n = len(prompt)
             if n >= max_seq_len:
@@ -7539,7 +8143,7 @@ class CortexTrainingClient:
     def generate(
         self,
         job_id: str,
-        prompts: list[str | list[int]],
+        prompts: list[str | list[int] | ModelInput] | ModelInput,
         sampling_params: dict | list[dict | None] | None = None,
         routing_key: str | list[str | None] | None = None,
         strict: bool | None = None,
@@ -7551,7 +8155,7 @@ class CortexTrainingClient:
     def generate(
         self,
         job_id: str,
-        prompts: list[str | list[int]],
+        prompts: list[str | list[int] | ModelInput] | ModelInput,
         sampling_params: dict | list[dict | None] | None = None,
         routing_key: str | list[str | None] | None = None,
         strict: bool | None = None,
@@ -7564,7 +8168,7 @@ class CortexTrainingClient:
     def generate(
         self,
         job_id: str,
-        prompts: list[str | list[int]],
+        prompts: list[str | list[int] | ModelInput] | ModelInput,
         sampling_params: dict | list[dict | None] | None = None,
         routing_key: str | list[str | None] | None = None,
         strict: bool | None = None,
@@ -7576,7 +8180,7 @@ class CortexTrainingClient:
     def generate(
         self,
         job_id: str,
-        prompts: list[str | list[int]],
+        prompts: list[str | list[int] | ModelInput] | ModelInput,
         sampling_params: dict | list[dict | None] | None = None,
         routing_key: str | list[str | None] | None = None,
         strict: bool | None = None,
@@ -7597,11 +8201,18 @@ class CortexTrainingClient:
         tokens or more. The client doesn't check string prompts: an over-long string prompt fails on
         the server with a `maximum model length` error.
 
+        A `ModelInput` prompt (text and media chunks, see `cortex_training.model_input`) counts
+        its text tokens plus each media chunk's `expected_tokens`, so only a prompt too long
+        whatever its media expands to is refused here. `expected_tokens` is not sent: the service
+        expands each item itself. It refuses video `fps` today with 400 `unsupported_prompt_shape`,
+        and media altogether where media is turned off. Media bytes travel in the frame's tensor
+        section as `uint8`.
+
         Args:
             job_id: The job that owns the sampling sub-job.
-            prompts: Prompts, each a string or a list of token IDs. A flat list of integers is read
-                as one prompt. For several pre-tokenized prompts, use a nested list such as
-                `[[1, 2, 3], [4, 5]]`.
+            prompts: Prompts, each a string, a list of token IDs or a `ModelInput`. A flat list of
+                integers is read as one prompt. For several pre-tokenized prompts, use a nested list
+                such as `[[1, 2, 3], [4, 5]]`.
             sampling_params: One dictionary for every prompt, or a list of dictionaries or `None`
                 values aligned with `prompts`.
             routing_key: A key that keeps related prompts on the same replica: one string, or a list
@@ -7688,7 +8299,7 @@ class CortexTrainingClient:
     def generate_stream(
         self,
         job_id: str,
-        prompts: list[str | list[int]],
+        prompts: list[str | list[int] | ModelInput] | ModelInput,
         sampling_params: dict | list[dict | None] | None = None,
         routing_key: str | list[str | None] | None = None,
         strict: bool | None = None,
@@ -7700,9 +8311,13 @@ class CortexTrainingClient:
         as `generate` checks them. Read progress with `get_request_status` and the returned
         `request_id`. Cancel with `cancel_request`.
 
+        The streaming route takes no chunked prompt, so a text-only
+        :class:`~cortex_training.model_input.ModelInput` is sent as its token IDs, and one with
+        media chunks raises `ValueError` before anything is sent; send those to :meth:`generate`.
+
         Args:
             job_id: The job that owns the sampling sub-job.
-            prompts: Prompts, each a string or a list of token IDs, as for `generate`.
+            prompts: Prompts, each a string, a list of token IDs or a text-only `ModelInput`.
             sampling_params: One dictionary for every prompt, or a list of dictionaries or `None`
                 values aligned with `prompts`.
             routing_key: A key that keeps related prompts on the same replica: one string, or a list
@@ -7712,9 +8327,18 @@ class CortexTrainingClient:
 
         Returns:
             The server's response, a dictionary that includes the `request_id`.
+
+        Raises:
+            ValueError: If a `ModelInput` prompt has media chunks.
         """
         body = self._build_generate_frame(
-            "generate_stream", job_id, prompts, sampling_params, routing_key, strict, sub_job_id
+            "generate_stream",
+            job_id,
+            _stream_prompts(prompts),
+            sampling_params,
+            routing_key,
+            strict,
+            sub_job_id,
         )
         self._check_generate_payload("generate_stream", body)
         resp = self._send(

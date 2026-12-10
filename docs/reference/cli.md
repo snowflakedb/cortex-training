@@ -9,7 +9,7 @@ below, such as `ct login` or `ct --job JOB_ID step`.
 
 ## Installation
 
-Requires Python 3.10+. Installing the package gives you the `cortex-training`
+Requires Python 3.11+. Installing the package gives you the `cortex-training`
 CLI, the `cortex-training tui` job dashboard, and the `cortex_training` Python SDK.
 
 This project uses [uv](https://docs.astral.sh/uv/); `pip` works in place of
@@ -81,10 +81,13 @@ positional `JOB_ID` after the subcommand.
 
 ```bash
 cortex-training login                         # Set up or check the profile to use
+cortex-training signup                        # Open the Snowflake trial signup page
 cortex-training login training                # Use or create the profile "training"
 cortex-training list                          # Use the profile login saved
 cortex-training --connection training list    # Use another profile for one command
 cortex-training status                        # Show where commands connect, and why
+cortex-training account-info                  # Query the current Snowflake account
+cortex-training setup-pat                     # Create and switch to a local PAT profile
 cortex-training --version                     # Show the installed version
 cortex-training skills install                # Give your coding agent the setup skill
 ```
@@ -122,7 +125,7 @@ cortex-training capacity --hardware H200
 cortex-training --job JOB_ID fwd-bwd recipes/api_quickstart/fwd-bwd.json
 cortex-training --job JOB_ID step             # Default learning rate: 1e-4
 cortex-training --job JOB_ID step --lr 2e-5
-cortex-training --job JOB_ID generate recipes/api_quickstart/generate.json
+cortex-training --job JOB_ID generate --prompt "Explain gradient descent." --max-tokens 64
 cortex-training --job JOB_ID weight-sync
 cortex-training --job JOB_ID weight-sync --weight-format lora
 ```
@@ -167,6 +170,18 @@ cortex-training model-deployment download-metrics sf-ct-DEPLOYMENT_UUID --output
 cortex-training model-deployment drop sf-ct-DEPLOYMENT_UUID
 ```
 
+### [Registered Models](#registered-models)
+
+```bash
+cortex-training model register --job JOB_UUID --checkpoint CHECKPOINT_ID --wait
+cortex-training model register --database CORTEX_TRAINING_DB --schema PUBLIC --job JOB_UUID --checkpoint CHECKPOINT_ID
+cortex-training model register --job JOB_UUID --checkpoint CHECKPOINT_ID --model CORTEX_TRAINING_DB.PUBLIC.SUPPORT_BOT --version V1 --comment "epoch 3"
+cortex-training model wait OPERATION_ID
+cortex-training model cancel OPERATION_ID
+cortex-training model list --job JOB_UUID --kind LORA
+cortex-training model drop SUPPORT_BOT/V1
+```
+
 ### [Output And Help](#json-output-and-help)
 
 ```bash
@@ -183,7 +198,7 @@ cortex-training fwd-bwd --help
 | `submit` | Return after submission | `--wait` waits until running; `--dry-run` validates without submitting |
 | `wait JOB_ID` | Wait until running, not until training finishes | Use `get JOB_ID --raw` to inspect current status |
 | `fwd-bwd` | Poll the submitted request until completion | Set top-level `"poll": false` in the input JSON |
-| `generate` | Submit without waiting, then poll the request until completion | Set top-level `"wait_seconds"` to have the submit wait up to 40 s for the result; `"poll": false` prints only the `request_id` |
+| `generate` | Submit, poll, and print generated text | Use `--raw` for the full JSON response. In a JSON request, set top-level `"wait_seconds"` to have the submit wait up to 40 s, or `"poll": false` to print the JSON request handle |
 | `step` | Poll until completion; learning rate `1e-4` | Set `--lr`; polling cannot be disabled |
 | `load`, `weight-sync` | Poll the submitted request until completion | `--no-poll` returns without waiting for the result |
 | `capacity` | Query each GPU type the account supports | Select one with `--hardware` |
@@ -193,7 +208,7 @@ cortex-training fwd-bwd --help
 
 ## Detailed Reference
 
-- [Connect with a profile](#connect-with-a-profile), [login](#login), and [environment variables](#environment-variables)
+- [Connect with a profile](#connect-with-a-profile), [login](#login), [set up a PAT](#set-up-a-pat), [account info](#account-info), and [environment variables](#environment-variables)
 - [Submit](#submit-a-job), [manage jobs](#manage-existing-jobs), [available models](#list-available-models), and [GPU capacity](#show-current-gpu-capacity)
 - [Forward-backward and optimizer steps](#run-a-forward-backward-smoke-test)
 - [Load checkpoints](#load-a-checkpoint-into-a-running-job) and [initialize sampling](#start-sampling-from-a-training-checkpoint)
@@ -356,30 +371,52 @@ cortex-training login training   # use or create the profile "training"
    with a verdict and hints read from its settings (nothing signs in yet): how
    it signs in (a token or key pair signs in without prompts; browser and MFA
    sign-ins stop to ask), its database, and its role. A profile without an
-   account or user can't be picked. You can also create one from an account
-   host (a Snowsight URL also works), a user, an optional role, a
-   programmatic access token (typed hidden), a database, and a schema (Enter
-   keeps `PUBLIC`); new profiles default to the name `cortex-training`. Pick a profile on an account where Cortex Training is
-   enabled. Before listing, login offers to check which accounts have it by
+   account or user can't be picked. If there are no profiles or you choose
+   **Create a new profile**, login asks whether to use an existing Snowflake
+   account or create a new trial account. The existing account option is the
+   default and asks for your account address or Snowsight URL and Snowflake user.
+   The trial option opens the Snowflake signup page and ends the login flow.
+   You can open the same page directly with `ct signup`. If the browser
+   can't open, the CLI prints the signup URL. After activating your trial
+   account, run `ct login` again to create its profile. **Quick setup** is
+   the default. It uses browser sign-in, your default Snowflake role, and
+   `CORTEX_TRAINING_DB.PUBLIC`. It names the profile `cortex-training` or
+   adds a numeric suffix if that name is taken. If you ran
+   `cortex-training login NAME`, it uses that name. Quick setup checks the
+   profile automatically and prints the choices at the end. Choose
+   **Advanced setup** to select your role,
+   sign-in method (a programmatic access token or browser sign-in), profile
+   name, database, schema, and whether to check the profile now. Pick a
+   profile on an account where Cortex Training is enabled. Before listing,
+   login offers to check which accounts have it by
    signing in once to each account (read-only), using only profiles that sign
    in without prompts; it lists the accounts it would contact and asks first.
    Each profile then shows whether it connects to Cortex Training on its
    account (✓), whether the account doesn't have Cortex Training access (✗,
    can't be picked), or not checked yet (?). A ✓ means the profile connects,
    not that its role has every privilege an operation needs.
-   After you pick, login signs in and asks Cortex Training right away. If the
-   profile can't sign in, or Cortex Training isn't enabled on its account,
-   login says why and returns to the list before anything is created.
-   A profile you create is saved first, and login asks before signing in to
-   check it. If you say no, login uses it unchecked and says so. If the check
-   fails, login says why and offers to delete the new profile; it never
-   offers to delete a profile it didn't create.
+   After you pick, login signs in and checks whether Cortex Training is enabled
+   before offering to create any database or schema.
+   When a check finds that Cortex Training isn't enabled, login shows the
+   account locator, organization name, and region. Email these details to
+   `cortex-training@snowflake.com` to request activation.
+   A new profile is saved before login checks it. For a browser profile, the
+   check starts Snowflake OAuth through the Snowflake Python Connector (4.8.1
+   or later). The Connector can reuse the sign-in when local credential
+   storage is available. If you skip the check in Advanced setup, login
+   uses the profile unchecked and says so. If the new profile signs in and the
+   account needs enablement, login keeps the Snowflake profile and exits with
+   code 1. After activation, run the command shown, `cortex-training login NAME`,
+   to resume with the same profile. Other check failures can prompt you to
+   delete a newly created profile.
 3. It shows the database Cortex Training will keep jobs and checkpoints in (the
    profile's) and offers a separate one; `CORTEX_TRAINING_DB` is recommended.
-4. If that database is missing or the role can't access it, login offers
-   another profile with the same account, user, and role whose database works.
-   Otherwise it offers a new profile with the same sign-in and its own database,
-   and creates the database only after showing the SQL and asking.
+4. If `CORTEX_TRAINING_DB` is missing, login can create it for the same profile,
+   including on a retry after enablement. Snowflake creates the default
+   `PUBLIC` schema with the database. Login shows the SQL and asks before
+   running it. For an existing profile using a different database that the
+   role can't access, login offers another profile with the same account, user,
+   and role whose database works, or a new profile with a separate database.
 5. It checks the result with one more capacity request, then saves the profile
    name. The name is saved only when a profile passes, or when you chose not
    to check a new one.
@@ -402,8 +439,8 @@ Login never changes an existing profile, except to rename a duplicated one as
 above, after asking. New profiles go to the file the
 Snowflake Connector reads: `connections.toml`, or `config.toml` when your
 profiles live there. Prompts and progress go to stderr, in color in a terminal
-(set `NO_COLOR` to turn color off); a JSON summary goes to stdout only when it
-is piped. Login needs a terminal; in CI, set `CORTEX_TRAINING_HOST` and
+(set `NO_COLOR` to turn color off). Completed profile setup prints a JSON
+summary when stdout is piped. Login needs a terminal; in CI, set `CORTEX_TRAINING_HOST` and
 `CORTEX_TRAINING_PAT` instead.
 
 To turn an old JSON config into a Snowflake connection profile (see
@@ -477,6 +514,38 @@ with code 2.
 It reads only local files and the environment. To check that a profile works,
 run `cortex-training login NAME`. `cortex-training --version` prints the
 installed version.
+
+### Set up a PAT
+
+```bash
+ct setup-pat
+ct --connection BROWSER_PROFILE setup-pat
+```
+
+`setup-pat` uses the selected browser profile to sign in and asks before
+creating a programmatic access token for the signed-in user. Enter a lifetime
+in whole days or press Enter for 30 days. The token is restricted to the
+session's active role. Snowflake's authentication and network policies apply,
+and your authentication policy can limit the lifetime below 365 days.
+
+After verifying PAT sign-in, the command saves the token in a separate local
+Snowflake connection profile with user-only file permissions. Cortex Training
+selects that profile for future calls. The original browser profile remains
+available, and explicit connection overrides still apply. The command displays
+the Snowflake token name and local profile name.
+
+### Account Info
+
+```bash
+cortex-training account-info
+cortex-training --connection training account-info
+```
+
+`account-info` signs in with the Snowflake Python Connector and queries the
+current account. It requires a Snowflake connection profile. Use `--connection`
+to pick a profile, or use the one saved by `cortex-training login` or configured
+as the Snowflake default. The command prints a JSON object with `ACCOUNT_LOCATOR`,
+`ORGANIZATION_NAME`, and `REGION`.
 
 ### Agent Skill
 
@@ -704,6 +773,23 @@ cortex-training submit job.json --wait
 cortex-training submit job.json --dry-run
 ```
 
+You can also submit a job from the bundled model catalog:
+
+```bash
+ct submit --type sampling --model Qwen/Qwen3.8-27B --replicas 1
+ct submit --type rl --model Qwen/Qwen3.6-35B-A3B --context long --hardware b300 --dry-run
+```
+
+Provide `--type` (`sampling`, `training`, or `rl`) and the exact `--model` ID.
+`--context` defaults to `standard` and also accepts `long`. `--hardware`
+defaults to `h200` and also accepts `b200` or `b300` where the catalog supports
+them. An `rl` job provisions both training and sampling sub-jobs. The CLI
+builds the request in memory. Use `--dry-run` to print the JSON.
+
+For `--type sampling`, use `--replicas N` to request a positive number of
+replicas. Each replica uses the catalog's tensor parallel size times its
+pipeline parallel size in GPUs. Omit `--replicas` to use the catalog GPU count.
+
 Without `--wait`, submission returns without waiting for the job to run.
 `--wait` waits until **running**, not until training finishes. `--dry-run`
 validates and prints the request body without sending it, applying the same
@@ -869,11 +955,31 @@ for the Python save-and-create example.
 
 ### Run A Generate Smoke Test
 
-After a sampling job is running, send readable prompts with sampling
-parameters:
+Once a sampling job is running, use `generate` to submit a prompt and print
+its completion.
 
 ```bash
-cortex-training --job-id JOB_ID generate recipes/api_quickstart/generate.json
+ct --job-id JOB_ID generate --prompt "Explain gradient descent." --max-tokens 64
+```
+
+Repeat `--prompt` to generate a batch. Use `--prompt -` once to read a
+multiline prompt from standard input. `--max-tokens`, `--temperature`, and
+`--top-p` apply to every prompt in the batch.
+
+```bash
+ct --job-id JOB_ID generate --prompt - --max-tokens 64 < prompt.txt
+ct --job-id JOB_ID generate --prompt "Say hello." --prompt "Say goodbye." --raw
+```
+
+By default, the CLI waits for completion and prints each result's text in
+response order, with a newline after each result. Use `--raw` for the full
+JSON response, including token IDs and finish reasons when available.
+
+Pass a JSON file as the positional argument for structured requests. A
+positional `-` reads JSON from standard input.
+
+```bash
+ct --job-id JOB_ID generate recipes/api_quickstart/generate.json --raw
 ```
 
 The generate JSON contains `prompts`, optional `sampling_params`, and optional
@@ -881,9 +987,9 @@ The generate JSON contains `prompts`, optional `sampling_params`, and optional
 all prompts or a list of objects/nulls aligned with `prompts`. A flat list of
 integers such as `"prompts": [1, 2, 3]` is one pre-tokenized prompt, not three;
 use the nested form `[[1, 2], [3, 4]]` for a batch. The CLI submits `generate`
-and polls the request by default. Set `"poll": false` to print only the
-submitted `request_id`. Waiting is off unless `"wait_seconds"` is set; the
-example's `0` means no wait. Set a top-level `"wait_seconds"` (whole seconds;
+and polls the request by default. Set `"poll": false` to return immediately
+with a JSON handle containing the `request_id`. Waiting is off unless
+`"wait_seconds"` is set. The example's `0` means no wait. Set a top-level `"wait_seconds"` (whole seconds;
 the server caps it at 40) to have the submit wait for the result, so a short
 generation needs no poll. Like `"poll"`, it is read only from the top level of
 the file: a `"wait_seconds"` inside a `"payload"` object has no effect. If the
@@ -1191,6 +1297,63 @@ $BASE_URL/models` can return an empty list while a deployment is `READY`
 ([known limitation 6](rest-api.md#15-known-limitations)). The full request and
 response behavior is in
 [REST API reference section 14.8](rest-api.md#148-calling-a-deployment).
+
+### Registered Models
+
+`cortex-training model` turns a saved `weights-only` checkpoint into a
+Snowflake Model Registry version (type `CORTEX_TRAINING`) and manages those
+versions, with no SQL. See
+[REST API reference section 16](rest-api.md#16-registered-model-versions).
+
+`register` needs `--job` and `--checkpoint`. `--database` and `--schema`
+name where the training job is; the model goes there too unless `--model`
+names another place. `--model` is `[[database.]schema.]name` (the job's
+database and schema fill in any part left out) and is created if it does not
+exist; `--version` names the version. Without them
+the version is `JOB_<job>/CP_<checkpoint>`, with the hyphens removed and the
+IDs upper-cased; a checkpoint ID that already starts with `cp_` gets no second
+prefix (`cp_ep3` becomes `CP_EP3`). The copy runs on the server, so `register`
+prints at once:
+
+```json
+{"operation": "OPERATION_ID", "status": "RUNNING"}
+```
+
+`--wait` (or `model wait OPERATION_ID`) polls until the registration ends and
+prints `SUCCEEDED`, or `FAILED` / `CANCELLED` with the server's `error` (and its
+`error_code`, when Snowflake gives one), and
+exits `1` for those two. It waits for up to `--timeout SECONDS` (default
+`5700`: the registration's own 90-minute timeout, plus 5 minutes). If the wait
+fails or times out, `register --wait` still prints the operation ID, and the
+error says how to keep waiting or cancel. Registering the same checkpoint into
+the same version again prints `{"status": "ALREADY_REGISTERED", "message": ...}`
+and exits `0`. When two registrations race for the same version, the one that
+loses fails; `register --wait` then checks whether this checkpoint made the
+version and, if so, prints `ALREADY_REGISTERED` and exits `0`.
+`model cancel OPERATION_ID` stops a running registration and prints its final
+status. It exits `0` only for `CANCELLED`; a registration that already
+finished keeps its status (and a `SUCCEEDED` one its version) and exits `1`.
+A failed or cancelled registration leaves no model or version behind.
+
+`list` shows every registered version in the schema with its `kind` (`FULL`
+or `LORA`), `base_model`, `source_job`, `source_checkpoint`, `created_on`,
+and `comment`; `created_on` is an ISO 8601 time in UTC. `--job` and `--kind`
+filter the rows. A version whose spec is missing or can't be read has empty
+`kind` and `base_model` and an `error`, and stays in a `--kind` list.
+
+`drop MODEL` drops a model and `drop MODEL/VERSION` one version. It drops only
+Cortex Training models (type `CORTEX_TRAINING`); another type of model is
+refused. If a named model deployment in any schema still serves it, nothing is
+dropped and `drop` exits `1`, listing those deployments: Snowflake refuses to
+drop a model or version that a named deployment uses, so drop the deployment
+first. `--force` skips this check and sends the drop anyway. When Snowflake
+refuses the drop (error `402156`), `drop` prints `dropped: false` with a
+warning and exits `1`. EVALUATION
+deployments keep no record of the version they serve, so they are not
+checked. This is intended: an evaluation deployment is short-lived and loads
+its weights when it starts. After the version is dropped, a new deployment of
+it is refused. Snowflake also refuses to drop a model's only version or its default
+version; drop the whole model, or set another default, instead.
 
 ### Job TUI
 
@@ -2236,8 +2399,9 @@ first), and in tmux it needs `set -s set-clipboard on`.
 
 ### JSON Output And Help
 
-Commands other than the TUI write JSON to stdout, pretty-printed by default.
-Use the global `--compact` flag for compact JSON, or pipe output to `jq`:
+The CLI pretty-prints JSON responses by default. `generate` prints generated
+text to stdout and accepts `--raw` for JSON. Use the global `--compact` flag
+to compact JSON responses, or pipe them to `jq`.
 
 ```bash
 cortex-training --compact list

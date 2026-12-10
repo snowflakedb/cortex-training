@@ -226,7 +226,7 @@ def _epoch(year, month, day, hour, minute, second, *, fraction=0.0, offset_minut
     ("2026-10-20T12:34:56.5-08:00", _epoch(2026, 10, 20, 12, 34, 56, fraction=0.5, offset_minutes=-480)),
 ])
 def test_every_stamp_form_the_schema_allows_reads_as_the_time_it_means(stamp, expected):
-    # Python 3.10, the oldest supported, reads a fraction of exactly 3 or 6 digits and no
+    # Python 3.10 reads a fraction of exactly 3 or 6 digits and no
     # other; a reader leaning on it returns None for the documented form and compaction
     # then silently never runs there.
     assert ad.row_time(_row(0, stamp=stamp).encode(), "sample_ts") == pytest.approx(expected, abs=1e-6)

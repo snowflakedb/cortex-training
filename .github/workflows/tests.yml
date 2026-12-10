@@ -22,8 +22,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The SDK supports 3.10, but tinker-cookbook (needed by the example
-        # tests) requires 3.11+.
         python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4

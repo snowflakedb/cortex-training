@@ -62,6 +62,10 @@ ct --job JOB_ID step
 ct --job JOB_ID generate recipes/api_quickstart/generate.json
 ```
 
+To send a prompt directly, run `ct --job JOB_ID generate --prompt "Say hello." --max-tokens 64`.
+Both forms print the generated text. Add `--raw` for JSON with token IDs and
+other result metadata.
+
 From Python:
 
 ```python

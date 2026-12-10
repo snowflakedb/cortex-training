@@ -351,6 +351,32 @@ def _by_job_type(body: dict) -> dict:
 
 
 @pytest.mark.parametrize(
+    ("model", "lora", "lr", "expected"),
+    [
+        ("Qwen/Qwen3.8-27B", False, None, 3e-6),
+        ("Qwen/Qwen3.8-27B", False, 1e-5, 1e-5),
+        ("Qwen/Qwen3-8B", True, None, None),
+    ],
+)
+def test_full_weight_rl_runs_default_to_the_rl_learning_rate(model, lora, lr, expected):
+    utils = _import_example("recipes.utils")
+    body = _job_body("recipes.rl_quickstart.math_grpo.train", model=model, lora=lora, lr=lr)
+    catalog = utils.make_config(model, "standard", lora=lora, rl=True, overrides=[RL_OVERRIDES])
+
+    optimizer = _sub_job(body, "training")["training_config"]["optimizer"]
+    catalog_lr = _sub_job(catalog, "training")["training_config"]["optimizer"]["lr"]
+    assert optimizer["lr"] == (catalog_lr if expected is None else expected)
+
+
+def test_a_full_weight_job_config_run_keeps_the_file_learning_rate():
+    path = REPO_ROOT / "model-catalog" / "models" / "qwen3.8-27b" / "standard" / "h200-training-full.json"
+    body = _job_body("recipes.rl_quickstart.math_grpo.train", job_config=str(path), model="Qwen/Qwen3.8-27B", lora=False)
+
+    file_lr = json.loads(path.read_text())["sub_job_configs"][0]["training_config"]["optimizer"]["lr"]
+    assert _sub_job(body, "training")["training_config"]["optimizer"]["lr"] == file_lr
+
+
+@pytest.mark.parametrize(
     ("model", "context", "lora"),
     [("Qwen/Qwen3-8B", "standard", True), ("Qwen/Qwen3.6-35B-A3B", "long", False)],
 )
@@ -642,7 +668,7 @@ class _EmptyTask:
         return type("Dataset", (), {"train": [], "test": None})()
 
 
-def _run_rl_example(monkeypatch, tmp_path, events, *, fail=None, renderer_error=None, **settings):
+def _run_rl_example(monkeypatch, tmp_path, events, *, fail=None, renderer_error=None, renderers=None, **settings):
     """Run the RL example's ``train`` with no steps against a fake client."""
     runner = _import_example("recipes.rl_quickstart.runner")
     module = _import_example("recipes.rl_quickstart.math_grpo.train")
@@ -653,7 +679,9 @@ def _run_rl_example(monkeypatch, tmp_path, events, *, fail=None, renderer_error=
         events.append("record")
         return record(config, body)
 
-    def build_renderer(model_name):
+    def build_renderer(model_name, renderer_name=None):
+        if renderers is not None:
+            renderers.append(renderer_name)
         if renderer_error is not None:
             raise renderer_error
         renderer = type("Renderer", (), {"get_stop_sequences": lambda self: ["<|im_end|>"]})()
@@ -683,6 +711,13 @@ def test_rl_example_records_the_generated_body_before_it_submits(tmp_path, monke
     # The record is written before the job is submitted, not after it reaches running.
     assert events == ["record", "create", "wait", "cancel"]
     assert json.loads(path.read_text()) == runner.job_body(module.Config(config="unused"))
+
+
+@pytest.mark.parametrize("renderer_name", [None, "qwen3"])
+def test_rl_example_passes_renderer_name_to_the_renderer(tmp_path, monkeypatch, renderer_name):
+    renderers: list[str | None] = []
+    _run_rl_example(monkeypatch, tmp_path, [], renderers=renderers, renderer_name=renderer_name)
+    assert renderers == [renderer_name]
 
 
 def test_the_record_router_replay_caps_are_the_fixed_defaults(tmp_path, monkeypatch):
@@ -793,7 +828,7 @@ def test_rl_weight_sync_format_applies_to_full_parameter_runs(tmp_path, monkeypa
     tokenizer = type("Tokenizer", (), {"pad_token_id": 0, "eos_token_id": 0})()
     ml_logger = type("Logger", (), {"log_metrics": lambda self, *args, **kwargs: None, "close": lambda self: None})()
     monkeypatch.setattr(runner, "CONFIGS_DIR", tmp_path / "configs")
-    monkeypatch.setattr(runner, "build_renderer", lambda model_name: (tokenizer, renderer, "fake"))
+    monkeypatch.setattr(runner, "build_renderer", lambda model_name, renderer_name=None: (tokenizer, renderer, "fake"))
     monkeypatch.setattr(runner, "make_client", lambda config_path, connection=None, **kw: _RolloutClient([]))
     monkeypatch.setattr(runner, "setup_logging", lambda *args, **kwargs: ml_logger)
     monkeypatch.setattr(runner, "sequence_from_rollout", lambda prompt, sampled, *, advantage: (prompt, sampled))

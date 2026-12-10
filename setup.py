@@ -13,9 +13,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Setuptools entry point; package configuration lives in pyproject.toml."""
+"""Include the repository model catalog in the installed package."""
 
+from setuptools import find_namespace_packages
 from setuptools import setup
 
-# Configuration is in pyproject.toml
-setup()
+catalog_package = "cortex_training._catalog_data"
+setup(
+    packages=[*find_namespace_packages(where="src", include=["cortex_training*"]), catalog_package],
+    package_dir={"": "src", catalog_package: "model-catalog/models"},
+)

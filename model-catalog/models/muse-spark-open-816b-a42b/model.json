@@ -1,0 +1,18 @@
+{
+  "$schema": "../../schema.json",
+  "model_id": "meta-models/Muse-Spark-Open-816B-A42B",
+  "license": {
+    "name": "Muse Model License",
+    "url": "https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B/blob/main/LICENSE.md"
+  },
+  "architecture": "moe",
+  "moe": {
+    "num_moe_layers": 62,
+    "topk": 8,
+    "num_experts": 256
+  },
+  "last_validated": {
+    "long/h200-inference-full": "2026-12-09",
+    "standard/h200-inference-full": "2026-12-09"
+  }
+}

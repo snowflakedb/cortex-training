@@ -47,6 +47,8 @@ class Config:
     # LoRA jobs always sync lora.
     weight_sync_format: str | None = None
     weight_sync_bucket_size: int | None = None
+    # None uses tinker-cookbook's top recommended renderer for the model.
+    renderer_name: str | None = None
 
     log_path: str = "/tmp/cortex-training-recipes/rl-loop"
     wandb_project: str | None = None
