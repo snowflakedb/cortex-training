@@ -83,7 +83,9 @@ def job_body(config: Config) -> dict:
     overrides.json (see :func:`_example_overrides`), then ``config``.
 
     A config with ``external_stage_path`` starts the training sub-job from the weights at that
-    stage path (see docs/guides/training/external-weights.md), also with ``job_config=``.
+    stage path (see docs/guides/training/external-weights.md), also with ``job_config=``. One
+    with ``freeze_vision`` set sends ``training_config.freeze_vision``, for a server whose
+    trainer loads the vision tower frozen when asked.
     """
     body = build_job(
         "training",
@@ -101,10 +103,14 @@ def job_body(config: Config) -> dict:
         debug_image_tag=config.debug_image_tag,
     )
     stage_path = getattr(config, "external_stage_path", None)
-    if stage_path:
-        for sub in body.get("sub_job_configs") or ():
-            if sub.get("job_type") == "training":
-                sub["source_checkpoint_info"] = {"external_stage_path": stage_path}
+    freeze_vision = bool(getattr(config, "freeze_vision", False))
+    for sub in body.get("sub_job_configs") or ():
+        if sub.get("job_type") != "training":
+            continue
+        if stage_path:
+            sub["source_checkpoint_info"] = {"external_stage_path": stage_path}
+        if freeze_vision:
+            sub.setdefault("training_config", {})["freeze_vision"] = True
     return body
 
 

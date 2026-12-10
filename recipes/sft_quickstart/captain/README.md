@@ -89,12 +89,14 @@ python -m recipes.sft_quickstart.captain.train \
 ```
 
 The job is the catalog's `Qwen/Qwen3.5-4B` `standard` training file on 8 H200
-GPUs, with CaPtain's batch and length. For a smoke run, add `max_steps=5`.
+GPUs, with CaPtain's batch and length, and `numerics.fp32_parity` off
+([`overrides.json`](overrides.json)). For a smoke run, add `max_steps=5`.
 
 | Argument | Default | Meaning |
 |---|---|---|
 | `captain_repo=`, `data=`, `image_root=` | required, required, none | The CaPtain checkout, the JSONL rows, and the directory their image paths are relative to |
 | `external_stage_path=` | none | Start from these weights instead of the catalog model's |
+| `freeze_vision=` | `false` | Send `training_config.freeze_vision: true`, CaPtain's frozen vision tower. Needs a server version whose trainer supports it; otherwise the vision tower trains too |
 | `train_batch_size=`, `max_steps=` | 16, 2292 | Rows per step; 2,292 steps is 1.5 epochs of the full mix |
 | `lr=`, `lr_schedule=`, `warmup_ratio=` | `1e-5`, `cosine`, `0.013` | 30 warmup steps of 2,292, then cosine to 0 |
 | `max_seq_len=` | 66048 | A few rows encode slightly past 65,536 tokens; a longer row stops the run rather than being truncated |
@@ -110,7 +112,9 @@ GPUs, with CaPtain's batch and length. For a smoke run, add `max_steps=5`.
 | One row per rank, 16 ranks, sequential over the `mix_order.py` file | 16 rows per step in file order, on 8 GPUs (2 rows per GPU) |
 | `--loss-tokens-per-step C` | `loss_tokens_per_step=C` |
 | AdamW, weight decay 0, clip 1.0, lr 1e-5, 30 warmup steps, cosine | The catalog's AdamW (weight decay 0, clip 1.0) with the same schedule; warmup starts at lr/30 rather than 0 |
-| `--freeze-vision` | Not available: the vision tower trains too |
+| `--freeze-vision` (333.5M vision parameters frozen, 4.84B trained) | `freeze_vision=true` on a server version that supports it; without it the vision tower trains too |
+| bf16 residual stream, sdpa attention | `numerics.fp32_parity` off ([`overrides.json`](overrides.json)); the catalog's flash attention 3 |
+| ZeRO-3 | The catalog's ZeRO-2 (the same update) |
 | Untied base (`untie_base.py`) | `external_stage_path=` |
 | HF processor pixels | vLLM's processor on the training job (`server`), or the HF processor's (`client`) |
 

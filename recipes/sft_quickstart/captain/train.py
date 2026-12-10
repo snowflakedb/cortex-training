@@ -24,6 +24,9 @@ class Config:
     # Weights to start from instead of the catalog model's, such as CaPtain's untied base
     # (see README.md). A stage path like @DB.SCHEMA.STAGE/path.
     external_stage_path: str | None = None
+    # CaPtain trains the language model only. Sends training_config.freeze_vision, which
+    # needs a server version whose trainer supports it (see README.md).
+    freeze_vision: bool = False
     # CaPtain's settings: 16 rows a step, lr 1e-5 with 30 warmup steps and a cosine decay,
     # 1.5 epochs of the 24,440-row mix. A few rows encode slightly past 65,536 tokens.
     lr: float | None = 1e-05

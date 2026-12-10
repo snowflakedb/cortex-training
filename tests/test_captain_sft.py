@@ -364,9 +364,27 @@ def test_external_stage_path_starts_the_training_sub_job_from_it():
         "external_stage_path": "@DB.SCHEMA.STAGE/untied"
     }
     assert "source_checkpoint_info" not in plain_training
+    assert training["training_config"]["model_options"] == {
+        "numerics": {"fp32_parity": False}
+    }
     assert training["model_name"] == "Qwen/Qwen3.5-4B"
     assert training["training_config"]["train_batch_size"] == 16
     assert training["training_config"]["max_seq_len"] == 66048
+
+
+def test_freeze_vision_is_sent_only_when_asked():
+    runner = _runner()
+    from recipes.sft_quickstart.captain.train import Config
+
+    def training_config(**settings):
+        body = runner.job_body(Config(config="unused", **settings))
+        (training,) = [
+            sub for sub in body["sub_job_configs"] if sub["job_type"] == "training"
+        ]
+        return training["training_config"]
+
+    assert training_config(freeze_vision=True)["freeze_vision"] is True
+    assert "freeze_vision" not in training_config()
 
 
 # ─── The CaPtain task ────────────────────────────────────────────────────────
