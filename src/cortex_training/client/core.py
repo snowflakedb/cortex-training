@@ -122,6 +122,7 @@ from cortex_training.model_deployment import DEPLOYMENT_GPUS_PER_REPLICA
 from cortex_training.model_deployment import DEPLOYMENT_GPU_TYPE
 from cortex_training.model_deployment import DEPLOYMENT_MIN_REPLICAS
 from cortex_training.model_deployment import DEPLOYMENT_STATUSES
+from cortex_training.model_deployment import DEPLOYMENT_NAME_RE
 from cortex_training.model_deployment import DEPLOYMENT_STATUSES_WITHOUT_ENDPOINT
 from cortex_training.model_deployment import DEPLOYMENT_STATUS_DROPPED
 from cortex_training.model_deployment import DEPLOYMENT_STATUS_DROPPING
@@ -142,8 +143,12 @@ from cortex_training.model_deployment import JOB_FIELD_SUBMITTED_BY
 from cortex_training.model_deployment import JOB_REASON_CANCELLED_BY_CLIENT
 from cortex_training.model_deployment import JOB_STATUS_TO_DEPLOYMENT_STATUS
 from cortex_training.model_deployment import MODEL_DEPLOYMENT_CLASS
+from cortex_training.model_deployment import MODEL_DEPLOYMENT_CLASSES
+from cortex_training.model_deployment import PRODUCTION_DEPLOYMENT_CLASS
 from cortex_training.model_deployment import MODEL_DEPLOYMENT_ID_PREFIX
 from cortex_training.model_deployment import ModelDeploymentSpec
+from cortex_training.model_deployment import _check_registration_options
+from cortex_training.model_deployment import _check_gateway_option
 from cortex_training.model_deployment import OUT_BASE_URL
 from cortex_training.model_deployment import OUT_CREATED_AT
 from cortex_training.model_deployment import OUT_CREATOR
@@ -159,7 +164,10 @@ from cortex_training.model_deployment import OUT_GPU_TYPE
 from cortex_training.model_deployment import OUT_LOGS
 from cortex_training.model_deployment import OUT_MAX_SEQ_LEN
 from cortex_training.model_deployment import OUT_METRICS
+from cortex_training.model_deployment import OUT_MODEL
 from cortex_training.model_deployment import OUT_MODEL_SOURCE
+from cortex_training.model_deployment import OUT_NOTE
+from cortex_training.model_deployment import OUT_NAME
 from cortex_training.model_deployment import OUT_OWNER_ROLE
 from cortex_training.model_deployment import OUT_REPLICAS
 from cortex_training.model_deployment import OUT_SCHEMA
@@ -173,6 +181,9 @@ from cortex_training.model_deployment import SOURCE_MODEL
 from cortex_training.model_deployment import SOURCE_TYPE
 from cortex_training.model_deployment import SOURCE_TYPE_BASE_MODEL
 from cortex_training.model_deployment import SOURCE_TYPE_CHECKPOINT
+from cortex_training.model_deployment import SOURCE_TYPE_EXTERNAL
+from cortex_training.model_deployment import SOURCE_TYPE_REGISTRY_MODEL
+from cortex_training.model_deployment import WIRE_MODEL_REGISTRY
 from cortex_training.model_deployment import SPEC_DEPLOYMENT
 from cortex_training.model_deployment import SPEC_INFERENCE
 from cortex_training.model_deployment import SPEC_SOURCE
@@ -261,6 +272,15 @@ ENABLE_SUCCESS_TELEMETRY_ENV = "CORTEX_TRAINING_ENABLE_SUCCESS_TELEMETRY"
 # change the request body, which is a DSSST1 frame either way.
 DISABLE_TENSOR_PROMPTS_ENV = "CORTEX_TRAINING_DISABLE_TENSOR_PROMPTS"
 
+# The sampling engine settings that change how media is decoded and processed,
+# which a training batch's media_processing carries to the training job.
+MEDIA_PROCESSING_KEYS = (
+    "media_io_kwargs",
+    "mm_processor_kwargs",
+    "hf_overrides",
+    "video_pruning_rate",
+    "trust_remote_code",
+)
 
 def _env_flag_enabled(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {
@@ -1878,7 +1898,7 @@ def create_job_body_from_job(job: Mapping[str, Any], *, experiment_name: str | N
 
 
 def _model_deployment_sub_job(job: Any) -> dict[str, Any] | None:
-    """Return a job's sub-job if the job is an ``EVALUATION`` deployment, else ``None``."""
+    """Return a job's sub-job if the job is an ``EVALUATION`` or ``PRODUCTION`` deployment, else ``None``."""
     if not isinstance(job, dict):
         return None
     sub_jobs = job.get("sub_jobs")
@@ -1892,7 +1912,7 @@ def _model_deployment_sub_job(job: Any) -> dict[str, Any] | None:
     inference_config = sub_job.get(WIRE_INFERENCE_CONFIG)
     if not isinstance(inference_config, dict):
         return None
-    if inference_config.get(WIRE_DEPLOYMENT_CLASS) != MODEL_DEPLOYMENT_CLASS:
+    if inference_config.get(WIRE_DEPLOYMENT_CLASS) not in MODEL_DEPLOYMENT_CLASSES:
         return None
     return sub_job
 
@@ -1931,29 +1951,34 @@ def _model_deployment_metadata(
         raise ValueError("the requested resource is not a model deployment")
     inference_config = sub_job[WIRE_INFERENCE_CONFIG]
     vllm_config = inference_config.get(WIRE_VLLM_CONFIG)
-    if not isinstance(vllm_config, dict):
-        raise ValueError(
-            f"invalid marked deployment: {WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG} is required"
-        )
 
     # Every count the server stored for the deployment must be a positive whole
     # number. The error location is built from the key so the two cannot drift
     # apart.
-    vllm_location = f"{WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG}"
-    replicas, total_gpus, max_seq_len, gpus_per_replica, max_model_len = (
-        _deployment_int(container.get(key), location=f"{location}.{key}")
-        for container, location, key in (
-            (inference_config, WIRE_INFERENCE_CONFIG, WIRE_NUM_REPLICAS),
-            (inference_config, WIRE_INFERENCE_CONFIG, WIRE_N_GPUS),
-            (inference_config, WIRE_INFERENCE_CONFIG, WIRE_MAX_SEQ_LEN),
-            (vllm_config, vllm_location, WIRE_TENSOR_PARALLEL_SIZE),
-            (vllm_config, vllm_location, WIRE_MAX_MODEL_LEN),
-        )
+    replicas, total_gpus, max_seq_len = (
+        _deployment_int(inference_config.get(key), location=f"{WIRE_INFERENCE_CONFIG}.{key}")
+        for key in (WIRE_NUM_REPLICAS, WIRE_N_GPUS, WIRE_MAX_SEQ_LEN)
     )
+    if isinstance(vllm_config, dict):
+        vllm_location = f"{WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG}"
+        gpus_per_replica, max_model_len = (
+            _deployment_int(vllm_config.get(key), location=f"{vllm_location}.{key}")
+            for key in (WIRE_TENSOR_PARALLEL_SIZE, WIRE_MAX_MODEL_LEN)
+        )
+        if max_model_len != max_seq_len:
+            raise ValueError("invalid marked deployment: inconsistent sequence lengths")
+    elif vllm_config is None:
+        # A deployments-route deployment stores no engine settings, so GPUs per
+        # replica come from the totals.
+        if total_gpus % replicas:
+            raise ValueError("invalid marked deployment: inconsistent replica GPU totals")
+        gpus_per_replica = total_gpus // replicas
+    else:
+        raise ValueError(
+            f"invalid marked deployment: {WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG} must be an object"
+        )
     if total_gpus != replicas * gpus_per_replica:
         raise ValueError("invalid marked deployment: inconsistent replica GPU totals")
-    if max_model_len != max_seq_len:
-        raise ValueError("invalid marked deployment: inconsistent sequence lengths")
 
     # The server already admitted this deployment, so admission rules (supported
     # models, GPU minimums and shapes) are not re-checked here: a model or shape
@@ -1964,6 +1989,12 @@ def _model_deployment_metadata(
     checkpoint = sub_job.get(WIRE_SOURCE_CHECKPOINT_INFO)
     if checkpoint is None:
         model_source = {SOURCE_TYPE: SOURCE_TYPE_BASE_MODEL, SOURCE_MODEL: model_name}
+    elif isinstance(checkpoint, dict) and checkpoint.get(WIRE_MODEL_REGISTRY) is not None:
+        # The server keeps the version's folders, not its name.
+        model_source = {SOURCE_TYPE: SOURCE_TYPE_REGISTRY_MODEL, SOURCE_MODEL: model_name}
+    elif isinstance(checkpoint, dict) and checkpoint.get("is_external") is True:
+        # Weights imported from a stage: the stage path is not echoed back.
+        model_source = {SOURCE_TYPE: SOURCE_TYPE_EXTERNAL, SOURCE_MODEL: model_name}
     elif isinstance(checkpoint, dict):
         # A checkpoint source needs both IDs as non-empty strings.
         for key in (WIRE_SOURCE_JOB_ID, WIRE_CHECKPOINT_ID):
@@ -2047,8 +2078,13 @@ def _model_deployment_metadata(
             result[OUT_STATUS_REASON] = reason
         if reason_details:
             result[OUT_STATUS_DETAILS] = reason_details
-    # A deployment that has failed or is being dropped no longer serves.
-    if base_url is not None and deployment_status not in DEPLOYMENT_STATUSES_WITHOUT_ENDPOINT:
+    # A deployment that has failed or is being dropped no longer serves. The
+    # schema route doesn't serve a PRODUCTION deployment: AI Gateway does.
+    if (
+        base_url is not None
+        and deployment_status not in DEPLOYMENT_STATUSES_WITHOUT_ENDPOINT
+        and result[OUT_DEPLOYMENT_CLASS] != PRODUCTION_DEPLOYMENT_CLASS
+    ):
         result[OUT_BASE_URL] = base_url
     return result
 
@@ -2086,7 +2122,7 @@ def _deployment_id_from_job_id(job_id: Any) -> str:
     return MODEL_DEPLOYMENT_ID_PREFIX + canonical
 
 
-# Deployments are addressed by ID today; names may be accepted later.
+# Downloads and ID-only fallbacks require a canonical public deployment ID.
 _DEPLOYMENT_FORMAT_ERROR = "deployment must currently be an sf-ct-<UUID> ID"
 
 
@@ -2126,6 +2162,18 @@ def _pending_model_deployment_metadata(
     }
 
 
+# How to call a PRODUCTION deployment when the client doesn't know which AI
+# Gateway the customer calls it through.
+_AI_GATEWAY_NOTE = (
+    "Call this deployment through an AI Gateway that allows it, with model set as shown. "
+    "Run SHOW AI GATEWAYS; the base_url column is your gateway's address. Add /v1 to it."
+)
+_AI_GATEWAY_NAMED_NOTE = (
+    "Call this deployment through AI Gateway {gateway}, with model set as shown. "
+    "The gateway must allow this model."
+)
+
+
 def _model_deployment_description(
     metadata: Mapping[str, Any],
     *,
@@ -2151,6 +2199,8 @@ def _model_deployment_description(
             OUT_STATUS_DETAILS,
             OUT_FAILURE,
             OUT_BASE_URL,
+            OUT_MODEL,
+            OUT_NOTE,
         )
         if key in metadata
     }
@@ -2171,7 +2221,27 @@ def _model_deployment_description(
         SPEC_SOURCE: dict(metadata[OUT_MODEL_SOURCE]),
         SPEC_INFERENCE: {INFERENCE_MAX_SEQ_LEN: metadata[OUT_MAX_SEQ_LEN]},
     }
+    if OUT_NAME in metadata:
+        result[OUT_SPEC][SPEC_DEPLOYMENT][OUT_NAME] = metadata[OUT_NAME]
     return result
+
+
+# Refusals of a deployment create that the same request meets again: a feature
+# that is off for the account (517600), a deployment the service can't run
+# (517604 with HTTP 400), and a name already taken (HTTP 409, 517602).
+_FEATURE_DISABLED_CODE = "517600"
+_SERVICE_REFUSED_CODE = "517604"
+
+
+def _is_final_deployment_refusal(response: requests.Response | None) -> bool:
+    """Whether sending the same deployment create again would be refused the same way."""
+    status = getattr(response, "status_code", None)
+    code = _response_error_code(response)
+    return (
+        code == _FEATURE_DISABLED_CODE
+        or (code == _SERVICE_REFUSED_CODE and status == 400)
+        or (code == _errors.INVALID_REQUEST_CODE and status == 409)
+    )
 
 
 def _sanitized_model_deployment_request_error(
@@ -2194,7 +2264,7 @@ def _sanitized_model_deployment_request_error(
     """
 
     def hide(text: str) -> str:
-        return text.replace(job_id, deployment_id) if job_id and deployment_id else text
+        return _hide_deployment_job_ids(text, job_id, deployment_id) if deployment_id else text
 
     response = exc.response
     status_code = getattr(response, "status_code", None)
@@ -2262,6 +2332,19 @@ class ModelDeploymentWaitTimeout(TimeoutError):
         self.deployment = deployment
 
 
+def _hide_deployment_job_ids(text: str, job_id: str | None, deployment_id: str) -> str:
+    """Hide a known job ID, or UUID-shaped job references during a named deployment request."""
+    if job_id is not None:
+        return text.replace(job_id, deployment_id)
+    return re.sub(
+        r"(?:sf-ct-)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+        r"(?::(?:sampling|inference):[0-9]+)?",
+        lambda _: deployment_id,
+        text,
+        flags=re.IGNORECASE,
+    )
+
+
 def _model_deployment_operation(method):
     """Run a method whose first argument is a public ``sf-ct-`` deployment ID.
 
@@ -2286,6 +2369,25 @@ def _model_deployment_operation(method):
                     deployment_id,
                     job_id=job_id,
                     scope=f"{self.database}.{self.schema}",
+                ) from exc
+
+    return wrapper
+
+
+def _model_deployment_named_operation(method):
+    """Allow a PRODUCTION name on a read, retaining the existing ID validation and masking."""
+    by_id = _model_deployment_operation(method)
+
+    @functools.wraps(method)
+    def wrapper(self, deployment_id, *args, **kwargs):
+        if not (isinstance(deployment_id, str) and DEPLOYMENT_NAME_RE.fullmatch(deployment_id)):
+            return by_id(self, deployment_id, *args, **kwargs)
+        with self._hiding_backing_job_id(None, deployment_id):
+            try:
+                return method(self, deployment_id, *args, **kwargs)
+            except requests.exceptions.RequestException as exc:
+                raise _sanitized_model_deployment_request_error(
+                    exc, deployment_id, scope=f"{self.database}.{self.schema}"
                 ) from exc
 
     return wrapper
@@ -2600,19 +2702,91 @@ def build_forward_backward_kwargs(payload: dict[str, Any]) -> dict[str, Any]:
     return kwargs
 
 
-def serialize_forward_backward_args(args: tuple = (), kwargs: dict[str, Any] | None = None) -> bytes:
+def encoded_media_items(items) -> list:
+    """Build a training batch's `image_bytes` or `video_bytes` leaf from encoded media items.
+
+    The training job decodes and preprocesses the items as the sampling job does, with the
+    batch's `media_processing` (see `media_processing_from_job`).
+
+    Args:
+        items: The encoded items in item order: `bytes`-like values, or `ImageChunk` /
+            `VideoChunk` objects (their `data`).
+
+    Returns:
+        One 1-D `uint8` tensor per item.
+
+    Raises:
+        TypeError: If an item is neither bytes-like nor an image or video chunk.
+    """
+    leaf = []
+    for index, item in enumerate(items):
+        data = getattr(item, "data", item)
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise TypeError(f"media item {index} must be bytes or an image or video chunk, got {type(item).__name__}")
+        leaf.append(_bytes_as_uint8_tensor(bytes(data)))
+    return leaf
+
+
+def media_processing_from_job(job: Mapping[str, Any], sub_job_id: str | None = None) -> dict[str, Any]:
+    """Get a job's sampling sub-job media settings, for a training batch's `media_processing`.
+
+    Reads the sampling sub-job's `inference_config.vllm_config`, with `extra_engine_kwargs`
+    over top-level keys as the engine applies them, for `MEDIA_PROCESSING_KEYS`.
+
+    Args:
+        job: A job record (`CortexTrainingClient.get_job`, with `sub_jobs`) or the create-job
+            body that made it (with `sub_job_configs`).
+        sub_job_id: The sampling sub-job's ID, needed when the job has several.
+
+    Returns:
+        The media settings, or `{}` when the sub-job sets none, which leaves vLLM's defaults
+        to the training job too.
+
+    Raises:
+        ValueError: If the job doesn't have exactly one matching sampling sub-job.
+    """
+    sub_jobs = job.get("sub_jobs") or job.get("sub_job_configs") or []
+    sampling = [
+        sub
+        for sub in sub_jobs
+        if isinstance(sub, Mapping)
+        and _normalized_job_type(sub.get("job_type")) == JobType.SAMPLING.value
+        and (sub_job_id is None or sub.get("sub_job_id") == sub_job_id)
+    ]
+    if len(sampling) != 1:
+        raise ValueError(
+            f"the job has {len(sampling)} sampling sub-jobs"
+            + ("" if sub_job_id is None else f" with sub_job_id {sub_job_id!r}")
+            + "; pass the sub_job_id of the one whose media settings the training batch should use"
+        )
+    inference_config = sampling[0].get(WIRE_INFERENCE_CONFIG)
+    vllm_config = (inference_config.get("vllm_config") if isinstance(inference_config, Mapping) else None) or {}
+    merged = {**vllm_config, **(vllm_config.get("extra_engine_kwargs") or {})}
+    return {key: merged[key] for key in MEDIA_PROCESSING_KEYS if merged.get(key) is not None}
+
+
+def serialize_forward_backward_args(
+    args: tuple = (),
+    kwargs: dict[str, Any] | None = None,
+    *,
+    media_processing: dict[str, Any] | None = None,
+) -> bytes:
     """Serialize the arguments of a training batch into the payload that `forward_backward` takes.
 
     Args:
         args: The positional arguments, as a tuple.
         kwargs: The keyword arguments, as a dictionary of tensors such as `input_ids` and
             `labels`.
+        media_processing: The sampling job's media settings (`media_processing_from_job`), which
+            the training job preprocesses the batch's encoded media (`image_bytes`,
+            `video_bytes`) with.
 
     Returns:
         The payload, as bytes.
 
     Raises:
-        ValueError: If `args` isn't a tuple or `kwargs` isn't a dictionary.
+        ValueError: If `args` isn't a tuple, `kwargs` isn't a dictionary, or `media_processing`
+            isn't a dictionary.
     """
     if not isinstance(args, tuple):
         raise ValueError("forward-backward args must be a tuple")
@@ -2620,9 +2794,14 @@ def serialize_forward_backward_args(args: tuple = (), kwargs: dict[str, Any] | N
         kwargs = {}
     if not isinstance(kwargs, dict):
         raise ValueError("forward-backward kwargs must be a dict")
+    frame: dict[str, Any] = {"args": args, "kwargs": kwargs}
+    if media_processing is not None:
+        if not isinstance(media_processing, dict):
+            raise ValueError("media_processing must be a dict")
+        frame["media_processing"] = media_processing
 
     return wire.dumps(
-        {"args": args, "kwargs": kwargs},
+        frame,
         metadata={"response_options": {"format": "dssst1", "delivery": "chunked"}},
     )
 
@@ -3787,11 +3966,11 @@ class CortexTrainingClient:
     def _redact_for_log(self, text: str) -> str:
         """Replace hidden backing job IDs in ``text`` (see _hiding_backing_job_id)."""
         for job_id, replacement in getattr(self._log_redaction_state, "ids", {}).items():
-            text = text.replace(job_id, replacement)
+            text = _hide_deployment_job_ids(text, job_id, replacement)
         return text
 
     @contextlib.contextmanager
-    def _hiding_backing_job_id(self, job_id: str, deployment_id: str) -> Iterator[None]:
+    def _hiding_backing_job_id(self, job_id: str | None, deployment_id: str) -> Iterator[None]:
         """Within the block, log ``deployment_id`` wherever ``job_id`` would appear."""
         state = self._log_redaction_state
         previous = getattr(state, "ids", {})
@@ -4165,27 +4344,56 @@ class CortexTrainingClient:
         return job
 
     def create_model_deployment(
-        self, spec: ModelDeploymentSpec | Mapping[str, Any]
+        self,
+        spec: ModelDeploymentSpec | Mapping[str, Any],
+        *,
+        register: bool = False,
+        model: str | None = None,
+        version: str | None = None,
+        gateway: str | None = None,
+        _progress: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         """Create a model deployment and return its metadata.
 
-        The metadata includes the `deployment` ID and the endpoint's `base_url`. The deployment
-        starts in `PENDING`. Call `wait_for_model_deployment` to wait until it's `READY`. A
-        checkpoint source must be a completed `weights-only` checkpoint.
+        The deployment starts in PENDING. Call wait_for_model_deployment to wait
+        until it's READY. A PRODUCTION checkpoint source is registered first;
+        an EVALUATION checkpoint source is served directly unless register is true.
 
         Args:
-            spec: A `ModelDeploymentSpec`, or a dictionary with the same `deployment`, `source`,
-                and `inference` fields as `ModelDeploymentSpec.from_dict` accepts.
+            spec: A ModelDeploymentSpec, or a dictionary with deployment, source,
+                and inference fields as ModelDeploymentSpec.from_dict accepts.
+            register: Register an EVALUATION checkpoint source before deploying
+                it. PRODUCTION checkpoint sources are always registered first.
+            model: The model to register the checkpoint into, as name,
+                schema.name, or database.schema.name. Defaults to JOB_<job>.
+            version: The version name for checkpoint registration. Defaults to
+                CP_<checkpoint>.
+            gateway: For a PRODUCTION deployment, the AI Gateway to call it
+                through. Its address is read from SHOW AI GATEWAYS before
+                anything is created.
 
         Returns:
-            The deployment's metadata, such as its `deployment` ID, `status`, `model_source`,
-                `replicas`, `gpus_per_replica`, and `base_url`.
+            The deployment's metadata, including deployment, status, model_source,
+            replicas, gpus_per_replica, and base_url. A PRODUCTION deployment is
+            called through an AI Gateway instead: its model is the deployment's
+            fully qualified name, and note says how to call it. Its base_url is
+            the gateway's address, and is left out when gateway isn't given.
 
         Raises:
-            ValueError: If the spec isn't valid, or a checkpoint source's job has no training
-                sub-job with a model name.
-            RuntimeError: If a request fails. The message keeps the service's error code and
-                message.
+            ValueError: If the spec isn't valid, register is used with a source
+                other than a checkpoint, model or version is given when no
+                checkpoint is registered, the source job has no model name, gateway
+                is given for an EVALUATION deployment, the gateway is not visible
+                to the current role, or a PRODUCTION checkpoint deployment's name
+                is already used by a deployment the current role can see.
+            RuntimeError: If registration or deployment creation fails. When the
+                deployment request fails after a registration, the message names
+                the registered model and version. It also says another call reuses
+                them, unless the refusal would happen again: the feature is off for
+                the account, the service can't run the deployment, or the name is
+                taken.
+            TimeoutError: If the registration wait times out. Registration
+                keeps running.
         """  # noqa: DOC501 - raised through _sanitized_model_deployment_request_error, which returns it
         raw_spec = (
             spec.to_public_spec()
@@ -4195,17 +4403,157 @@ class CortexTrainingClient:
         spec = ModelDeploymentSpec.from_dict(
             dict(raw_spec) if isinstance(raw_spec, Mapping) else raw_spec
         )
+        _check_registration_options(spec, register=register, model=model, version=version)
+        gateway_url = None
+        _check_gateway_option(spec, gateway)
+        if gateway is not None:
+            # Before anything is registered or created, so a wrong name costs nothing.
+            gateway_url = self._ai_gateway_base_url(gateway)
+        # Names the registered version once a checkpoint source is registered.
+        registered_note: str | None = None
+        if spec.source_type == SOURCE_TYPE_CHECKPOINT and (
+            register or spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS
+        ):
+            if spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS:
+                # Before the registration wait, so a taken name costs nothing.
+                self._check_production_name_is_free(spec.deployment_name)
+            registered_model, registered_version = self.register_checkpoint_for_deployment(
+                spec.source_job_id,
+                spec.checkpoint_id,
+                model=model,
+                version=version,
+                _progress=_progress,
+            )
+            registered_note = (
+                f"checkpoint {spec.checkpoint_id} is registered as version "
+                f"{registered_version} of {registered_model}"
+            )
+            spec = replace(
+                spec,
+                source_type=SOURCE_TYPE_REGISTRY_MODEL,
+                registry_model=registered_model,
+                registry_version=registered_version,
+                source_job_id=None,
+                checkpoint_id=None,
+            )
         try:
+            if spec.source_type == SOURCE_TYPE_REGISTRY_MODEL:
+                # Only the deployments route serves a registered version; send the
+                # name fully qualified.
+                spec = replace(
+                    spec,
+                    registry_model=_registry.qualify_model_name(
+                        spec.registry_model, self.database, self.schema
+                    ),
+                )
+                response = self._send(
+                    "POST",
+                    f"{self._prefix}/deployments",
+                    json=spec._to_deployments_body(),
+                    retry_on=_is_connect_error,
+                ).json()
+                deployment_id = _deployment_id_from_job_id(response.get(JOB_FIELD_JOB_ID))
+                metadata = _pending_model_deployment_metadata(
+                    spec, deployment_id, self.model_deployment_base_url
+                )
+                if spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS:
+                    # The schema route doesn't serve PRODUCTION. The response names the
+                    # deployment as stored; the spec's name is the fallback.
+                    metadata.pop(OUT_BASE_URL, None)
+                    metadata.update(
+                        self._production_endpoint(
+                            response.get("name") or spec.deployment_name, gateway, gateway_url
+                        )
+                    )
+                return metadata
             if spec.source_type == SOURCE_TYPE_CHECKPOINT:
                 spec = replace(
                     spec, model_name=self._checkpoint_source_model_name(spec.source_job_id)
                 )
             response = self.create_job_from_body(spec._to_create_job_body())
         except requests.exceptions.RequestException as exc:
-            raise _sanitized_model_deployment_request_error(exc, None) from exc
+            error = _sanitized_model_deployment_request_error(exc, None)
+            if registered_note is not None:
+                # The version stays registered; creating the deployment again reuses it,
+                # unless the service refused for a reason sending it again can't fix.
+                if not _is_final_deployment_refusal(exc.response):
+                    registered_note += "; creating the deployment again reuses it"
+                error.args = (f"{error.args[0]}\n{registered_note}", *error.args[1:])
+            raise error from exc
         deployment_id = _deployment_id_from_job_id(response.get(JOB_FIELD_JOB_ID))
         return _pending_model_deployment_metadata(
             spec, deployment_id, self.model_deployment_base_url
+        )
+
+    def _production_endpoint(
+        self, name: str, gateway: str | None = None, gateway_url: str | None = None
+    ) -> dict[str, str]:
+        """Where a PRODUCTION deployment named ``name`` is called, and the model to send.
+
+        Each part is written as Snowflake stores it: upper-cased when unquoted, else quoted.
+        Without a gateway, there is no base_url: the note says how to find it.
+
+        Returns:
+            The model and note, plus the gateway's base_url when gateway_url is given.
+        """
+        model = ".".join(
+            _registry.stored_sql_name_part(part) for part in (self.database, self.schema, name)
+        )
+        if gateway_url is None:
+            return {OUT_MODEL: model, OUT_NOTE: _AI_GATEWAY_NOTE}
+        return {
+            OUT_MODEL: model,
+            OUT_BASE_URL: f"{gateway_url.rstrip('/')}/v1",
+            OUT_NOTE: _AI_GATEWAY_NAMED_NOTE.format(gateway=gateway),
+        }
+
+    def _ai_gateway_base_url(self, gateway: str) -> str:
+        """Return the address SHOW AI GATEWAYS reports for ``gateway``.
+
+        Raises:
+            ValueError: If ``gateway`` is not one SQL identifier, or no AI Gateway
+                of that name is visible to the current role.
+        """
+        try:
+            wanted = _registry.unquote_identifier(_registry.require_version_name(gateway))
+        except ValueError:
+            raise ValueError(f"not an AI Gateway name: {gateway!r}") from None
+        for row in self._sql_rows("SHOW AI GATEWAYS"):
+            if row.get("name") == wanted and row.get("base_url"):
+                return str(row["base_url"])
+        raise ValueError(
+            f"AI Gateway {gateway} not found, or not visible to the current role. "
+            "Run SHOW AI GATEWAYS; the base_url column is your gateway's address."
+        )
+
+    def _check_production_name_is_free(self, name: str) -> None:
+        """Refuse a PRODUCTION deployment name that a deployment in this schema already has.
+
+        A name whose deployment the current role can't see reads as free.
+
+        Raises:
+            ValueError: If a deployment of that name is visible to the current role.
+            HTTPError: If the lookup fails other than with a 404.
+        """
+        try:
+            found = self._send(
+                "GET",
+                f"{self._prefix}/deployments/{quote(name, safe='$')}",
+                retry_on=_is_transient_unless_job_not_found,
+            )
+        except requests.HTTPError as exc:
+            if getattr(exc.response, "status_code", None) == 404:
+                return
+            raise
+        existing = found.json() if found.content else {}
+        existing = existing if isinstance(existing, dict) else {}
+        shown = existing.get("name") or name
+        deployment = existing.get("model_id")
+        raise ValueError(
+            f"model deployment {shown}"
+            + (f" ({deployment})" if isinstance(deployment, str) and deployment else "")
+            + f" already exists in {self.database}.{self.schema}: choose another "
+            "deployment.name, or drop that deployment first"
         )
 
     def _checkpoint_source_model_name(self, job_id: str) -> str:
@@ -4699,6 +5047,104 @@ class CortexTrainingClient:
                 return row.get("name")
         return None
 
+    def register_checkpoint_for_deployment(
+        self,
+        job_id: str,
+        checkpoint_id: str,
+        *,
+        model: str | None = None,
+        version: str | None = None,
+        _progress: Callable[[str], None] | None = None,
+    ) -> tuple[str, str]:
+        """Register a checkpoint and return the model and version to deploy.
+
+        Args:
+            job_id: The training job that owns the checkpoint.
+            checkpoint_id: A completed weights-only checkpoint from the job.
+            model: The target model, as name, schema.name, or database.schema.name.
+                Defaults to JOB_<job>, with hyphens removed and letters uppercased.
+            version: The target version name. Defaults to CP_<checkpoint>, with
+                hyphens removed and letters uppercased.
+
+        Returns:
+            A pair containing the fully qualified model name and the registered
+            version name. A version already registered from the checkpoint is reused.
+
+        Raises:
+            RuntimeError: If registration fails or is canceled, or if the version
+                isn't one registered from this checkpoint once registration finishes.
+                A registration that lost a race (error 002002 or 092917) doesn't
+                raise when the version it asked for, by name or the default
+                CP_<checkpoint>, is one this checkpoint made.
+            TimeoutError: If the registration wait times out. Registration
+                keeps running.
+            KeyboardInterrupt: If the wait is interrupted. Registration keeps
+                running, and the exception's registration attribute holds its
+                operation, status, model, and version.
+        """
+        target = _registry.qualify_model_name(
+            model or _registry.default_model_name(job_id), self.database, self.schema
+        )
+        # The server makes or reuses the version by the name asked for, so only that one is
+        # deployed. Without a name, the version the checkpoint made is found after registration.
+        wanted = _registry.unquote_identifier(version) if version and version.strip() else None
+        into = f"version {wanted} of {target}" if wanted else target
+        result = self.register_checkpoint(job_id, checkpoint_id, model=model, version=version)
+        operation = result.get(_registry.OUT_OPERATION)
+        if operation:
+            if _progress is not None:
+                _progress(f"registering checkpoint {checkpoint_id} into {into}; operation {operation}\n")
+            try:
+                result = self.wait_for_registration(operation)
+            except KeyboardInterrupt as exc:
+                # The registration keeps running; this tells the caller which one.
+                exc.registration = {  # type: ignore[attr-defined]
+                    _registry.OUT_OPERATION: operation,
+                    _registry.OUT_STATUS: _registry.OPERATION_RUNNING,
+                    _registry.OUT_MODEL: target,
+                    _registry.OUT_VERSION: wanted or _registry.default_version_name(checkpoint_id),
+                }
+                raise
+        status = result[_registry.OUT_STATUS]
+        finished = status in (_registry.OPERATION_SUCCEEDED, _registry.OPERATION_ALREADY_REGISTERED)
+        named = wanted
+        found = None
+        if finished:
+            found = self.find_registered_version(target, job_id, checkpoint_id, version=named)
+        elif status == _registry.OPERATION_FAILED and any(
+            code in (result.get(_registry.OUT_ERROR) or "") for code in _registry.LOST_RACE_ERROR_CODES
+        ):
+            # A registration that lost a race to another registration of this checkpoint fails,
+            # but the version it asked for exists and is this checkpoint's, so it is deployed.
+            # Only that exact version counts: an older version of this checkpoint must not hide
+            # a real failure. Any other failure is raised as it is.
+            try:
+                found = self.find_registered_version(
+                    target,
+                    job_id,
+                    checkpoint_id,
+                    version=named or _registry.default_version_name(checkpoint_id),
+                )
+            except Exception:  # noqa: BLE001 - the registration's own failure is the answer
+                logger.warning("could not check whether %s has a version from this checkpoint", target)
+        if found is None and not finished:
+            message = f"registering checkpoint {checkpoint_id} {status.lower()}"
+            if result.get(_registry.OUT_ERROR):
+                message += f": {result[_registry.OUT_ERROR]}"
+            raise RuntimeError(message)
+        if found is None and wanted:
+            raise RuntimeError(
+                f"version {wanted} of {target} was not found, or was not registered from "
+                f"checkpoint {checkpoint_id} of job {job_id}"
+            )
+        if found is None:
+            raise RuntimeError(
+                f"checkpoint {checkpoint_id} was registered, but its version of {target} was not found"
+            )
+        if _progress is not None:
+            _progress(f"checkpoint {checkpoint_id} is registered as version {found} of {target}\n")
+        return target, found
+
     @staticmethod
     def _normalize_job_status(status) -> str:
         """Normalize full enum names (``JOB_STATE_RUNNING``) to short form (``running``).
@@ -4780,6 +5226,24 @@ class CortexTrainingClient:
         resp = self._send("GET", f"{self._prefix}/{job_id}", retry_on=_retry_on or _is_transient)
         return resp.json()
 
+    def sampling_media_processing(self, job_id: str, sub_job_id: str | None = None) -> dict[str, Any]:
+        """Get a job's sampling sub-job media settings, for a training batch's `media_processing`.
+
+        Reads the job record; use `media_processing_from_job` for a record or create-job body you
+        already have.
+
+        Args:
+            job_id: The job's ID.
+            sub_job_id: The sampling sub-job's ID, needed when the job has several.
+
+        Returns:
+            The media settings the sampling sub-job's engine uses, or `{}` when it sets none.
+
+        Raises:
+            ValueError: If the job doesn't have exactly one matching sampling sub-job.
+        """
+        return media_processing_from_job(self.get_job(job_id), sub_job_id)
+
     @_track_operation("list_jobs")
     def list_jobs(self, status: str | None = None) -> list:
         """Return the jobs in the client's database and schema.
@@ -4819,6 +5283,81 @@ class CortexTrainingClient:
         )
         return resp.json().get("models", [])
 
+    def _read_deployment_record(self, deployment_id: str) -> dict[str, Any] | None:
+        """Read a deployment; return None for an ID only when the deployments API is disabled."""
+        try:
+            response = self._send(
+                "GET",
+                f"{self._prefix}/deployments/{quote(deployment_id, safe='$')}",
+                retry_on=_is_transient_unless_job_not_found,
+            )
+        except requests.HTTPError as exc:
+            if (
+                getattr(exc.response, "status_code", None) == 403
+                and _response_error_code(exc.response) == _FEATURE_DISABLED_CODE
+                and deployment_id.startswith(MODEL_DEPLOYMENT_ID_PREFIX)
+            ):
+                return None
+            raise
+        record = response.json()
+        if not isinstance(record, dict):
+            raise ValueError("invalid deployment record: expected an object")
+        return record
+
+    def _list_deployment_records(self) -> list[dict[str, Any]] | None:
+        """Read every deployment page; only an initial API-disabled answer permits fallback."""
+        records = []
+        params: dict[str, Any] = {}
+        seen_tokens: set[str] = set()
+        while True:
+            try:
+                response = self._send("GET", f"{self._prefix}/deployments", params=params)
+            except requests.HTTPError as exc:
+                if (
+                    not params
+                    and getattr(exc.response, "status_code", None) == 403
+                    and _response_error_code(exc.response) == _FEATURE_DISABLED_CODE
+                ):
+                    return None
+                raise
+            page = response.json()
+            if not isinstance(page, dict) or not isinstance(page.get("deployments"), list):
+                raise ValueError("invalid deployment page: deployments must be a list")
+            records.extend(page["deployments"])
+            token = page.get("next_page_token")
+            if token is None or token == "":
+                return records
+            if not isinstance(token, str) or token in seen_tokens:
+                raise ValueError("invalid deployment page token")
+            seen_tokens.add(token)
+            params = {"page_token": token}
+
+    def _deployment_record_metadata(
+        self, record: dict[str, Any], *, include_endpoint: bool = False
+    ) -> dict[str, Any]:
+        """Render a deployments response, preserving the stored name and public model spelling."""
+        if not isinstance(record, dict):
+            raise ValueError("invalid deployment record: expected an object")
+        deployment_id = record.get("model_id")
+        _job_id_from_deployment_id(deployment_id)
+        metadata = _model_deployment_metadata(
+            record,
+            deployment_id,
+            base_url=self.model_deployment_base_url if include_endpoint else None,
+        )
+        if record.get("class") != metadata[OUT_DEPLOYMENT_CLASS]:
+            raise ValueError("invalid deployment record: inconsistent deployment class")
+        name = record.get(OUT_NAME)
+        if metadata[OUT_DEPLOYMENT_CLASS] == PRODUCTION_DEPLOYMENT_CLASS and name is not None:
+            if not isinstance(name, str) or not DEPLOYMENT_NAME_RE.fullmatch(name):
+                raise ValueError("invalid deployment record: invalid deployment name")
+            metadata[OUT_NAME] = name
+            endpoint = self._production_endpoint(name)
+            metadata[OUT_MODEL] = endpoint[OUT_MODEL]
+            if metadata[OUT_STATUS] not in DEPLOYMENT_STATUSES_WITHOUT_ENDPOINT:
+                metadata[OUT_NOTE] = endpoint[OUT_NOTE]
+        return metadata
+
     def _list_model_deployment_jobs(self) -> list[dict[str, Any]]:
         """Return the jobs in this schema that are model deployments."""
         return [job for job in self.list_jobs() if _model_deployment_sub_job(job) is not None]
@@ -4846,10 +5385,13 @@ class CortexTrainingClient:
     ) -> list[dict[str, Any]]:
         """Return the metadata for every deployment in the client's database and schema.
 
-        Entries don't include `base_url`. Use `get_model_deployment` to get it. An entry's
-        `model_source` is `base_model` even for a checkpoint deployment, because the service
-        doesn't report the checkpoint yet. `gpu_type` is `None` when the service doesn't report
-        the hardware, and `failure` is present only when the service gives a reason.
+        Entries don't include `base_url`. Use `get_model_deployment` to get an EVALUATION
+        endpoint. A PRODUCTION entry includes its `name` and fully qualified `model` when
+        the name is available. Deployments are visible according to the current role's access
+        to the MODEL DEPLOYMENT, even when the role can't see the backing job. On accounts
+        without deployment listing, only deployments whose jobs are visible are returned.
+        `gpu_type` is `None` when the service doesn't report the hardware, and `failure` is
+        present only when the service gives a reason.
 
         Args:
             status: Return only deployments in this status, or in any of these statuses, such as
@@ -4864,6 +5406,10 @@ class CortexTrainingClient:
                 deployment record that isn't valid.
         """
         wanted = _model_deployment_status_filter(status)
+        records = self._list_deployment_records()
+        if records is not None:
+            deployments = [self._deployment_record_metadata(record) for record in records]
+            return [item for item in deployments if wanted is None or item[OUT_STATUS] in wanted]
         deployments = []
         for job in self._list_model_deployment_jobs():
             deployment_id = _deployment_id_from_job_id(job.get(JOB_FIELD_JOB_ID))
@@ -4872,29 +5418,34 @@ class CortexTrainingClient:
                 deployments.append(metadata)
         return deployments
 
-    @_model_deployment_operation
+    @_model_deployment_named_operation
     def get_model_deployment(self, deployment_id: str) -> dict[str, Any]:
         """Return the metadata for one deployment.
 
         The metadata includes `deployment`, `status`, `model_source`, and the capacity fields.
         `base_url` is included unless the deployment is `FAILED`, `DROPPING`, `DROPPED`, or
-        `TERMINATED`. `failure` is included for a `FAILED` or `TERMINATED` deployment only when
-        the service gives a reason. `gpu_type` is `None` when the service doesn't report the
-        hardware. A checkpoint deployment currently reads back with a `base_model`
-        `model_source`, because the service doesn't report the checkpoint yet.
+        `TERMINATED`, or it's a `PRODUCTION` deployment, which is called through an AI Gateway.
+        `failure` is included for a `FAILED` or `TERMINATED` deployment only when the service
+        gives a reason. `gpu_type` is `None` when the service doesn't report the
+        hardware. A PRODUCTION deployment includes its `name` and fully qualified `model`
+        when the name is available. The current role can read a deployment's MODEL DEPLOYMENT
+        without needing access to the backing job.
 
         Args:
-            deployment_id: The deployment ID, in the form `sf-ct-<UUID>`.
+            deployment_id: An `sf-ct-<UUID>` deployment ID or a PRODUCTION deployment name.
 
         Returns:
             The deployment's metadata.
 
         Raises:
-            ValueError: If `deployment_id` isn't an `sf-ct-<UUID>` ID with a lowercase UUID, or
-                it isn't a model deployment.
+            ValueError: If `deployment_id` isn't a PRODUCTION name or an `sf-ct-<UUID>` ID
+                with a lowercase UUID, or the response isn't a valid model deployment.
             RuntimeError: If a request fails, including when the deployment isn't found. The
                 message keeps the service's error code and message.
         """
+        record = self._read_deployment_record(deployment_id)
+        if record is not None:
+            return self._deployment_record_metadata(record, include_endpoint=True)
         job = self._get_model_deployment_job(_job_id_from_deployment_id(deployment_id))
         return _model_deployment_metadata(
             job, deployment_id, base_url=self.model_deployment_base_url
@@ -4905,49 +5456,52 @@ class CortexTrainingClient:
 
         The configuration is grouped under `spec`, with the same `deployment`, `source`, and
         `inference` fields as the create spec. It's a read view, so it isn't guaranteed to be
-        valid input for `create_model_deployment`. A checkpoint deployment currently reads back
-        with a `base_model` source, because the service doesn't report the checkpoint yet.
-        `spec.deployment.gpu_type` is `None` when the service doesn't report the hardware, and
-        `failure` is present only when the service gives a reason.
+        valid input for `create_model_deployment`. The stored deployment name, when available,
+        is included under `spec.deployment.name`. `spec.deployment.gpu_type` is `None` when the
+        service doesn't report the hardware, and `failure` is present only when the service
+        gives a reason. A `PRODUCTION` deployment has no `base_url`, since it's called through
+        an AI Gateway. When its name is available,
+        `model` is its fully qualified name, and while the deployment can serve, `note` says
+        how to call it. Both are left out when its name isn't available.
 
         Args:
-            deployment_id: The deployment ID, in the form `sf-ct-<UUID>`.
+            deployment_id: An `sf-ct-<UUID>` deployment ID or a PRODUCTION deployment name.
 
         Returns:
             The deployment's status, endpoint, database, schema, and `spec`.
 
         Raises:
-            ValueError: If `deployment_id` isn't an `sf-ct-<UUID>` ID with a lowercase UUID, or
-                it isn't a model deployment.
+            ValueError: If `deployment_id` isn't a PRODUCTION name or an `sf-ct-<UUID>` ID
+                with a lowercase UUID, or the response isn't a valid model deployment.
             RuntimeError: If a request fails, including when the deployment isn't found. The
                 message keeps the service's error code and message.
         """
+        metadata = self.get_model_deployment(deployment_id)
         return _model_deployment_description(
-            self.get_model_deployment(deployment_id),
+            metadata,
             database=self.database,
             schema=self.schema,
         )
 
-    @_model_deployment_operation
+    @_model_deployment_named_operation
     def wait_for_model_deployment(self, deployment_id: str) -> dict[str, Any]:
         """Poll until the deployment is `READY`, and return its metadata.
 
         Polling follows the client's `poll_interval`, `poll_backoff_multiplier`,
         `poll_max_interval`, and `poll_timeout` settings. A timeout doesn't drop the
-        deployment, which keeps holding GPUs until you drop it. As for `get_model_deployment`,
-        a checkpoint deployment currently reads back with a `base_model` source, `gpu_type` is
-        `None` when the service doesn't report the hardware, and `failure` is present only when
-        the service gives a reason.
+        deployment, which keeps holding GPUs until you drop it. The result includes the same
+        metadata as `get_model_deployment`. After a name is found, the call keeps waiting for
+        that deployment even if the name is later reused.
 
         Args:
-            deployment_id: The deployment ID, in the form `sf-ct-<UUID>`.
+            deployment_id: An `sf-ct-<UUID>` deployment ID or a PRODUCTION deployment name.
 
         Returns:
-            The deployment's metadata, including `base_url`.
+            The deployment's metadata, including `base_url` unless it's a `PRODUCTION` deployment.
 
         Raises:
-            ValueError: If `deployment_id` isn't an `sf-ct-<UUID>` ID with a lowercase UUID, or
-                it isn't a model deployment.
+            ValueError: If `deployment_id` isn't a PRODUCTION name or an `sf-ct-<UUID>` ID
+                with a lowercase UUID, or the response isn't a valid model deployment.
             RuntimeError: If a request fails. The message keeps the service's error code and
                 message.
             ModelDeploymentWaitError: If the deployment reaches `FAILED`, `TERMINATED`, or
@@ -4957,15 +5511,13 @@ class CortexTrainingClient:
                 seconds. It's a `TimeoutError`, and its `deployment` attribute holds the last
                 metadata that was read.
         """
-        job_id = _job_id_from_deployment_id(deployment_id)
         deadline = time.monotonic() + self.poll_timeout
         delay = self.poll_interval
         metadata: dict[str, Any] | None = None
         while time.monotonic() < deadline:
-            job = self._get_model_deployment_job(job_id)
-            metadata = _model_deployment_metadata(
-                job, deployment_id, base_url=self.model_deployment_base_url
-            )
+            metadata = self.get_model_deployment(deployment_id)
+            # Keep waiting for the first deployment, even if its name is later reused.
+            deployment_id = metadata[OUT_DEPLOYMENT]
             deployment_status = metadata[OUT_STATUS]
             if deployment_status == DEPLOYMENT_STATUS_READY:
                 return metadata
@@ -4998,40 +5550,118 @@ class CortexTrainingClient:
             metadata,
         )
 
-    @_model_deployment_operation
     def drop_model_deployment(self, deployment_id: str) -> dict[str, Any]:
         """Drop a deployment and release its GPUs.
 
-        Dropping is safe to retry: a deployment that's already `DROPPING` or `DROPPED` is
-        reported as dropped. A `FAILED` or `TERMINATED` deployment holds no GPUs and can't be
-        dropped, so the call returns `{"dropped": False, "status": ...}` instead of raising an
-        error. A deployment that no longer exists is reported as dropped.
+        Dropping by ID is safe to retry: a deployment that's already `DROPPING` or `DROPPED` is
+        reported as dropped. Dropping by name isn't: once the deployment is dropped, its name
+        is free, so a second drop by name reports that it wasn't found. A `FAILED` or
+        `TERMINATED` EVALUATION deployment holds no GPUs and can't be dropped, so the call returns
+        `{"dropped": False, "status": ...}` instead of raising an error. When the deployment
+        can't be read, the drop is still sent: the current role might own the deployment without
+        being able to read it. It's reported as dropped only when the service accepts the drop.
+
+        A `PRODUCTION` deployment can also be named by its name, such as `SUPPORT_BOT`. The
+        service then finds it through its MODEL DEPLOYMENT, so a role that owns the MODEL
+        DEPLOYMENT can drop it without seeing its job.
 
         Args:
-            deployment_id: The deployment ID, in the form `sf-ct-<UUID>`.
+            deployment_id: The deployment ID, in the form `sf-ct-<UUID>`, or the name of a
+                `PRODUCTION` deployment.
 
         Returns:
-            A dictionary with the `deployment` ID and `dropped`, which is `True` when the
-                deployment is dropped or being dropped.
+            A dictionary with the `deployment` ID or name as given and `dropped`, which is
+                `True` when the deployment is dropped or being dropped.
 
         Raises:
-            ValueError: If `deployment_id` isn't an `sf-ct-<UUID>` ID with a lowercase UUID, or
-                it isn't a model deployment.
-            RuntimeError: If a request fails, other than for a deployment that no longer exists.
-                The message keeps the service's error code and message.
+            ValueError: If `deployment_id` is neither a deployment name nor an `sf-ct-<UUID>`
+                ID with a lowercase UUID, or it isn't a model deployment.
+            RuntimeError: If a request fails. The message keeps the service's error code and
+                message. For a deployment that can't be found, or a `PRODUCTION` deployment that
+                the current role doesn't own, it says so.
+        """  # noqa: DOC501 - raised through _sanitized_model_deployment_request_error, which returns it
+        if isinstance(deployment_id, str) and DEPLOYMENT_NAME_RE.fullmatch(deployment_id):
+            try:
+                return self._delete_deployment(
+                    deployment_id,
+                    not_found="or the current role doesn't own its MODEL DEPLOYMENT. It might "
+                    "already be dropped",
+                )
+            except requests.exceptions.RequestException as exc:
+                raise _sanitized_model_deployment_request_error(
+                    exc, deployment_id, scope=f"{self.database}.{self.schema}"
+                ) from exc
+        return self._drop_model_deployment_by_id(deployment_id)
+
+    @_model_deployment_operation
+    def _drop_model_deployment_by_id(self, deployment_id: str) -> dict[str, Any]:
+        """Drop the deployment with this `sf-ct-<UUID>` ID (see `drop_model_deployment`).
+
+        Returns:
+            The drop result.
         """  # noqa: DOC501 - the decorator turns the HTTPError raised here into the RuntimeError
         job_id = _job_id_from_deployment_id(deployment_id)
         try:
-            job = self._get_model_deployment_job(job_id)
+            record = self._read_deployment_record(deployment_id)
+            if record is not None and record.get("class") == PRODUCTION_DEPLOYMENT_CLASS:
+                return self._delete_deployment(
+                    deployment_id,
+                    not_found="or the current role can't drop it by ID. If the role owns its "
+                    "MODEL DEPLOYMENT, drop the deployment by its name instead",
+                )
+            job = record if record is not None else self._get_model_deployment_job(job_id)
+            if _model_deployment_sub_job(job) is None:
+                raise ValueError("the requested resource is not a model deployment")
         except requests.HTTPError as exc:
-            if _is_job_not_found_response(exc.response):
-                return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: True}
-            raise
+            if not _is_job_not_found_response(exc.response):
+                raise
+            # A role can own a PRODUCTION deployment's MODEL DEPLOYMENT without
+            # seeing its job, so the deployments route is asked to end it anyway.
+            return self._delete_deployment(
+                deployment_id,
+                not_found="or the current role can't see it. If the current role owns its "
+                "MODEL DEPLOYMENT, drop the deployment by its name instead",
+            )
         status = _model_deployment_status(job)
+        sub_job = _model_deployment_sub_job(job) or {}
+        if (sub_job.get(WIRE_INFERENCE_CONFIG) or {}).get(
+            WIRE_DEPLOYMENT_CLASS
+        ) == PRODUCTION_DEPLOYMENT_CLASS:
+            # Only the deployments route ends a PRODUCTION deployment. Send it
+            # whatever the status: a failed or ended one still blocks its model's drop.
+            return self._delete_deployment(
+                deployment_id,
+                not_found="or the current role does not own it: dropping a PRODUCTION "
+                "deployment needs OWNERSHIP of its MODEL DEPLOYMENT",
+            )
         if status in {DEPLOYMENT_STATUS_FAILED, DEPLOYMENT_STATUS_TERMINATED}:
             return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: False, OUT_STATUS: status}
         if status not in {DEPLOYMENT_STATUS_DROPPING, DEPLOYMENT_STATUS_DROPPED}:
             self.cancel_job(job_id)
+        return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: True}
+
+    def _delete_deployment(self, deployment_id: str, *, not_found: str) -> dict[str, Any]:
+        """End a deployment, named by its ID or its name, through the deployments route.
+
+        ``not_found`` ends the error for a 404, after "was not found in DB.SCHEMA,".
+
+        Returns:
+            The drop result, with dropped true.
+
+        Raises:
+            RuntimeError: If the service answers 404, which it does alike for a
+                deployment that's gone and for one the current role may not drop.
+            HTTPError: If the service refuses the drop for another reason.
+        """
+        try:
+            self._send("DELETE", f"{self._prefix}/deployments/{deployment_id}")
+        except requests.HTTPError as exc:
+            if getattr(exc.response, "status_code", None) != 404:
+                raise
+            raise RuntimeError(
+                f"model deployment {deployment_id} was not found in "
+                f"{self.database}.{self.schema}, {not_found}"
+            ) from exc
         return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: True}
 
     def iter_jobs(

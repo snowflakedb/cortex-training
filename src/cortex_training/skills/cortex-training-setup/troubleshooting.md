@@ -25,3 +25,18 @@ under it already give the next steps, the same as the TUI shows.
 
 The full list of privileges per operation is in
 [Access control](https://github.com/snowflakedb/cortex-training/blob/main/docs/reference/rest-api.md#37-access-control).
+
+
+## A deployment owner can't read the backing job
+
+For an existing PRODUCTION deployment, use `cortex-training model-deployment
+list`, `cortex-training model-deployment describe SUPPORT_BOT`, and
+`cortex-training model-deployment wait SUPPORT_BOT`. These commands use the
+MODEL DEPLOYMENT's visibility, so job access isn't also needed. The list
+includes the name and the full model name to send in a chat request.
+
+The service still requires job access to drop by ID. When an owner lacks job
+access, use `cortex-training model-deployment drop SUPPORT_BOT`. Don't grant
+job access just to read or drop an existing named deployment. If deployment
+reads are disabled, the client falls back to visible jobs for list and ID
+reads; name reads keep the service's feature-disabled error.

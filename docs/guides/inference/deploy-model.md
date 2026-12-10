@@ -182,7 +182,7 @@ say why.
 cortex-training model-deployment drop sf-ct-DEPLOYMENT_UUID
 ```
 
-`drop` is safe to retry. A deployment that already failed or terminated holds
+`drop` by ID is safe to retry. A deployment that already failed or terminated holds
 no GPUs and reports `"dropped": false` with its status.
 
 ## Reference
