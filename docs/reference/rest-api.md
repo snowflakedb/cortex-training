@@ -3357,6 +3357,24 @@ its model kwargs, at the top level of the batch or of its `kwargs`:
 video counterparts (such as `pixel_values_videos` and `video_grid_thw`). A
 leaf that is `None` does not count as media.
 
+Instead of the pixel and grid leaves of a kind, a batch may carry the encoded
+items, for the server to preprocess: `image_bytes` (PNG or JPEG) or
+`video_bytes` (MP4), a list with one 1-D `uint8` tensor per item
+(`cortex_training.client.encoded_media_items` builds it from bytes or
+`ImageChunk` / `VideoChunk`s), still with the kind's row ids. Beside `kwargs`,
+the frame then sets `media_processing`: the sampling job's media engine
+settings (`media_io_kwargs`, `mm_processor_kwargs`, `hf_overrides`,
+`video_pruning_rate`, `trust_remote_code`, only those it sets; `{}` for a job
+that sets none). The training job runs vLLM's processor on the items with those
+settings, as the sampler does, so training sees the frames and pixels the
+sampler saw; the batch's placeholder tokens must then be the sampler's own
+expansion of each item, so train on the `prompt_token_ids` generate returned for
+it. `media_processing_from_job(job)` reads the settings from a job record or
+the create-job body that made it, and
+`CortexTrainingClient.sampling_media_processing(job_id)` from the job;
+`serialize_forward_backward_args(..., media_processing=...)` adds them to the
+frame. A kind comes one way or the other in a batch, not both.
+
 They are behind the same service media setting as media prompts
 ([section 6.6](#chunked-modelinput-prompts)), off by default. The server
 reads only the frame header, before the batch is staged on the job:

@@ -272,6 +272,15 @@ ENABLE_SUCCESS_TELEMETRY_ENV = "CORTEX_TRAINING_ENABLE_SUCCESS_TELEMETRY"
 # change the request body, which is a DSSST1 frame either way.
 DISABLE_TENSOR_PROMPTS_ENV = "CORTEX_TRAINING_DISABLE_TENSOR_PROMPTS"
 
+# The sampling engine settings that change how media is decoded and processed,
+# which a training batch's media_processing carries to the training job.
+MEDIA_PROCESSING_KEYS = (
+    "media_io_kwargs",
+    "mm_processor_kwargs",
+    "hf_overrides",
+    "video_pruning_rate",
+    "trust_remote_code",
+)
 
 def _env_flag_enabled(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {
@@ -2693,19 +2702,91 @@ def build_forward_backward_kwargs(payload: dict[str, Any]) -> dict[str, Any]:
     return kwargs
 
 
-def serialize_forward_backward_args(args: tuple = (), kwargs: dict[str, Any] | None = None) -> bytes:
+def encoded_media_items(items) -> list:
+    """Build a training batch's `image_bytes` or `video_bytes` leaf from encoded media items.
+
+    The training job decodes and preprocesses the items as the sampling job does, with the
+    batch's `media_processing` (see `media_processing_from_job`).
+
+    Args:
+        items: The encoded items in item order: `bytes`-like values, or `ImageChunk` /
+            `VideoChunk` objects (their `data`).
+
+    Returns:
+        One 1-D `uint8` tensor per item.
+
+    Raises:
+        TypeError: If an item is neither bytes-like nor an image or video chunk.
+    """
+    leaf = []
+    for index, item in enumerate(items):
+        data = getattr(item, "data", item)
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise TypeError(f"media item {index} must be bytes or an image or video chunk, got {type(item).__name__}")
+        leaf.append(_bytes_as_uint8_tensor(bytes(data)))
+    return leaf
+
+
+def media_processing_from_job(job: Mapping[str, Any], sub_job_id: str | None = None) -> dict[str, Any]:
+    """Get a job's sampling sub-job media settings, for a training batch's `media_processing`.
+
+    Reads the sampling sub-job's `inference_config.vllm_config`, with `extra_engine_kwargs`
+    over top-level keys as the engine applies them, for `MEDIA_PROCESSING_KEYS`.
+
+    Args:
+        job: A job record (`CortexTrainingClient.get_job`, with `sub_jobs`) or the create-job
+            body that made it (with `sub_job_configs`).
+        sub_job_id: The sampling sub-job's ID, needed when the job has several.
+
+    Returns:
+        The media settings, or `{}` when the sub-job sets none, which leaves vLLM's defaults
+        to the training job too.
+
+    Raises:
+        ValueError: If the job doesn't have exactly one matching sampling sub-job.
+    """
+    sub_jobs = job.get("sub_jobs") or job.get("sub_job_configs") or []
+    sampling = [
+        sub
+        for sub in sub_jobs
+        if isinstance(sub, Mapping)
+        and _normalized_job_type(sub.get("job_type")) == JobType.SAMPLING.value
+        and (sub_job_id is None or sub.get("sub_job_id") == sub_job_id)
+    ]
+    if len(sampling) != 1:
+        raise ValueError(
+            f"the job has {len(sampling)} sampling sub-jobs"
+            + ("" if sub_job_id is None else f" with sub_job_id {sub_job_id!r}")
+            + "; pass the sub_job_id of the one whose media settings the training batch should use"
+        )
+    inference_config = sampling[0].get(WIRE_INFERENCE_CONFIG)
+    vllm_config = (inference_config.get("vllm_config") if isinstance(inference_config, Mapping) else None) or {}
+    merged = {**vllm_config, **(vllm_config.get("extra_engine_kwargs") or {})}
+    return {key: merged[key] for key in MEDIA_PROCESSING_KEYS if merged.get(key) is not None}
+
+
+def serialize_forward_backward_args(
+    args: tuple = (),
+    kwargs: dict[str, Any] | None = None,
+    *,
+    media_processing: dict[str, Any] | None = None,
+) -> bytes:
     """Serialize the arguments of a training batch into the payload that `forward_backward` takes.
 
     Args:
         args: The positional arguments, as a tuple.
         kwargs: The keyword arguments, as a dictionary of tensors such as `input_ids` and
             `labels`.
+        media_processing: The sampling job's media settings (`media_processing_from_job`), which
+            the training job preprocesses the batch's encoded media (`image_bytes`,
+            `video_bytes`) with.
 
     Returns:
         The payload, as bytes.
 
     Raises:
-        ValueError: If `args` isn't a tuple or `kwargs` isn't a dictionary.
+        ValueError: If `args` isn't a tuple, `kwargs` isn't a dictionary, or `media_processing`
+            isn't a dictionary.
     """
     if not isinstance(args, tuple):
         raise ValueError("forward-backward args must be a tuple")
@@ -2713,9 +2794,14 @@ def serialize_forward_backward_args(args: tuple = (), kwargs: dict[str, Any] | N
         kwargs = {}
     if not isinstance(kwargs, dict):
         raise ValueError("forward-backward kwargs must be a dict")
+    frame: dict[str, Any] = {"args": args, "kwargs": kwargs}
+    if media_processing is not None:
+        if not isinstance(media_processing, dict):
+            raise ValueError("media_processing must be a dict")
+        frame["media_processing"] = media_processing
 
     return wire.dumps(
-        {"args": args, "kwargs": kwargs},
+        frame,
         metadata={"response_options": {"format": "dssst1", "delivery": "chunked"}},
     )
 
@@ -5139,6 +5225,24 @@ class CortexTrainingClient:
         """
         resp = self._send("GET", f"{self._prefix}/{job_id}", retry_on=_retry_on or _is_transient)
         return resp.json()
+
+    def sampling_media_processing(self, job_id: str, sub_job_id: str | None = None) -> dict[str, Any]:
+        """Get a job's sampling sub-job media settings, for a training batch's `media_processing`.
+
+        Reads the job record; use `media_processing_from_job` for a record or create-job body you
+        already have.
+
+        Args:
+            job_id: The job's ID.
+            sub_job_id: The sampling sub-job's ID, needed when the job has several.
+
+        Returns:
+            The media settings the sampling sub-job's engine uses, or `{}` when it sets none.
+
+        Raises:
+            ValueError: If the job doesn't have exactly one matching sampling sub-job.
+        """
+        return media_processing_from_job(self.get_job(job_id), sub_job_id)
 
     @_track_operation("list_jobs")
     def list_jobs(self, status: str | None = None) -> list:
