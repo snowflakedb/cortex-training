@@ -84,6 +84,7 @@ EXPECTED_FILES = {
         "long/h200-inference-lora",
         "long/h200-training-full",
         "long/h200-training-lora",
+        "standard/b300-training-lora",
     ],
     "openai/gpt-oss-120b": ["long/h200-inference-full"],
     "google/gemma-3-4b-it": _FULL_STANDARD_LONG,
@@ -133,8 +134,8 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 24,
-        "files": 169,
-        "training": 80,
+        "files": 170,
+        "training": 81,
         "inference": 89,
         "rl": 78,
         "distillation": 1,
@@ -275,6 +276,7 @@ def test_validation_dates_match_completed_live_smokes():
         ("Qwen/Qwen3.5-2B", "long/b300-training-lora"): "2026-12-04",
         ("Qwen/Qwen3.5-2B", "long/b300-inference-full"): "2026-12-04",
         ("Qwen/Qwen3.5-2B", "long/b300-inference-lora"): "2026-12-04",
+        ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "standard/b300-training-lora"): "2026-12-04",
     }
 
 
