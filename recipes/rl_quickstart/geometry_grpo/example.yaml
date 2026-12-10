@@ -1,0 +1,15 @@
+id: geometry-grpo
+title: Geometry3K diagram GRPO
+status: experimental
+task: rl
+methods:
+  - lora
+  - full-parameter
+datasets:
+  - hiyouga/geometry3k
+precision:
+  - bfloat16
+provenance:
+  project: cortex-training
+  recipe: Geometry3K diagram problems with a boxed numeric answer
+last_validated: null

@@ -11,6 +11,7 @@ type on the command line instead of writing a job file.
 | [DPO](dpo_quickstart/README.md) | Direct Preference Optimization with a custom loss (chosen/rejected pairs) | UltraFeedback, a built-in smoke set |
 | [DARE-Bench agent SFT](sft_quickstart/dare/README.md) | Full-parameter multi-turn tool SFT + agent eval | DARE-Bench |
 | [Math GRPO](rl_quickstart/README.md) | Reinforcement learning | Hendrycks MATH, MATH-500 |
+| [Geometry3K GRPO](rl_quickstart/geometry_grpo/README.md) | Reinforcement learning on image prompts (experimental) | Geometry3K diagram problems |
 | [On-policy distillation](distillation/README.md) | Multi-turn tool-use distillation from a frozen teacher | Wiki-search trivia |
 | [Inference endpoint](inference/README.md) | Serve, generate, evaluate open weights or a checkpoint | MATH-500, GSM8K, identity |
 | [Model deployment streaming](model_deployment/README.md) | OpenAI-compatible model deployment, streamed chat | Open weights, checkpoints |
@@ -28,7 +29,7 @@ recipes/
 ├── utils.py                 # make_config, build_job and shared helpers
 ├── logging.py               # metrics logging
 ├── sft_quickstart/          # runner.py (shared loop), overrides.json, conversational/, dare/
-├── rl_quickstart/           # runner.py (shared loop), overrides.json, math_grpo/, configs/ (generated)
+├── rl_quickstart/           # runner.py (shared loop), overrides.json, math_grpo/, geometry_grpo/, configs/ (generated)
 ├── distillation/            # runner.py (shared loop), episodes.py, overrides.json, on_policy/, tasks/, configs/ (generated)
 ├── inference/               # serve.py, generate.py, evaluate.py, overrides.json
 ├── dflash2/                 # generate_data.py, train.py, evaluate.py, overrides.json, drafts/<model>.json
