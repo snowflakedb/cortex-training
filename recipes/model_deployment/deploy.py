@@ -26,6 +26,8 @@ from __future__ import annotations
 import json
 import logging
 import sys
+from collections.abc import Callable
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +35,7 @@ import chz
 from cortex_training.credentials import credential_provider
 from recipes.model_deployment.streaming import chat_messages
 from recipes.model_deployment.streaming import complete_chat
+from recipes.model_deployment.streaming import Refresh
 from recipes.model_deployment.streaming import pat_headers
 from recipes.model_deployment.streaming import stream_chat
 from recipes.utils import resolve_example_connection
@@ -85,26 +88,27 @@ def main(config: Config) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     overrides = {"poll_timeout": config.timeout} if config.timeout is not None else {}
     resolved = resolve_example_connection(config.config, config.connection, **overrides)
-    # The chat call's credentials, ready before create_model_deployment: a run that
-    # cannot authenticate its chat call must not start a deployment that holds GPUs.
-    if config.config:
-        # An old JSON config holds a PAT, sent as is, as before.
+    # The chat call signs in as the client does: with the same profile, however the
+    # client chose it (connection=, CORTEX_TRAINING_CONNECTION, the saved profile).
+    if resolved.profile is None:
+        # No profile: an old JSON config (config= or CORTEX_TRAINING_CONFIG), or the CI
+        # variables. Their PAT is sent as is, as before; it can't be refreshed.
         if not resolved.pat:
-            raise ValueError(f"model_deployment needs a PAT in {config.config}")
-        creds, auth, refresh = None, pat_headers(resolved.pat), None
-    else:
-        # A profile signs in with its session (a PAT, a key pair, SSO); with no profile,
-        # CORTEX_TRAINING_HOST + CORTEX_TRAINING_PAT send the PAT.
-        creds = credential_provider(config.connection, database=resolved.database, schema=resolved.schema)
-        auth, refresh = creds.headers(), creds.refresh
-    try:
-        _deploy_and_chat(config, resolved, auth, refresh)
-    finally:
-        if creds is not None:
-            creds.close()
+            raise ValueError(f"model_deployment needs a PAT, and {config.config or resolved.source} has none")
+        _deploy_and_chat(config, resolved, lambda: pat_headers(resolved.pat), None)
+        return
+    # A profile signs in with its session (a PAT, a key pair, SSO).
+    with credential_provider(resolved.profile, database=resolved.database, schema=resolved.schema) as creds:
+        # Sign in now, before create_model_deployment: a run that cannot authenticate
+        # its chat call must not start a deployment that holds GPUs.
+        creds.headers()
+        _deploy_and_chat(config, resolved, creds.headers, creds.refresh)
 
 
-def _deploy_and_chat(config: Config, resolved: Any, auth: Any, refresh: Any) -> None:
+def _deploy_and_chat(
+    config: Config, resolved: Any, headers: Callable[[], Mapping[str, str]], refresh: Refresh | None
+) -> None:
+    """Create (or use) the deployment, wait for READY, and chat with ``headers()``, fetched after the wait."""
     client = resolved.client
 
     created = config.deployment is None
@@ -125,7 +129,8 @@ def _deploy_and_chat(config: Config, resolved: Any, auth: Any, refresh: Any) -> 
         kwargs: dict[str, Any] = {"on_delta": _write_delta} if config.stream else {}
         result = call(
             base_url,
-            auth,
+            # Fetched now, after the READY wait (up to half an hour), not before it.
+            headers(),
             refresh=refresh,
             model=deployment_id,
             messages=chat_messages(config.prompt, config.system),

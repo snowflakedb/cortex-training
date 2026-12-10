@@ -267,21 +267,34 @@ def deploy(monkeypatch, tmp_path):
             schema="PUBLIC",
             verify_ssl=True,
             pat=state.get("pat", "PAT"),
+            # The profile the client resolved (a real resolution test is below).
+            profile=connection,
         )
 
     monkeypatch.setattr(module, "resolve_example_connection", fake_resolve)
 
     class FakeProvider:
-        closed = False
+        def __init__(self):
+            self.closed = False
+            self.header_calls = 0
 
         def headers(self):
+            self.header_calls += 1
+            if state.get("headers_error"):
+                raise state["headers_error"]
             return SESSION_AUTH
 
         def refresh(self, sent):
             return {"Authorization": 'Snowflake Token="SESSION-2"'}
 
         def close(self):
-            FakeProvider.closed = True
+            self.closed = True
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.close()
 
     def fake_provider(connection=None, *, database=None, schema=None):
         state["provider_args"] = (connection, database, schema)
@@ -366,7 +379,7 @@ def test_deploy_is_an_entrypoint():
 
 def test_an_old_json_config_without_a_pat_fails_before_creating_a_deployment(deploy):
     deploy["pat"] = None
-    with pytest.raises(ValueError, match="model_deployment needs a PAT in"):
+    with pytest.raises(ValueError, match="model_deployment needs a PAT, and .*config.json has none"):
         deploy["main"](deploy["config"]())
     assert deploy["client"].created == []
     assert deploy["calls"] == []
@@ -379,6 +392,8 @@ def test_a_profile_chats_with_its_session_and_closes_it(deploy):
     assert deploy["provider_args"] == ("training", "DB", "PUBLIC")
     _, auth, kwargs = deploy["calls"][0]
     assert auth == SESSION_AUTH and kwargs["refresh"] == deploy["provider"].refresh
+    # Once to check it can sign in, before any GPUs are held; again, fresh, for the chat.
+    assert deploy["provider"].header_calls == 2
     assert deploy["provider"].closed
     assert deploy["client"].dropped == [DEPLOYMENT_ID]
 
@@ -478,3 +493,110 @@ def test_without_refresh_an_expired_answer_is_an_error():
 
 def test_deployment_headers_add_only_the_content_type():
     assert streaming.deployment_headers(SESSION_AUTH) == {**SESSION_AUTH, "Content-Type": "application/json"}
+
+
+def test_a_provider_whose_first_headers_fail_is_still_closed(deploy):
+    module = deploy["module"]
+    deploy["headers_error"] = RuntimeError("could not sign in")
+    with pytest.raises(RuntimeError, match="could not sign in"):
+        deploy["main"](module.Config(connection="training"))
+    assert deploy["provider"].closed and deploy["client"].created == []
+
+
+# ─── The chat call signs in as the client does, through the real resolution ──
+
+
+@pytest.fixture
+def real_resolution(monkeypatch, tmp_path):
+    """Profiles A (saved by login) and B in a temporary Snowflake folder, a client that never
+    signs in, and a spy for the provider. Only deploying and chatting are stubbed out."""
+    pytest.importorskip("chz")
+    import os
+
+    from cortex_training.client import core as client_module
+    from recipes.model_deployment import deploy as module
+
+    for name in ("CORTEX_TRAINING_CONFIG", "CORTEX_TRAINING_CONNECTION", "CORTEX_TRAINING_HOST",
+                 "CORTEX_TRAINING_PAT", "CORTEX_TRAINING_BASE_URL", "CORTEX_TRAINING_DATABASE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CORTEX_TRAINING_DISABLE_TELEMETRY", "1")
+    monkeypatch.setenv("CORTEX_TRAINING_LOGIN_FILE", str(tmp_path / "no-login.json"))
+    home = Path(os.environ["SNOWFLAKE_HOME"])
+    (home / "connections.toml").write_text(
+        '[A]\naccount = "ACCT_A"\nuser = "ME"\n\n[B]\naccount = "ACCT_B"\nuser = "ME"\n'
+    )
+    (home / "cortex-training").mkdir(exist_ok=True)
+    (home / "cortex-training" / "config.json").write_text(json.dumps({"profile": "A"}))
+
+    class FakeProfileAuth:
+        def __init__(self, connection_name=None, **_kwargs):
+            self.connection_name = connection_name
+            self.base_url, self.database, self.schema, self.role = "https://ACCOUNT", None, None, None
+
+        def get_token(self):
+            return "session-token"
+
+        def refresh(self, observed_token=None):
+            return "session-token"
+
+        def invalidate(self):
+            pass
+
+        def open_artifact_connection(self):
+            raise AssertionError("not used")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(client_module, "SnowflakeProfileAuth", FakeProfileAuth)
+    seen = {}
+
+    class Spy:
+        def headers(self):
+            return SESSION_AUTH
+
+        def refresh(self, sent):
+            return sent
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+    def provider(connection=None, **_kwargs):
+        seen["provider"] = connection
+        return Spy()
+
+    def deploy_and_chat(config, resolved, headers, refresh):
+        seen["client_profile"] = getattr(resolved.client._auth_provider, "connection_name", None)
+        seen["auth"] = headers()
+        seen["refresh"] = refresh
+
+    monkeypatch.setattr(module, "credential_provider", provider)
+    monkeypatch.setattr(module, "_deploy_and_chat", deploy_and_chat)
+    return module, monkeypatch, seen, tmp_path
+
+
+def test_the_chat_signs_in_with_the_profile_cortex_training_connection_names(real_resolution):
+    # login saved A, but CORTEX_TRAINING_CONNECTION=B: the client uses B, so the chat must too.
+    module, monkeypatch, seen, _ = real_resolution
+    monkeypatch.setenv("CORTEX_TRAINING_CONNECTION", "B")
+    module.main(module.Config())
+    assert seen["client_profile"] == "B" and seen["provider"] == "B"
+
+
+def test_without_an_override_the_chat_uses_the_saved_profile(real_resolution):
+    module, _, seen, _ = real_resolution
+    module.main(module.Config())
+    assert seen["client_profile"] == "A" and seen["provider"] == "A"
+
+
+def test_an_old_json_config_from_the_environment_keeps_the_pat_path(real_resolution):
+    module, monkeypatch, seen, tmp_path = real_resolution
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps({"host": "ACCOUNT.snowflakecomputing.com", "pat": "OLD-PAT", "database": "DB"}))
+    monkeypatch.setenv("CORTEX_TRAINING_CONFIG", str(old))
+    module.main(module.Config())
+    assert "provider" not in seen
+    assert seen["auth"] == streaming.pat_headers("OLD-PAT") and seen["refresh"] is None

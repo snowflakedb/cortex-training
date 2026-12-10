@@ -79,9 +79,12 @@ base_url = ready["base_url"]
 
 ## 3. Stream a chat completion
 
-Pass the deployment ID as `model`. A deployment accepts your profile's
-Snowflake session token, which `cortex_training.credentials` provides for any
-profile (a PAT, a key pair, SSO), and signs in again when it expires:
+Pass the deployment ID as `model`. On this schema route (an `EVALUATION`
+deployment's `base_url`), a deployment accepts your profile's Snowflake session
+token, which `cortex_training.credentials` provides for any profile (a PAT, a
+key pair, SSO), and signs in again when it expires. A `PRODUCTION` deployment
+is called through AI Gateway instead, which hasn't been checked with a session
+token yet; use a PAT there:
 
 ```python
 import requests
