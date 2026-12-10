@@ -3222,6 +3222,8 @@ yields to `context`, and a `null` in `context` takes the `kwargs` value, so a
 valid `kwargs` `loss_mask` isn't rejected because `context.loss_mask` is
 `null`.
 
+Labels follow the same rule, with one difference. On a `processing` request, labels a client sends in `context` are the training targets, and the service doesn't build flat `labels` from `input_ids` over them. Without client labels, it builds next-token labels. SFT loss counts read only the flat `labels`. An SFT request that sends labels only in `context` gets labels built from `input_ids` on the shifted-label path, and is rejected on the other.
+
 #### `balance_batch`
 
 | `balance_batch` | Assignment |
