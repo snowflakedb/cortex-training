@@ -62,8 +62,10 @@ student's model family. Before it creates any job, the example checks this,
 checks that the tool turns it appends match each model's chat template, and
 checks that the teacher's window fits the longest conversation it will score.
 It also checks every teacher score, and checks that the server's teacher term
-covered exactly the scored tokens. Updates are fully on-policy: no
-`old_log_probs_shifted` is sent, so `eps_clip` has no effect.
+covered exactly the scored tokens. Updates are fully on-policy: by default no
+`old_log_probs_shifted` is sent, so `eps_clip` has no effect; with
+`trust_region=true` (see [Trust region](#trust-region)) the student's sampler
+log probabilities are sent for the CISPO importance ratio.
 
 ## Run
 
@@ -138,8 +140,8 @@ judge:
   `judge_gpus=` (default 2).
 
 Each run writes the jobs it builds from the catalog (not `job_config=` files or
-attached jobs) to `recipes/distillation/configs/` (gitignored). To
-customize them, edit copies and pass them back with `job_config=`,
+attached jobs) to `configs/` under its `log_path`, next to its logs. To
+customize them, edit copies and pass their paths back with `job_config=`,
 `teacher_job_config=` and `judge_job_config=`. To attach to running jobs
 instead, use `job_id=`, `teacher_job_id=` and `judge_job_id=`; attached jobs
 are left running, so several runs can share one teacher and one judge. To build
@@ -203,15 +205,256 @@ ended, with a few full transcripts per step.
 | `lr_schedule=` | `cosine` | Decays to `min_lr_ratio` of the peak after `warmup_steps` (default 2) |
 | `teacher_clip=`, `teacher_clip_negative=` | 3, 1 | Limit how hard any one token is pushed up and down |
 | `teacher_tau=` | 1 | Weight of the teacher term |
+| `trust_region=` | `false` | CISPO loss with a one-sided trust region and a squared log-ratio penalty against the student's sampler; see [Trust region](#trust-region) |
+| `use_cispo_loss=`, `is_weight_clip_max=`, `prob_diff_mask_max_neg=`, `log_ratio_sq_coef=` | unset | Set one CISPO control, or replace one of the `trust_region` values |
 | `reward_coef=` | 0 | Adds a group-centred judge reward. `teacher_tau=0 reward_coef=1` runs plain GRPO on that reward with no teacher job |
 | `eval_every=`, `n_eval=`, `eval_samples=` | 5, 100, 2 | Held-out evaluation. Evaluation does not change training |
 | `max_prompts_per_request=`, `teacher_prompts_per_request=` | 32, 8 | Split generate and teacher-scoring requests into chunks |
 | `wandb_project=`, `sf_tracking=` | off | [Experiment tracking](../../docs/guides/operations/wandb.md) |
 
+## Trust region
+
+By default the student trains on the plain `grpo` policy gradient, and each
+token's advantage carries the teacher term. `trust_region=true` switches both
+examples to the loss of multi-teacher on-policy distillation (MOPD) papers and
+prime-rl's `ref_kl` loss, using the `grpo` loss's
+[ratio controls for the CISPO loss](../../docs/reference/rest-api.md#ratio-controls-for-the-cispo-loss):
+
+| Key in `processing.config` | `trust_region=true` | Effect |
+|---|---|---|
+| `use_cispo_loss` | `true` | Weights each token's gradient by its importance ratio `r = p_student / p_sampler`, detached and capped: `-min(r, is_weight_clip_max) * A * log p_student` |
+| `is_weight_clip_max` | `1e4` | The cap on `r`, as in prime-rl's `ref_kl` loss |
+| `prob_diff_mask_max_neg` | `0.2` | One-sided trust region: drops tokens with a negative advantage whose probability fell more than 0.2 below the sampler's |
+| `log_ratio_sq_coef` | `1e-3` | Adds `1e-3 * (log p_student - log p_sampler)^2` over every trained token, MOPD's penalty on drift from the sampler |
+
+`A` is the token's advantage: the teacher term
+`teacher_tau * clamp(log p_teacher - log p_student, -teacher_clip_negative, teacher_clip)`,
+plus the judge reward with `reward_coef`. Each step trains once on the
+episodes the student just sampled, so `r` departs from 1 only by the
+difference between the trainer's and the sampler's numerics; the trust region
+and the penalty keep that difference from steering the update. prime-rl drops a
+token whose probability fell by more than 0.2 whatever its advantage; the
+server's mask drops it only when its advantage, teacher term included, is
+negative, so a token the teacher prefers is kept.
+
+Setting `is_weight_clip_max=`, `prob_diff_mask_max_neg=` or `log_ratio_sq_coef=`
+replaces that value; without `trust_region` each one turns on
+`use_cispo_loss` alone, and `use_cispo_loss=true` with no other key runs CISPO
+with the server's default cap. With any of them, every training request also
+carries the student's sampler log probabilities in
+`context["old_log_probs_shifted"]`, aligned like the teacher's, and the run
+requires `temperature=1` and `top_p=1`, because a tempered or truncated
+sampler's log probabilities are not comparable with the trainer's. Values must
+be finite, and non-negative (`is_weight_clip_max` positive).
+`use_cispo_loss=false` together with another control is rejected.
+
+When `prob_diff_mask_max_neg` or `log_ratio_sq_coef` is set, the server returns
+its ratio metrics (`ratio_trainable_token_count`,
+`ratio_mask_dropped_token_count`, `ratio_mask_kept_k3_sum`, and the mass
+sums), and the run logs them with:
+
+| Metric | Meaning |
+|---|---|
+| `ratio/dropped_fraction` | Share of trained tokens the trust region drops |
+| `ratio/kept_k3_per_token` | Mean `exp(d) - 1 - d` over the kept tokens, `d` being the trainer's minus the sampler's log probability |
+| `ratio/pos_kept_mass_fraction`, `ratio/neg_kept_mass_fraction` | Share of the positive and negative advantage mass the trust region keeps |
+
+A server that returns no ratio metrics stops the run before the optimizer step,
+like a teacher term that covered the wrong tokens.
+
+```bash
+python -m recipes.distillation.multi_teacher.train \
+  group_size=1 reward_coef=0 teacher_clip=5 teacher_clip_negative=5 \
+  lr_schedule=constant warmup_steps=0 peak_lr=2e-6 trust_region=true
+```
+
+## Multiple teachers
+
+A student can learn several task domains at once, each from its own frozen
+teacher: for example, one teacher per domain, each RL-trained from the
+student's base model. `recipes/distillation/multi_teacher/train.py` runs the
+same loop with `teachers=`, a JSON file (or inline JSON) that names one teacher
+per domain:
+
+```json
+{
+  "teachers": [
+    {"domain": "swe", "teacher": "Qwen/Qwen3.6-35B-A3B", "gpus": 4,
+     "external_stage_path": "@MY_DB.MY_SCHEMA.MODEL_IMPORT/swe-teacher"},
+    {"domain": "math", "teacher": "Qwen/Qwen3.6-35B-A3B", "gpus": 1,
+     "checkpoint_id": "cp_...", "source_job_id": "MATH_RL_JOB_ID"},
+    {"domain": "sql", "job_id": "TEACHER_JOB_ID"},
+    {"domain": "docs", "job_config": "docs-teacher.json", "weight": 0.5}
+  ]
+}
+```
+
+Each entry takes `domain` plus one way to get the job: `teacher` (a catalog
+model, defaulting to `teacher=`), `job_config` (a job file used as is), or
+`job_id` (attach to a running job that the entry describes; it is left
+running; `teacher_layout=separate` only). `external_stage_path` starts the teacher from your own weights on a
+stage (see [Start a Job From Your Own Weights](../../docs/guides/training/external-weights.md));
+set `tokenizer` to a local copy of those weights' tokenizer files if it differs
+from the base model's. `checkpoint_id` starts the teacher from a weights-only
+checkpoint saved by Cortex Training, for example an RL run of the student's
+base model; `source_job_id` names the job that saved it (the job need not still
+be running). Both become the teacher sampling sub-job's `source_checkpoint_info`,
+in either teacher layout, and cannot be combined with `external_stage_path` or
+with a `job_config` file that sets its own. `context`, `max_seq_len` and `gpus` size a catalog
+teacher and default to `teacher_context=`, `teacher_max_seq_len=` and
+`teacher_gpus=`. `weight` is the domain's share of each step's questions; set
+it on every teacher or none. Without weights, domains are sampled in
+proportion to their training questions.
+
+The task is a `MultiDomainTask` that combines one task per domain, and every
+episode records its domain. Each step takes a fixed number of questions from
+each domain, scores each domain's episodes with that domain's teacher (all
+teachers at once), and puts the scores back in episode order before building
+`teacher_log_probs_shifted`. The server applies one `grpo` teacher term to
+every row and never sees which teacher scored it. Before it creates any job,
+the example runs the single-teacher checks for every teacher against its own
+domain: a shared tokenizer, tool turns that match its chat template, and a
+window that fits that domain's longest conversation. `job_config=`, `job_id=`,
+`judge=` and the other options work as above; set teacher job ids and files
+per entry instead of `teacher_job_id=` and `teacher_job_config=`. With
+`judge=None` the first teacher judges. `save_every=` and `resume=` save
+resumable checkpoints and resume from them (see
+[Resumable checkpoints and resume](#resumable-checkpoints-and-resume)).
+
+The example splits wiki-search into one disjoint half of the questions per
+entry of `multi_teacher/teachers.json`, and routes each half to its own
+Qwen3.8-27B teacher. Both teachers are the same model, so the run exercises
+the routing rather than different expertise. By default every teacher is a
+sampling sub-job of the student's job (see [Teacher layouts](#teacher-layouts)),
+so the run uses eight H200 GPUs in two jobs, two more than the single-teacher
+run: a six-GPU job holding the student's training and sampling sub-jobs (one
+GPU each) and both teachers (two GPUs each), and the two-GPU judge:
+
+```bash
+python -m recipes.distillation.multi_teacher.train
+```
+
+`domain_tasks=` gives each teacher its own task instead, as a comma-separated
+list in `teachers=` order: `wiki-search`, or `gsm8k-calculator` (GSM8K math
+word problems with one `calculate` tool for arithmetic, judged against the
+reference's final number). Teachers that name the same task get disjoint
+slices of it. For example, with teachers `math`, `wiki-a` and `wiki-b`,
+`domain_tasks=gsm8k-calculator,wiki-search,wiki-search` gives the first all of
+GSM8K and splits wiki-search between the other two. GSM8K has far more
+questions than wiki-search, so set each teacher's `weight` to balance the
+steps.
+
+To train like multi-teacher on-policy distillation papers (one rollout per
+question, no reward in the loss, a symmetric clip, and a constant learning
+rate), add:
+
+```bash
+python -m recipes.distillation.multi_teacher.train \
+  group_size=1 reward_coef=0 teacher_clip=5 teacher_clip_negative=5 \
+  lr_schedule=constant warmup_steps=0 peak_lr=2e-6
+```
+
+`peak_lr=` replaces the student job's learning rate as the schedule's peak.
+Add `trust_region=true` for their importance ratio, trust region and drift
+penalty (see [Trust region](#trust-region)). A symmetric clip of 5 pushes answer tokens down as hard as it pushes them up;
+see the troubleshooting note on students that stop answering before using it
+with a weak student.
+
+Besides the metrics above, which cover all domains together, a multi-teacher
+run logs, for each domain:
+
+| Metric | Meaning |
+|---|---|
+| `train/<domain>/kl/k1_per_token`, `train/<domain>/kl/k3_per_token` | Reverse-KL estimates against that domain's teacher |
+| `teacher/<domain>/clipped_fraction` | Share of the domain's trained tokens outside the clip |
+| `train/<domain>/sequences`, `train/<domain>/agent_tokens` | The domain's share of the step |
+| `rollout/<domain>/*`, `test/<domain>/*` | Episode metrics for the domain's training and held-out episodes |
+| `teacher/<domain>/test/*` | The domain's teacher as the agent on its own held-out questions, at step 0 |
+
+Each line of `train_episodes.jsonl` and `eval_episodes.jsonl` also records its
+`domain`.
+
+### Teacher layouts
+
+`teacher_layout=` chooses where the teachers run:
+
+- `same_job` (the default): every teacher is a sampling sub-job of the
+  student's job. The job holds the student's training sub-job
+  (`training:0`), the student's sampling sub-job (`sampling:0`), then one
+  sampling sub-job per teacher in `teachers=` order (`sampling:1`,
+  `sampling:2`, ...). Each teacher sub-job is built from its catalog model,
+  its `job_config` file's sampling sub-job, or its `external_stage_path` or
+  `checkpoint_id`, and keeps its own GPUs, window and tensor parallelism.
+- `separate`: every teacher is its own sampling-only job, built the same way.
+
+```bash
+python -m recipes.distillation.multi_teacher.train teacher_layout=separate
+```
+
+With `separate`, the default run uses the same eight GPUs in four jobs: the
+two-GPU student, two two-GPU teachers, and the two-GPU judge.
+
+| | `separate` | `same_job` |
+|---|---|---|
+| Jobs to create, wait for and cancel | One per teacher, plus student and judge | Student (with teachers) and judge |
+| Scheduling | Each job is placed on its own; one can wait while others idle | All teachers are placed together with the student |
+| Reuse | A teacher job can be attached with `job_id` and shared by several runs | Teachers live and die with the student's job |
+| Hardware | Per job | Shared: every teacher must ask for the student's `hardware=` |
+
+In `same_job`, every request names its sub-job: rollouts and evaluations go
+to `sampling:0`, each domain's teacher scoring and step-0 teacher evaluation
+go to that teacher's sub-job, and each weight sync updates `sampling:0` only
+(the run stops if a teacher sub-job would be a target). The judge stays a
+separate job; with `judge=None` the first teacher's sub-job (`sampling:1`)
+judges. A teacher cannot set `job_id`, and `teacher_job_id=` is rejected,
+because there is no separate teacher job to attach to. `job_id=` attaches to a
+student job that was created with this layout and the same `teachers=`. The
+run fails before creating any job if a teacher asks for other hardware, warns
+when a teacher's job file sets job-level options it cannot carry over (only
+its sampling sub-job is used), and logs a table of every sub-job's GPUs with
+the total. The merged job is written to
+`<log_path>/configs/<student>-<context>-<hardware>-<mode>-student-with-teachers.json`.
+
+In testing, a job started sampling sub-jobs of different models (a Qwen3.5-4B
+student next to Qwen3.8-27B teachers) and of different weights (a
+Qwen3.6-35B-A3B student next to three teachers, each started from a
+`checkpoint_id` saved by another job), and weight syncs to `sampling:0` left
+every teacher's log-probs bit-identical. Sub-jobs started from
+`external_stage_path` weights have not been tried in this layout.
+
+### A Qwen3.6-35B-A3B student
+
+`multi_teacher/qwen3.6-35b-a3b-student.json` is a full-weights
+Qwen3.6-35B-A3B student: the catalog's training file (8 GPUs, `sp_size` 4,
+`ep_size` 8) with a 16,384-token window, a 2e-6 learning rate, and the fused
+cross-entropy head turned off, plus a one-GPU sampler (tensor parallelism 1).
+`multi_teacher/teachers-qwen3.6-35b-a3b.json` adds three one-GPU
+Qwen3.6-35B-A3B teachers, so in the default `same_job` layout the run is one
+12-GPU job:
+
+```bash
+python -m recipes.distillation.multi_teacher.train judge=None \
+  job_config=multi_teacher/qwen3.6-35b-a3b-student.json \
+  teachers=multi_teacher/teachers-qwen3.6-35b-a3b.json \
+  group_size=1 reward_coef=0 teacher_clip=5 teacher_clip_negative=5 \
+  lr_schedule=constant warmup_steps=0 peak_lr=2e-6 \
+  questions_per_step=32 max_turns=8 turn_max_tokens=1024 max_steps=20 eval_every=1000 n_eval=24
+```
+
+The file is used as is, so `overrides.json` and `student_max_seq_len=` do not
+apply. With `ep_size` above 1 the service trains the model through PrimeRL,
+whose default fused (`liger`) cross-entropy head returns only a loss and no
+per-token log-probs; the `grpo` loss needs them, so the file sets
+`model_options.lm_head.cross_entropy` to `false`, and the example rejects an
+expert-parallel student that does not. These teachers are the student's own
+base model, so the teacher term stays near zero; give each entry the
+`checkpoint_id` and `source_job_id` of a domain-trained checkpoint to distil
+real expertise.
+
 ## Checkpoint and Evaluation
 
-The run saves a weights-only checkpoint of the student and logs its
-`checkpoint_id`. Serve it with the inference example:
+At the end, the run saves a weights-only checkpoint of the student and logs
+its `checkpoint_id`. Serve it with the inference example:
 
 ```bash
 python -m recipes.inference.serve \
@@ -226,6 +469,72 @@ lower its `n_gpus`, and pass `job_config=serve.json` instead of `model=` and
 `context=`. To generate from or evaluate the checkpoint, also pass
 `renderer_name=qwen3_5_disable_thinking`, as training uses thinking off.
 
+### Resumable checkpoints and resume
+
+The multi-teacher entrypoint can also save the student's training state as it
+goes and resume an interrupted run. `save_every=N` saves a `resumable`
+checkpoint (model weights and optimizer state) after every `N`th step,
+including the last, and records it in `run_state.json` under `log_path`, next
+to the run's logs. Each record holds the number of steps done, the
+`checkpoint_id`, the student job that holds it, the ids of every job of the
+run, and the batcher's state: each domain's shuffled question order and
+position, and its random state. The file also keeps the settings the
+checkpoints depend on. A run with `save_every` that finds an earlier
+`run_state.json` in its `log_path` renames it to `run_state.<time>.json`.
+`log_path` defaults to a folder under `/tmp`; give a run you may resume one
+that lasts.
+
+`resume=` restarts the run in `log_path` from one of its records: `latest`
+(the highest step), a step number, or a `checkpoint_id`.
+`resume_source_job_id=` limits the choice to the checkpoints one job saved.
+The run then continues with the next step: its learning rate, which is a
+function of the step, its questions, which come from the restored batcher,
+and its logged metrics all continue from there. There are two ways to resume:
+
+- **A new student job** (without `job_id=`): the student's training sub-job
+  starts from the checkpoint through its `source_checkpoint_info`
+  (`checkpoint_id` and the `source_job_id` that saved it), which restores the
+  model and the optimizer. The job that saved it need not still be running.
+  In the `same_job` layout the teacher sub-jobs are created again from
+  `teachers=`; teachers are frozen, so they have no state to restore. In the
+  `separate` layout teacher jobs are created again too, or attached with each
+  entry's `job_id`.
+- **The running student job** (`job_id=`): the run loads the checkpoint into
+  the job's training sub-job (`/load`, naming the saving job when it is
+  another), for example after the client stopped while the job kept running.
+
+Either way, a weight sync copies the restored student to its sampler before
+the first rollout. Records past the resume point move to `superseded` in
+`run_state.json`, because the resumed run trains those steps again and
+records its own.
+
+```bash
+# Save every 10 steps.
+python -m recipes.distillation.multi_teacher.train save_every=10 \
+  log_path=$HOME/runs/mopd-1
+# After an interruption, continue from the last checkpoint in a new job.
+python -m recipes.distillation.multi_teacher.train save_every=10 \
+  log_path=$HOME/runs/mopd-1 resume=latest
+# Or load step 20 into the student job that is still running.
+python -m recipes.distillation.multi_teacher.train save_every=10 \
+  log_path=$HOME/runs/mopd-1 resume=20 job_id=STUDENT_JOB_ID
+```
+
+Before it creates any job, a resume checks that the run matches the one that
+saved the state, and fails otherwise: the same student model, training GPU
+count and adapter (the optimizer state is sharded over the GPUs), the same
+teachers in the same order with the same models and starting weights, the same
+task, `seed`, `n_eval`, `questions_per_step`, `group_size` and per-domain
+quotas, and the same learning-rate schedule. GPUs, windows and job ids of the
+teachers, the teacher layout, and evaluation settings can change. A cosine
+schedule decays over `max_steps`, so `max_steps` must match; with
+`lr_schedule=constant` it can be raised to train on. A record at or past
+`max_steps`, and a student job file that already sets its training
+sub-job's `source_checkpoint_info`, are rejected too. Episodes in flight when
+the run stopped are played again, so a resumed run matches the uninterrupted
+one up to sampling randomness. Evaluations run at the next multiple of
+`eval_every`, and the teachers' step-0 evaluation does not run again.
+
 ## Troubleshooting
 
 - `student and teacher tokenizers differ`: pick a teacher from the same model
@@ -233,7 +542,8 @@ lower its `n_gpus`, and pass `job_config=serve.json` instead of `model=` and
 - `appended tool turns do not match its chat template`: the model's chat
   template formats tool results differently from the Qwen layout this example
   appends; pick a Qwen3 or Qwen3.5-family model.
-- `teacher max_seq_len ... must exceed ...`: raise `teacher_max_seq_len=`.
+- `teacher max_seq_len ... must exceed ...`: raise `teacher_max_seq_len=`, or
+  the named domain's `max_seq_len` with `teachers=`.
 - `generate result has no 'prompt_logprobs'`: the teacher job must be a
   sampling job on a server version that passes `prompt_logprobs` through.
 - `Unknown config keys` naming `teacher_tau`: the training server does not
