@@ -253,6 +253,32 @@ def source_checkpoint_info(
     }
 
 
+def source_model_entry(
+    role: str,
+    *,
+    source_job_id: str | None = None,
+    checkpoint_id: str | None = None,
+    external_stage_path: str | None = None,
+) -> dict[str, str]:
+    """Build one create-time ``source_models`` entry for ``role``."""
+    clean_role = str(role or "").strip()
+    if not clean_role:
+        raise ValueError("source_models role must be a non-empty string")
+    has_checkpoint = source_job_id is not None or checkpoint_id is not None
+    has_stage = external_stage_path is not None
+    if has_checkpoint and has_stage:
+        raise ValueError(f"{clean_role} source cannot combine checkpoint_id/source_job_id with external_stage_path")
+    if has_stage:
+        path = str(external_stage_path).strip()
+        if not path:
+            raise ValueError(f"{clean_role} external_stage_path must be non-empty")
+        return {"role": clean_role, "external_stage_path": path}
+    checkpoint = source_checkpoint_info(source_job_id, checkpoint_id)
+    if checkpoint is None:
+        raise ValueError(f"{clean_role} source requires source_job_id + checkpoint_id, or external_stage_path")
+    return {"role": clean_role, **checkpoint}
+
+
 def _sampling_cli(
     *,
     module: str,
@@ -1503,6 +1529,7 @@ def build_job(
     rollout_batch_size: int | None = None,
     debug_image_tag: str | None = None,
     source_checkpoint: Mapping[str, str] | None = None,
+    source_models: Sequence[Mapping[str, Any]] | None = None,
     catalog_dir: str | os.PathLike | None = None,
 ) -> dict[str, Any]:
     """The create-job body an example submits: ``kind`` is training, inference or rl.
@@ -1596,11 +1623,19 @@ def build_job(
                     f"{files or 'the overrides'}: " + "; ".join(topology) + ". Edit the override, "
                     "pick another model, or pass job_config= with a job file of your own."
                 )
+    if source_checkpoint is not None and source_models is not None:
+        raise ValueError("source_checkpoint and source_models are mutually exclusive")
     if source_checkpoint is not None:
         if kind != "inference":
             raise ValueError("a source checkpoint starts an inference job")
         sampling = next(sub for sub in body["sub_job_configs"] if sub.get("job_type") == "sampling")
         sampling["source_checkpoint_info"] = dict(source_checkpoint)
+    if source_models is not None:
+        if kind not in ("inference", "training"):
+            raise ValueError("source_models is supported for inference or training jobs")
+        target_type = "sampling" if kind == "inference" else "training"
+        target = next(sub for sub in body["sub_job_configs"] if sub.get("job_type") == target_type)
+        target["source_models"] = [dict(entry) for entry in source_models]
     if debug_image_tag:
         body["debug"] = {"job": {"image_tag": debug_image_tag}}
         logger.info("Using debug image_tag=%s", debug_image_tag)

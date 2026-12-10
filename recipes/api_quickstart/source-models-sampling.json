@@ -1,0 +1,31 @@
+{
+  "sub_job_configs": [
+    {
+      "dtype": "bfloat16",
+      "inference_config": {
+        "gpu_memory_utilization": 0.8,
+        "max_seq_len": 4096,
+        "n_gpus": 8,
+        "vllm_config": {
+          "speculative_config": {
+            "method": "dflash",
+            "num_speculative_tokens": 15
+          }
+        }
+      },
+      "job_type": "sampling",
+      "model_name": "Qwen/Qwen3.6-35B-A3B",
+      "source_models": [
+        {
+          "role": "primary",
+          "source_job_id": "TRAINING_JOB_ID",
+          "checkpoint_id": "cp_000100"
+        },
+        {
+          "role": "draft",
+          "external_stage_path": "@MY_DB.MY_SCHEMA.MODEL_IMPORT/dflash-draft"
+        }
+      ]
+    }
+  ]
+}

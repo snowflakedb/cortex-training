@@ -648,7 +648,9 @@ current image). The one exception is the job's status history, last below.
 - `vllm_config.max_model_len` follows `max_seq_len`: change both together.
 - A sub-job started from external weights has
   `source_checkpoint_info.external_stage_path` `null`: the job record does not
-  say which weights, so set it before you submit.
+  say which weights, so set it before you submit. For a job created with
+  `source_models`, each entry is preserved (external entries get
+  `"external_stage_path": null`) and `source_checkpoint_info` is `null`.
 - For a record without `hardware` (the service could not read the job's
   details), `get` fails and prints nothing; `get --raw` still prints the record.
 - When the job's record has a `status_history`, the body has it too. It is not

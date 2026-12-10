@@ -223,7 +223,11 @@ client.wait_for_job(job_id)
 ```
 
 To initialize a sampling job instead, pass the same `source_checkpoint_info`
-dictionary to `SubJobConfig.sampling_job(...)`. In a job with both a training
+dictionary to `SubJobConfig.sampling_job(...)`. On accounts with
+`source_models` enabled, you can also pass external weights (including paired
+`primary` and `draft` sources) through `source_models`; see
+[Load Multiple Source Models (`source_models`)](../inference/source-models.md).
+In a job with both a training
 and a sampling sub-job, set it on each sub-job that should start from the
 imported weights; afterwards, [weight sync](../../reference/cli.md#sync-training-weights)
 and [weights-only checkpoints](../inference/serve-checkpoint.md) work as they do
