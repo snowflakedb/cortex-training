@@ -1,9 +1,11 @@
 """CaPtain robot-agent SFT entrypoint for the shared SFT runner."""
 
+import logging
 from typing import Any
 
 import chz
 from recipes.sft_quickstart.captain.task import CaptainTask
+from recipes.sft_quickstart.runner import job_body
 from recipes.sft_quickstart.runner import train
 
 
@@ -55,6 +57,9 @@ class Config:
     # "server" sends each image's file bytes for the training job to preprocess; "client"
     # sends the processor's pixel tensors (hundreds of MB a row for this data).
     media_preprocessing: str = "server"
+    # Encode every row the run uses before creating the job, so a row CaPtain rejects (such as
+    # one over max_seq_len) fails up front rather than at its step. Takes a while on the full mix.
+    preflight: bool = False
 
     debug_image_tag: str | None = None
     enable_thinking: bool = False
@@ -79,6 +84,14 @@ def main(config: Config) -> dict[str, Any]:
         mask_seed=config.mask_seed,
         media_preprocessing=config.media_preprocessing,
     )
+    if config.preflight:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+        training = next(
+            sub["training_config"] for sub in job_body(config)["sub_job_configs"] if sub.get("job_type") == "training"
+        )
+        task.preflight(
+            n_train=config.max_steps * int(training["train_batch_size"]), max_seq_len=int(training["max_seq_len"])
+        )
     return train(config, task)
 
 

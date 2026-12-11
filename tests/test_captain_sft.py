@@ -242,7 +242,7 @@ class TestConstantNormalizer:
         with pytest.raises(ValueError, match="positive"):
             runner.per_step_normalized(context, 0.0)
 
-    def _train(self, monkeypatch, *, loss_tokens_per_step, metrics):
+    def _train(self, monkeypatch, *, loss_tokens_per_step, metrics, client=None, **settings):
         runner = _runner()
         import datasets
 
@@ -264,7 +264,7 @@ class TestConstantNormalizer:
             "build_renderer",
             lambda *args, **kwargs: (SimpleNamespace(pad_token_id=PAD), None, "fake"),
         )
-        monkeypatch.setattr(runner, "make_client", lambda *args, **kwargs: object())
+        monkeypatch.setattr(runner, "make_client", lambda *args, **kwargs: client or object())
         monkeypatch.setattr(runner, "running_job", running_job)
         monkeypatch.setattr(
             runner,
@@ -311,9 +311,47 @@ class TestConstantNormalizer:
             enable_thinking=False,
             renderer_name=None,
             loss_tokens_per_step=loss_tokens_per_step,
+            **settings,
         )
         runner.train(config, task)
         return calls, logged
+
+    def test_a_zero_constant_is_refused_rather_than_ignored(self, monkeypatch):
+        def no_client(*args, **kwargs):
+            raise AssertionError("the job must not start")
+
+        with pytest.raises(ValueError, match="positive"):
+            self._train(monkeypatch, loss_tokens_per_step=0, metrics={}, client=SimpleNamespace(get_job=no_client))
+
+    @staticmethod
+    def _job(training_config):
+        return {"sub_jobs": [{"job_type": "training", "training_config": training_config}]}
+
+    def test_a_running_job_that_dropped_freeze_vision_stops_before_training(self, monkeypatch):
+        client = SimpleNamespace(get_job=lambda job_id: self._job({"max_seq_len": 64}))
+
+        with pytest.raises(RuntimeError, match="freeze_vision"):
+            self._train(monkeypatch, loss_tokens_per_step=None, metrics={}, client=client, freeze_vision=True)
+
+    def test_a_running_job_that_kept_freeze_vision_trains(self, monkeypatch):
+        client = SimpleNamespace(get_job=lambda job_id: self._job({"freeze_vision": True}))
+
+        calls, _ = self._train(monkeypatch, loss_tokens_per_step=None, metrics={}, client=client, freeze_vision=True)
+
+        assert len(calls) == 1
+
+
+def test_freeze_vision_dropped_reads_the_training_sub_job():
+    runner = _runner()
+
+    def job(*subs):
+        return {"sub_jobs": list(subs)}
+
+    sampling = {"job_type": "sampling", "inference_config": {}}
+    assert runner.freeze_vision_dropped(job(sampling, {"job_type": "training", "training_config": {}}))
+    assert runner.freeze_vision_dropped(job({"job_type": "training", "training_config": None}))
+    assert not runner.freeze_vision_dropped(job({"job_type": "training", "training_config": {"freeze_vision": True}}))
+    assert not runner.freeze_vision_dropped(job(sampling))
 
     def test_a_constant_sends_weighted_cross_entropy(self, monkeypatch):
         calls, logged = self._train(
@@ -462,6 +500,24 @@ class TestCaptainTask:
         task = _task(tmp_path, _FakeSource([{}, {}, {}], None))
 
         assert task.load_dataset(n_train=7)["index"] == [0, 1, 2, 0, 1, 2, 0]
+
+    def test_preflight_lists_every_row_captain_rejects(self, tmp_path):
+        class Source(_FakeSource):
+            def __getitem__(self, index):
+                if index in (1, 3):
+                    raise ValueError(f"row {index} is {100 + index} tokens, exceeding --max-length={self.max_length}")
+                return _item(0)
+
+        source = Source([{}] * 5, None)
+        task = _task(tmp_path, source)
+
+        with pytest.raises(ValueError, match=r"2 of 4 rows") as error:
+            task.preflight(n_train=4, max_seq_len=64)
+
+        assert "row 1: row 1 is 101 tokens" in str(error.value)
+        assert "row 3:" in str(error.value)
+        assert source.max_length == 64
+        task.preflight(n_train=1, max_seq_len=64)
 
     def test_a_row_carries_its_weighted_labels_and_image_files(self, tmp_path):
         pytest.importorskip("PIL")

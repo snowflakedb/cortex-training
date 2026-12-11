@@ -2287,6 +2287,15 @@ planner that sizes a cap from the expert count, sequence length, MoE layer
 count, and top-k; see
 [Router-replay capacity planning](../../recipes/rl_quickstart/README.md#router-replay-capacity-planning).
 
+`training_config.freeze_vision` (`extra_training["freeze_vision"]`): `true`
+asks the trainer to load a vision-language model's vision tower frozen, so
+only the language model trains. Omitted or `false` trains every parameter.
+Only server versions whose trainer supports it apply it. Older versions
+ignore the field without an error and train the vision tower too. On service
+versions that report a running job's effective config, a training
+`training_config` without `freeze_vision` in the job record means it was not
+applied; a record that echoes the submitted config cannot confirm it either way.
+
 `extra_training["model_provider"] = "dflash2"` trains a DFlash2
 speculative-decoding draft against a frozen target. Its options and rules are in
 [section 8.6](#86-dflash2-draft-training-and-serving).

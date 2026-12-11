@@ -35,7 +35,7 @@ part of this repository.
 | Need | How |
 |---|---|
 | Many images per row | Each `TrainSequence` carries a `RowMedia` with all of the row's images; `media_batch_inputs` sends them with one `image_row_ids` entry per image ([REST API 10.6](../../../docs/reference/rest-api.md#106-media-in-training-batches)) |
-| Image preprocessing | `media_preprocessing=server` (default) sends each image file's bytes as `image_bytes`; the training job runs vLLM's processor on them with `media_processing` `{}`. `client` sends the Hugging Face processor's float32 `pixel_values`, up to about 225 MB per row for this data |
+| Image preprocessing | `media_preprocessing=server` (default) sends each image file's bytes as `image_bytes`; the training job runs vLLM's processor on them with its default settings. `client` sends the Hugging Face processor's float32 `pixel_values`, up to about 225 MB per row for this data |
 | CaPtain's constant normalizer | `loss_tokens_per_step=C` trains on `weighted_cross_entropy` with `logprob_weights_shifted = loss_mask / C`, so each step's loss is `sum(weight * NLL) / C` however the server splits the rows |
 | CaPtain's untied `lm_head` | `external_stage_path=` starts the job from your upload of the untied base ([external weights](../../../docs/guides/training/external-weights.md)) |
 
@@ -96,10 +96,11 @@ GPUs, with CaPtain's batch and length, and `numerics.fp32_parity` off
 |---|---|---|
 | `captain_repo=`, `data=`, `image_root=` | required, required, none | The CaPtain checkout, the JSONL rows, and the directory their image paths are relative to |
 | `external_stage_path=` | none | Start from these weights instead of the catalog model's |
-| `freeze_vision=` | `false` | Send `training_config.freeze_vision: true`, CaPtain's frozen vision tower. Needs a server version whose trainer supports it; otherwise the vision tower trains too |
+| `freeze_vision=` | `false` | Send `training_config.freeze_vision: true`, CaPtain's frozen vision tower ([REST API](../../../docs/reference/rest-api.md)). Needs a server version whose trainer supports it; otherwise the vision tower trains too. The run stops before its first step if the running job's record shows the field was dropped; a record that echoes the submitted config cannot confirm it, so check the job's logs |
 | `train_batch_size=`, `max_steps=` | 16, 2292 | Rows per step; 2,292 steps is 1.5 epochs of the full mix |
 | `lr=`, `lr_schedule=`, `warmup_ratio=` | `1e-5`, `cosine`, `0.013` | 30 warmup steps of 2,292, then cosine to 0 |
-| `max_seq_len=` | 66048 | A few rows encode slightly past 65,536 tokens; a longer row stops the run rather than being truncated |
+| `max_seq_len=` | 66048 | A few rows encode slightly past 65,536 tokens; a longer row stops the run at its step rather than being truncated |
+| `preflight=` | `false` | Encode every row the run uses before creating the job and fail listing the rows CaPtain rejects, such as ones over `max_seq_len`. Slow on the full mix |
 | `loss_tokens_per_step=` | 13205.9 | CaPtain's `C`; `None` trains on each step's token-weighted mean |
 | `qa_loss_weight=`, `mask_text_hints=`, `mask_seed=` | 0.5, 0.2, 0 | CaPtain's per-token weight of QA rows, text-hint mask probability and its seed |
 | `processor=` | `model` | The Hugging Face processor that renders the rows |
@@ -121,8 +122,7 @@ GPUs, with CaPtain's batch and length, and `numerics.fp32_parity` off
 With server preprocessing, the HF processor still renders each row on the
 client for its placeholder tokens; the training job refuses a row whose
 placeholder count is not vLLM's expansion of its images. Both resize with the
-model's `preprocessor_config.json`, so the counts agree unless
-`media_processing` changes the resize settings.
+model's `preprocessor_config.json`, so the counts agree.
 
 Each step logs `train_loss` (`sum(weight * NLL) / C`, CaPtain's logged loss)
 and `train_nll` (the token-weighted mean). The heaviest step of the full mix

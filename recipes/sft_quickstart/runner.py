@@ -84,8 +84,8 @@ def job_body(config: Config) -> dict:
 
     A config with ``external_stage_path`` starts the training sub-job from the weights at that
     stage path (see docs/guides/training/external-weights.md), also with ``job_config=``. One
-    with ``freeze_vision`` set sends ``training_config.freeze_vision``, for a server whose
-    trainer loads the vision tower frozen when asked.
+    with ``freeze_vision`` set sends ``training_config.freeze_vision`` (docs/reference/rest-api.md),
+    for a server whose trainer loads the vision tower frozen when asked.
     """
     body = build_job(
         "training",
@@ -112,6 +112,19 @@ def job_body(config: Config) -> dict:
         if freeze_vision:
             sub.setdefault("training_config", {})["freeze_vision"] = True
     return body
+
+
+def freeze_vision_dropped(job: dict) -> bool:
+    """Whether a running job's record shows a training sub-job config without ``freeze_vision``.
+
+    Once a job runs, service versions that report it list each sub-job's effective config, without
+    the keys the service did not use; the others echo the submitted config, which keeps the field.
+    So a missing field means it was not applied, and a present one does not prove it was.
+    """
+    for sub in job.get("sub_jobs") or ():
+        if sub.get("job_type") == "training":
+            return not (sub.get("training_config") or {}).get("freeze_vision")
+    return False
 
 
 def _example_overrides(config: Config) -> list[Path]:
@@ -160,14 +173,17 @@ def batch_media_processing(config: Config, kwargs: dict[str, Any]) -> dict | Non
     """The frame's ``media_processing`` for a batch with encoded media, else None.
 
     A supervised job has no sampling sub-job to copy media settings from, so they come from
-    ``config.media_processing``; ``{}`` (the default) is vLLM's defaults.
+    ``config.media_processing`` when the example's config defines one; ``{}`` (no example
+    defines one yet) is vLLM's defaults.
     """
     if not encoded_media_batch(kwargs):
         return None
     return dict(getattr(config, "media_processing", None) or {})
 
 
-def per_step_normalized(context: dict[str, torch.Tensor], tokens_per_step: float) -> dict[str, torch.Tensor]:
+def per_step_normalized(
+    context: dict[str, torch.Tensor], tokens_per_step: float
+) -> dict[str, torch.Tensor]:
     """``context`` for ``weighted_cross_entropy`` so that the step's loss is ``sum(loss_mask * NLL) / tokens_per_step``.
 
     The server sums ``weight * NLL`` over the whole request without normalizing, however it
@@ -175,13 +191,22 @@ def per_step_normalized(context: dict[str, torch.Tensor], tokens_per_step: float
     divides every step by the same token count instead of by that step's own.
     """
     if not tokens_per_step > 0:
-        raise ValueError(f"loss_tokens_per_step must be positive, got {tokens_per_step!r}")
-    return {**context, "logprob_weights_shifted": context["loss_mask"] / float(tokens_per_step)}
+        raise ValueError(
+            f"loss_tokens_per_step must be positive, got {tokens_per_step!r}"
+        )
+    return {
+        **context,
+        "logprob_weights_shifted": context["loss_mask"] / float(tokens_per_step),
+    }
 
 
-def lr_multiplier(step: int, total_steps: int, *, schedule: str = "linear", warmup_ratio: float = 0.0) -> float:
+def lr_multiplier(
+    step: int, total_steps: int, *, schedule: str = "linear", warmup_ratio: float = 0.0
+) -> float:
     if schedule not in ("linear", "cosine", "constant"):
-        raise ValueError(f"lr_schedule must be linear, cosine, or constant, got {schedule!r}")
+        raise ValueError(
+            f"lr_schedule must be linear, cosine, or constant, got {schedule!r}"
+        )
     warmup_steps = math.ceil(warmup_ratio * total_steps)
     if step < warmup_steps:
         return (step + 1) / warmup_steps
@@ -239,7 +264,9 @@ def heldout_nll(
 def train(config: Config, task: Task) -> dict[str, Any]:
     # setup_logging replaces these handlers once the job runs; until then this
     # keeps the created job id in the log, so an interrupted start can be cancelled.
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
     if config.debug_image_tag:
         os.environ[DEBUG_OPTIONS_ENV] = "1"
         logger.info("Using debug image_tag=%s", config.debug_image_tag)
@@ -254,6 +281,7 @@ def train(config: Config, task: Task) -> dict[str, Any]:
         {},
     )
     training = training_sub.get("training_config") or {}
+    freeze_vision = bool(training.get("freeze_vision"))
     batch_size = int(training.get("train_batch_size"))
     max_seq_len = int(training.get("max_seq_len"))
     learning_rate = float((training.get("optimizer") or {}).get("lr"))
@@ -291,7 +319,9 @@ def train(config: Config, task: Task) -> dict[str, Any]:
 
     eval_every = int(getattr(config, "eval_every", 0))
     load_eval_dataset = getattr(task, "load_eval_dataset", None)
-    eval_dataset = load_eval_dataset() if eval_every > 0 and callable(load_eval_dataset) else None
+    eval_dataset = (
+        load_eval_dataset() if eval_every > 0 and callable(load_eval_dataset) else None
+    )
     eval_sequences = []
     if eval_dataset is not None:
         n_eval = len(eval_dataset) - len(eval_dataset) % batch_size
@@ -302,13 +332,21 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                 batch_size,
             )
         eval_sequences = [
-            task.build_sequence(row, renderer, max_seq_len=max_seq_len) for row in eval_dataset.select(range(n_eval))
+            task.build_sequence(row, renderer, max_seq_len=max_seq_len)
+            for row in eval_dataset.select(range(n_eval))
         ]
         if eval_sequences:
-            logger.info("valid_nll on %d held-out examples every %d steps", n_eval, eval_every)
+            logger.info(
+                "valid_nll on %d held-out examples every %d steps", n_eval, eval_every
+            )
 
     # Set, every step's loss is sum(loss_mask * NLL) / loss_tokens_per_step; unset, the token-weighted mean.
     tokens_per_step = getattr(config, "loss_tokens_per_step", None)
+    weighted = tokens_per_step is not None
+    if weighted and not tokens_per_step > 0:
+        raise ValueError(
+            f"loss_tokens_per_step must be positive, got {tokens_per_step!r}"
+        )
 
     client = make_client(config.config, config.connection)
     connection_args = example_connection_args(config.config, config.connection)
@@ -329,6 +367,16 @@ def train(config: Config, task: Task) -> dict[str, Any]:
         return {"valid_nll": valid_nll, "time_valid": time.time() - eval_start}
 
     with running_job(client, body, job_id=config.job_id) as job_id:
+        if freeze_vision:
+            if freeze_vision_dropped(client.get_job(job_id)):
+                raise RuntimeError(
+                    "the running job's training config has no freeze_vision: this service version ignores it and"
+                    " would train the vision tower too"
+                )
+            logger.warning(
+                "freeze_vision sent; a service version that echoes the submitted config cannot confirm it was"
+                " applied, so check the trainer's frozen-parameter count in the job's logs"
+            )
         ml_logger = setup_logging(config, client=client, job_id=job_id)
         for step in range(total_steps):
             metrics: dict[str, float] = {}
@@ -362,7 +410,7 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                 pad_to_max_seq_len=config.pad_to_max_length,
             )
             loss_weight_sum = float(context["loss_mask"].sum())
-            if tokens_per_step:
+            if weighted:
                 context = per_step_normalized(context, tokens_per_step)
             fwd_bwd_result, step_result = forward_backward_step(
                 client,
@@ -371,15 +419,19 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                 context=context,
                 learning_rate=current_lr,
                 processing=(
-                    weighted_cross_entropy_processing() if tokens_per_step else causal_cross_entropy_processing()
+                    weighted_cross_entropy_processing()
+                    if weighted
+                    else causal_cross_entropy_processing()
                 ),
                 media_processing=batch_media_processing(config, kwargs),
             )
 
             step_metrics = fwd_bwd_result.get("metrics") or {}
-            if tokens_per_step:
+            if weighted:
                 if "weighted_cross_entropy_objective_sum" not in step_metrics:
-                    raise RuntimeError("the weighted_cross_entropy result has no weighted_cross_entropy_objective_sum")
+                    raise RuntimeError(
+                        "the weighted_cross_entropy result has no weighted_cross_entropy_objective_sum"
+                    )
                 # sum(loss_mask * NLL) / tokens_per_step, the loss the step trained on.
                 objective = float(step_metrics["weighted_cross_entropy_objective_sum"])
                 metrics["train_loss"] = objective
@@ -409,7 +461,9 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                 job_id=job_id,
                 saved=saved,
             )
-            checkpoint_id = str(saved["weights-only"].get("checkpoint_id") or "").strip()
+            checkpoint_id = str(
+                saved["weights-only"].get("checkpoint_id") or ""
+            ).strip()
             if checkpoint_id:
                 logger.info(
                     "Evaluate this weights-only checkpoint with:\n  %s",
@@ -419,7 +473,9 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                         checkpoint_id=checkpoint_id,
                         job_args=inference_job_args(
                             body,
-                            context=config.context if config.job_config is None else None,
+                            context=config.context
+                            if config.job_config is None
+                            else None,
                         ),
                     ),
                 )
@@ -442,4 +498,7 @@ def train(config: Config, task: Task) -> dict[str, Any]:
 
     ml_logger.close()
     logger.info("Training completed")
-    return {"job_id": job_id, "checkpoint_id": saved["weights-only"].get("checkpoint_id")}
+    return {
+        "job_id": job_id,
+        "checkpoint_id": saved["weights-only"].get("checkpoint_id"),
+    }

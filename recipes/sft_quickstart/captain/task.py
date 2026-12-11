@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import importlib
 import io
+import logging
 import random
 import sys
 from dataclasses import dataclass
@@ -35,6 +36,8 @@ from recipes.utils import MEDIA_PREPROCESSING
 from recipes.utils import RowMedia
 from recipes.utils import TrainSequence
 from recipes.utils import next_token_loss_mask
+
+logger = logging.getLogger(__name__)
 
 CAPTAIN_REPO_URL = "https://github.com/waltstephen/CaPtain"
 CAPTAIN_REVISION = "325342b41ca4049c5541f2c940ab674e2fbe476a"
@@ -123,6 +126,27 @@ class CaptainTask:
         n_rows = len(self.source())
         return datasets.Dataset.from_dict({"index": [index % n_rows for index in range(n_train)]})
 
+    def preflight(self, *, n_train: int, max_seq_len: int) -> None:
+        """Encode every distinct row the first ``n_train`` rows use, and raise listing the ones CaPtain rejects.
+
+        A row longer than ``max_seq_len`` (CaPtain does not truncate) or otherwise malformed would
+        otherwise fail at the step that reaches it, possibly hours into a run.
+        """
+        source = self.source()
+        source.max_length = max_seq_len
+        n_rows = min(n_train, len(source))
+        failures = []
+        for index in range(n_rows):
+            try:
+                source[index]
+            except ValueError as error:
+                failures.append(f"row {index}: {error}")
+            if (index + 1) % 1000 == 0:
+                logger.info("preflight: %d of %d rows encoded", index + 1, n_rows)
+        if failures:
+            raise ValueError(f"{len(failures)} of {n_rows} rows fail to encode:\n" + "\n".join(failures[:20]))
+        logger.info("preflight: all %d rows encode within max_seq_len=%d", n_rows, max_seq_len)
+
     def build_sequence(self, row: dict, renderer: Any, *, max_seq_len: int) -> TrainSequence:
         del renderer  # CaPtain's processor renders the row, images included.
         source = self.source()
@@ -164,7 +188,9 @@ class CaptainTask:
         source = self.source()
         row = source.rows[index]
         if source.mask_p > 0:
-            # The same draw RolloutSFTDataset.__getitem__ makes for this row.
+            # The same draw RolloutSFTDataset.__getitem__ makes for this row, copied from CaPtain's private code at
+            # CAPTAIN_REVISION: the two must change together. row_media's image-count check would not catch a
+            # different set of images of the same size.
             row, _ = self._captain.maybe_mask_row(row, source.mask_p, random.Random(source.mask_seed * 1_000_003 + index))
         root = source.image_root
         paths = [Path(path) for path in row.get("images") or ()]
