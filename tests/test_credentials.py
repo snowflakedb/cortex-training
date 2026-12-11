@@ -416,3 +416,114 @@ def test_a_signing_error_is_a_value_error_without_secrets(connector, tmp_path, m
         with pytest.raises(ValueError, match="couldn't sign a JWT with its key \\(TypeError\\)") as failure:
             creds.endpoint_jwt()
     assert "KEY-PASSPHRASE" not in str(failure.value)
+
+# ─── selected_profile: which profile, without signing in ────────────────────
+
+
+def _save_choice(profile):
+    path = Path(os.environ["SNOWFLAKE_HOME"]) / "cortex-training" / "config.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'{{"profile": "{profile}"}}')
+
+
+def test_selected_profile_follows_the_picker_without_signing_in(connector, monkeypatch):
+    _profiles(KEY_PROFILE + PAT_PROFILE + '[default]\naccount = "ACME"\nuser = "ME"\n')
+    assert credentials.selected_profile() == "default"          # the Snowflake default
+    _save_choice("patprof")
+    assert credentials.selected_profile() == "patprof"          # the one login saved
+    assert credentials.selected_profile("train") == "train"     # passed in wins
+    monkeypatch.setenv("SNOWFLAKE_DEFAULT_CONNECTION_NAME", "train")
+    assert credentials.selected_profile() == "patprof"          # a saved choice beats the default
+    assert connector.logins == []
+
+
+def test_selected_profile_is_none_when_no_profile_exists(connector, monkeypatch):
+    assert credentials.selected_profile() is None
+    monkeypatch.setenv("CORTEX_TRAINING_HOST", "acme.snowflakecomputing.com")
+    monkeypatch.setenv("CORTEX_TRAINING_PAT", SECRET_PAT)
+    assert credentials.selected_profile() is None  # CI: the variables are used instead
+
+
+def test_selected_profile_raises_for_a_profile_set_up_wrong(connector, monkeypatch):
+    _profiles(KEY_PROFILE)
+    with pytest.raises(ValueError, match="'nope' \\(passed in\\) does not exist; known profiles: train"):
+        credentials.selected_profile("nope")
+    _save_choice("gone")
+    with pytest.raises(ValueError, match="'gone' \\(saved in .*config.json\\) does not exist"):
+        credentials.selected_profile()
+    (Path(os.environ["SNOWFLAKE_HOME"]) / "cortex-training" / "config.json").unlink()
+    monkeypatch.setenv("SNOWFLAKE_DEFAULT_CONNECTION_NAME", "missing")
+    with pytest.raises(ValueError, match="default profile 'missing'.*does not exist"):
+        credentials.selected_profile()
+
+
+# ─── The profile follows the client's own resolution ────────────────────────
+
+
+@pytest.fixture
+def client_env(connector, monkeypatch, tmp_path):
+    """Profiles dev (saved by login) and prod, and none of the variables the client reads."""
+    for name in ("CORTEX_TRAINING_CONFIG", "CORTEX_TRAINING_CONNECTION", "CORTEX_TRAINING_BASE_URL",
+                 "SNOWFLAKE_HOST", "SNOWFLAKE_PAT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CORTEX_TRAINING_LOGIN_FILE", str(tmp_path / "no-login.json"))
+    _profiles('[dev]\naccount = "DEV_ACCT"\nuser = "ME"\n\n[prod]\naccount = "PROD_ACCT"\nuser = "ME"\n')
+    _save_choice("dev")
+    return monkeypatch
+
+
+def test_cortex_training_connection_names_the_profile_for_both_functions(client_env, connector, caplog):
+    import cortex_training.cli.commands as cli
+
+    client_env.setenv("CORTEX_TRAINING_CONNECTION", "prod")
+    with caplog.at_level("WARNING"):
+        assert credentials.selected_profile() == "prod"
+    assert "CORTEX_TRAINING_CONNECTION will be deprecated" in caplog.text  # still honored, with its warning
+    with credentials.credential_provider() as creds:
+        assert creds.profile == "prod"
+    assert connector.logins == ["prod"]
+    # The CLI's client resolves the same profile.
+    assert cli._picker_choice(cli.parse_args(["list"])).profile == "prod"
+
+
+def test_an_old_json_config_means_no_profile_and_its_pat(client_env, tmp_path, connector):
+    old = tmp_path / "old.json"
+    old.write_text('{"host": "old_acct.snowflakecomputing.com", "pat": "OLD-PAT", "database": "OLD_DB"}')
+    client_env.setenv("CORTEX_TRAINING_CONFIG", str(old))
+    assert credentials.selected_profile() is None
+    with credentials.credential_provider() as creds:
+        # What the client sends: the file's PAT, to its host and database.
+        assert (creds.kind, creds.profile, creds.host, creds.database) == (
+            "pat", None, "old-acct.snowflakecomputing.com", "OLD_DB")
+    assert connector.logins == []
+
+
+def test_with_nothing_overriding_it_the_saved_profile_is_used(client_env, connector):
+    assert credentials.selected_profile() == "dev"
+    with credentials.credential_provider() as creds:
+        assert creds.profile == "dev"
+    (Path(os.environ["SNOWFLAKE_HOME"]) / "cortex-training" / "config.json").unlink()
+    _profiles('[default]\naccount = "ACME"\nuser = "ME"\n')
+    assert credentials.selected_profile() == "default"
+
+
+def test_with_nothing_set_up_selected_profile_is_none_and_the_provider_raises(client_env):
+    (Path(os.environ["SNOWFLAKE_HOME"]) / "connections.toml").unlink()
+    (Path(os.environ["SNOWFLAKE_HOME"]) / "cortex-training" / "config.json").unlink()
+    assert credentials.selected_profile() is None
+    with pytest.raises(ValueError, match="No Snowflake connection profile is set up"):
+        credentials.credential_provider()
+
+
+def test_endpoint_jwt_uses_the_profile_the_client_would(connector, tmp_path, monkeypatch):
+    # With no connection, the provider (and so its JWT) follows the client: CORTEX_TRAINING_CONNECTION
+    # names the key-pair profile over the one login saved.
+    for name in ("CORTEX_TRAINING_CONFIG", "CORTEX_TRAINING_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CORTEX_TRAINING_LOGIN_FILE", str(tmp_path / "no-login.json"))
+    public_key = _key_pair_profile(tmp_path)
+    _save_choice("patprof")
+    monkeypatch.setenv("CORTEX_TRAINING_CONNECTION", "kp")
+    with credentials.credential_provider() as creds:
+        assert creds.profile == "kp"
+        assert _claims(creds.endpoint_jwt(), public_key)["sub"] == "MYORG-MY_ACCT.ME"
