@@ -46,7 +46,9 @@ def _training():
 
 def test_the_cli_s_rule_tells_a_deployment_apart():
     assert v.is_deployment(_deployment())
-    assert not v.is_deployment(_deployment(cls="PRODUCTION"))  # not one until the CLI's rule says so
+    assert v.is_deployment(_deployment(cls="PRODUCTION"))
+    assert v.deployment_class(_deployment(cls="PRODUCTION")) == "PRODUCTION"
+    assert not v.is_deployment(_deployment(cls="STAGING"))
     assert not v.is_deployment(_sampling())
     assert not v.is_deployment(_training())
     assert not v.is_deployment({"job_id": "1"})  # an old record without sub-jobs stays a job
@@ -145,6 +147,14 @@ def test_a_deployment_s_count_and_sub_job_say_its_status_as_its_row_does():
         screen._current_source, screen._set_waiting = sub_job_id, MagicMock()
         screen._wait_after_error(screen._tail_gen, sub_job_id, "cancelling")
         assert screen._set_waiting.call_args.args[1].endswith(f"once it is {then}")
+
+
+def test_preview_of_a_production_deployment_shows_no_schema_address_or_call_as():
+    """A PRODUCTION deployment is called through an AI Gateway, not the schema route."""
+    facts = dict(v.preview_facts(_deployment(job_id=UUID, cls="PRODUCTION"), NOW, base_url="https://HOST/x/inference/v1"))
+    assert facts["Class"] == "PRODUCTION"
+    assert "Base URL" not in facts
+    assert "Call as" not in facts
 
 
 def test_preview_facts_of_a_deployment():
