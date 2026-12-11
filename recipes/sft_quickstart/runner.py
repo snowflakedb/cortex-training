@@ -181,9 +181,7 @@ def batch_media_processing(config: Config, kwargs: dict[str, Any]) -> dict | Non
     return dict(getattr(config, "media_processing", None) or {})
 
 
-def per_step_normalized(
-    context: dict[str, torch.Tensor], tokens_per_step: float
-) -> dict[str, torch.Tensor]:
+def per_step_normalized(context: dict[str, torch.Tensor], tokens_per_step: float) -> dict[str, torch.Tensor]:
     """``context`` for ``weighted_cross_entropy`` so that the step's loss is ``sum(loss_mask * NLL) / tokens_per_step``.
 
     The server sums ``weight * NLL`` over the whole request without normalizing, however it
@@ -191,22 +189,13 @@ def per_step_normalized(
     divides every step by the same token count instead of by that step's own.
     """
     if not tokens_per_step > 0:
-        raise ValueError(
-            f"loss_tokens_per_step must be positive, got {tokens_per_step!r}"
-        )
-    return {
-        **context,
-        "logprob_weights_shifted": context["loss_mask"] / float(tokens_per_step),
-    }
+        raise ValueError(f"loss_tokens_per_step must be positive, got {tokens_per_step!r}")
+    return {**context, "logprob_weights_shifted": context["loss_mask"] / float(tokens_per_step)}
 
 
-def lr_multiplier(
-    step: int, total_steps: int, *, schedule: str = "linear", warmup_ratio: float = 0.0
-) -> float:
+def lr_multiplier(step: int, total_steps: int, *, schedule: str = "linear", warmup_ratio: float = 0.0) -> float:
     if schedule not in ("linear", "cosine", "constant"):
-        raise ValueError(
-            f"lr_schedule must be linear, cosine, or constant, got {schedule!r}"
-        )
+        raise ValueError(f"lr_schedule must be linear, cosine, or constant, got {schedule!r}")
     warmup_steps = math.ceil(warmup_ratio * total_steps)
     if step < warmup_steps:
         return (step + 1) / warmup_steps
@@ -264,9 +253,7 @@ def heldout_nll(
 def train(config: Config, task: Task) -> dict[str, Any]:
     # setup_logging replaces these handlers once the job runs; until then this
     # keeps the created job id in the log, so an interrupted start can be cancelled.
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
-    )
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if config.debug_image_tag:
         os.environ[DEBUG_OPTIONS_ENV] = "1"
         logger.info("Using debug image_tag=%s", config.debug_image_tag)
@@ -319,9 +306,7 @@ def train(config: Config, task: Task) -> dict[str, Any]:
 
     eval_every = int(getattr(config, "eval_every", 0))
     load_eval_dataset = getattr(task, "load_eval_dataset", None)
-    eval_dataset = (
-        load_eval_dataset() if eval_every > 0 and callable(load_eval_dataset) else None
-    )
+    eval_dataset = load_eval_dataset() if eval_every > 0 and callable(load_eval_dataset) else None
     eval_sequences = []
     if eval_dataset is not None:
         n_eval = len(eval_dataset) - len(eval_dataset) % batch_size
@@ -332,21 +317,16 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                 batch_size,
             )
         eval_sequences = [
-            task.build_sequence(row, renderer, max_seq_len=max_seq_len)
-            for row in eval_dataset.select(range(n_eval))
+            task.build_sequence(row, renderer, max_seq_len=max_seq_len) for row in eval_dataset.select(range(n_eval))
         ]
         if eval_sequences:
-            logger.info(
-                "valid_nll on %d held-out examples every %d steps", n_eval, eval_every
-            )
+            logger.info("valid_nll on %d held-out examples every %d steps", n_eval, eval_every)
 
     # Set, every step's loss is sum(loss_mask * NLL) / loss_tokens_per_step; unset, the token-weighted mean.
     tokens_per_step = getattr(config, "loss_tokens_per_step", None)
     weighted = tokens_per_step is not None
     if weighted and not tokens_per_step > 0:
-        raise ValueError(
-            f"loss_tokens_per_step must be positive, got {tokens_per_step!r}"
-        )
+        raise ValueError(f"loss_tokens_per_step must be positive, got {tokens_per_step!r}")
 
     client = make_client(config.config, config.connection)
     connection_args = example_connection_args(config.config, config.connection)
@@ -419,9 +399,7 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                 context=context,
                 learning_rate=current_lr,
                 processing=(
-                    weighted_cross_entropy_processing()
-                    if weighted
-                    else causal_cross_entropy_processing()
+                    weighted_cross_entropy_processing() if weighted else causal_cross_entropy_processing()
                 ),
                 media_processing=batch_media_processing(config, kwargs),
             )
