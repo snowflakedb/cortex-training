@@ -53,9 +53,13 @@ python -m recipes.rl_quickstart.math_grpo.train \
 The job is built as described in
 [How an example builds its job](../README.md#how-an-example-builds-its-job).
 For RL, the model's training and inference files are combined into one job, and
-[`rl/overrides.json`](overrides.json) adds the RL tuning that every model
-shares: optimizer betas `(0.9, 0.95)`, `mb_spec.max_tokens_per_mb` 10240, and
-ZeRO `reduce_scatter`. Edit that file to change these for every run.
+each task declares the override files applied on top through
+`Task.job_overrides(lora=...)` in `runner.py`. Math GRPO applies
+[`rl/overrides.json`](overrides.json), the RL tuning it uses for every model:
+optimizer betas `(0.9, 0.95)`, `mb_spec.max_tokens_per_mb` 10240, and ZeRO
+`reduce_scatter`, plus [`rl/overrides-full.json`](overrides-full.json) for a
+full-parameter run. Edit those files to change these for every Math GRPO run.
+Media GRPO applies none (see [Image and video questions](#image-and-video-questions-cosmos3-nano)).
 
 `job_config=` also takes either file of a catalog pair, such as a model's
 `<hw>-training-<lora|full>.json` under `model-catalog/models/`: a file with only
@@ -80,7 +84,7 @@ unless you pass `job_config=`:
 | Training | `{"enabled": true, "mode": "strict", "max_cache_bytes": 5368709120}` (5 GiB per data-parallel shard) |
 | Sampling | `{"enabled": true, "max_cache_bytes": 21474836480}` (20 GiB per sampling replica) |
 
-Any value you set in `rl/overrides.json` wins. For example, to use different
+Any value set in a task's override files, such as Math GRPO's `rl/overrides.json`, wins. For example, to use different
 caps and best-effort mode:
 
 ```json
@@ -152,3 +156,31 @@ python -m recipes.inference.evaluate \
   source_job_id=TRAINING_JOB_ID checkpoint_id=CHECKPOINT_ID \
   temperature=1.0 max_tokens=MAX_TOKENS
 ```
+
+## Image and video questions (Cosmos3-Nano)
+
+`media_grpo/` runs NVIDIA's Cosmos-Reason1 RL recipe (its `rl.toml`) on the
+same loop: Cosmos3-Nano with a LoRA adapter, 8 rollouts a question, PPO clip
+0.2, no KL term, and the `single_choice` plus `format` reward from cosmos-rl's
+`reward.py`. Each training row is the prompt as the sampler expanded its image
+or video, then the sampled tokens, with the media bytes and the sampling
+sub-job's media settings.
+
+```bash
+python -m recipes.rl_quickstart.media_grpo.train \
+  train_data=data/train.jsonl eval_data=data/test.jsonl eval_every=5
+```
+
+Each JSONL line is one question:
+`{"media": "image" or "video", "path": "<file, relative to the JSONL's folder>", "question": "...", "options": {"A": "...", "B": "..."}, "answer": "A"}`.
+Images are PNG and videos MP4; their bytes are sent as they are.
+
+The job is the catalog's Cosmos3-Nano files as they are: `rl/overrides.json`
+and `rl/overrides-full.json` are Math GRPO's, and this task applies no override
+file. The Cosmos-Reason1 settings above are the entrypoint's defaults.
+
+Each rollout is its own prompt, so a question's image or video goes out once per
+rollout: one generate request carries each file `group_size` times, and a step's
+request `problems_per_batch` × `group_size` files (64 at the defaults). The
+client refuses a generate request over 60 MB, so at the defaults keep each
+file under about 0.9 MB, or lower `problems_per_batch`.

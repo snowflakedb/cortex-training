@@ -665,6 +665,10 @@ class _EmptyTask:
     name = "empty"
     evaluation_name = "none"
 
+    def job_overrides(self, *, lora: bool):
+        # Math GRPO's override files, so the job matches the one runner.job_body builds by default.
+        return _import_example("recipes.rl_quickstart.runner").default_job_overrides(lora)
+
     def load(self, seed: int):
         return type("Dataset", (), {"train": [], "test": None})()
 
@@ -802,6 +806,9 @@ class _RolloutClient(_FakeJobClient):
 class _OneProblemTask:
     name = "one problem"
     evaluation_name = "none"
+
+    def job_overrides(self, *, lora: bool):
+        return _import_example("recipes.rl_quickstart.runner").default_job_overrides(lora)
 
     def load(self, seed: int):
         return type("Dataset", (), {"train": [("problem", "right")], "test": None})()
