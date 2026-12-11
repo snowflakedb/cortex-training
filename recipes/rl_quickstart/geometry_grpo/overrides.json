@@ -1,0 +1,13 @@
+{
+  "_comment": "Geometry3K jobs built from the catalog pack up to 32768 tokens per micro-batch instead of rl/overrides.json's 10240. Under sequence parallelism the trainer refuses an image whose tokens straddle a cut between ranks' windows, and with 10240 a long rollout can leave no cut that no image straddles; without sequence parallelism it packs more rows per call. Applied after rl/overrides.json and rl/overrides-full.json. Skipped with job_config=. See recipes/README.md, \"How a recipe builds its job\", for how this file is merged.",
+  "sub_job_configs": [
+    {
+      "job_type": "training",
+      "training_config": {
+        "mb_spec": {
+          "max_tokens_per_mb": 32768
+        }
+      }
+    }
+  ]
+}
