@@ -84,7 +84,7 @@ prompts with its own tokenizer.
   with prefix caching off. Router replay is disabled, and there are no
   full-parameter training files.
 
-- **Cosmos3 Nano:** LoRA training and inference only, of the reasoner (the
+- **Cosmos3 Nano:** LoRA and full-parameter training and inference, of the reasoner (the
   checkpoint's vision-language model). Training takes image and video rows; the
   adapters sit on the language model's `q_proj`, `k_proj`, `v_proj`, `o_proj`,
   `gate_proj`, `up_proj` and `down_proj`, and the vision tower stays frozen

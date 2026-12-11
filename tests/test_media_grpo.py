@@ -223,12 +223,15 @@ COMPLETIONS = [
 class _FakeService:
     """Answers job, /generate, /fwd-bwd, /step, weight sync and save like the service."""
 
-    def __init__(self):
+    def __init__(self, sampled_suffix: dict[int, list[int]] | None = None):
+        # Extra sampled tokens for the rollout at that index of a /generate call.
+        self.sampled_suffix = sampled_suffix or {}
         self.events: list[str] = []
         self.bodies: list[dict] = []
         self.generates: list[tuple[list, dict]] = []
         self.frames: list[dict] = []
         self.syncs: list[dict] = []
+        self.step_learning_rates: list = []
         self._results: dict[str, dict] = {}
 
     def create_job_from_body(self, body: dict) -> dict:
@@ -262,7 +265,7 @@ class _FakeService:
             results.append(
                 {
                     "text": text,
-                    "token_ids": encode(text) + [IM_END],
+                    "token_ids": encode(text) + self.sampled_suffix.get(index, []) + [IM_END],
                     "prompt_token_ids": expanded,
                     "prompt_len": len(expanded),
                     "finish_reason": "stop",
@@ -277,6 +280,7 @@ class _FakeService:
 
     def step(self, job_id: str, learning_rate=None) -> str:
         self.events.append("step")
+        self.step_learning_rates.append(learning_rate)
         return self._request({"global_steps": 1})
 
     def weight_sync(self, job_id: str, **kwargs) -> str:
@@ -332,7 +336,8 @@ def _assert_each_file_is_sent_once_per_rollout(prompts: list) -> None:
     assert len(frame) > 8 * (len(PNG) + len(MP4))
 
 
-def test_entrypoint_runs_a_lora_grpo_step_on_an_image_and_a_video_question(tmp_path, monkeypatch):
+def _run_entrypoint(tmp_path, monkeypatch, service: _FakeService, **options) -> list[dict]:
+    """Run the entrypoint for one step on an image and a video question against ``service``; the logged metrics."""
     pytest.importorskip("chz")
     transformers = pytest.importorskip("transformers")
     huggingface_hub = pytest.importorskip("huggingface_hub")
@@ -351,7 +356,6 @@ def test_entrypoint_runs_a_lora_grpo_step_on_an_image_and_a_video_question(tmp_p
     config_json = tmp_path / "config.json"
     config_json.write_text(json.dumps({"image_token_id": IMAGE_ID, "video_token_id": VIDEO_ID}))
 
-    service = _FakeService()
     logged: list[dict] = []
     ml_logger = type(
         "Logger", (), {"log_metrics": lambda self, metrics, step=0: logged.append(metrics), "close": lambda self: None}
@@ -372,9 +376,17 @@ def test_entrypoint_runs_a_lora_grpo_step_on_an_image_and_a_video_question(tmp_p
         max_tokens=64,
         eval_every=0,
         log_path=str(tmp_path / "logs"),
+        **options,
     )
-    assert (config.model, config.group_size, config.eps_clip, config.lora) == ("nvidia/Cosmos3-Nano", 8, 0.2, True)
+    assert (config.model, config.group_size, config.eps_clip) == ("nvidia/Cosmos3-Nano", 8, 0.2)
+    assert config.lora == options.get("lora", True)
     entry.main(config)
+    return logged
+
+
+def test_entrypoint_runs_a_lora_grpo_step_on_an_image_and_a_video_question(tmp_path, monkeypatch):
+    service = _FakeService()
+    logged = _run_entrypoint(tmp_path, monkeypatch, service)
 
     (body,) = service.bodies
     assert {sub.get("model_name") for sub in body["sub_job_configs"]} == {"nvidia/Cosmos3-Nano"}
@@ -402,6 +414,51 @@ def test_entrypoint_runs_a_lora_grpo_step_on_an_image_and_a_video_question(tmp_p
     (sync,) = service.syncs
     assert sync["weight_format"] == "lora"
     assert logged and logged[0]["rollouts/trained"] == 16
+    assert logged[0]["rollouts/dropped"] == 0
+
+
+def test_entrypoint_lora_false_trains_every_weight_and_syncs_full_weights(tmp_path, monkeypatch):
+    """lora=false builds one adapter-free job from the catalog's full files and syncs every weight each step."""
+    service = _FakeService()
+    logged = _run_entrypoint(tmp_path, monkeypatch, service, lora=False)
+
+    (body,) = service.bodies
+    subs = {sub["job_type"]: sub for sub in body["sub_job_configs"]}
+    assert set(subs) == {"training", "sampling"}
+    assert {sub["model_name"] for sub in subs.values()} == {"nvidia/Cosmos3-Nano"}
+    assert "peft_config" not in subs["training"]["training_config"]
+    assert "peft_config" not in subs["sampling"]["inference_config"]
+    # The catalog's full-parameter RL rate (h200-training-full.json), not Math GRPO's overrides-full.json rate.
+    _assert_catalog_job_without_math_grpo_overrides(body, lora=False)
+    assert subs["training"]["training_config"]["optimizer"]["lr"] == 1e-06
+    assert service.step_learning_rates == [1e-06]
+    assert logged[0]["optim/lr"] == 1e-06
+    assert service.events == ["generate", "fwd-bwd", "step", "sync", "cancel"]
+    (frame,) = service.frames
+    assert frame["processing"]["loss_fn"] == "grpo"
+    assert frame["kwargs"]["input_ids"].shape[0] == 16
+    (sync,) = service.syncs
+    assert sync["weight_format"] != "lora"
+    assert sync["source_sub_job_id"] == "job-1:training:0"
+    assert sync["target_sub_job_ids"] == ["job-1:sampling:0"]
+    assert logged[0]["rollouts/trained"] == 16
+
+
+def test_entrypoint_drops_rollouts_that_sampled_a_placeholder_token(tmp_path, monkeypatch):
+    """A sampled image or video placeholder id (the row's own kind or the other) drops that rollout, not the run."""
+    service = _FakeService(sampled_suffix={0: [IMAGE_ID], 1: [VIDEO_ID], 9: [VIDEO_ID], 10: [IMAGE_ID]})
+    logged = _run_entrypoint(tmp_path, monkeypatch, service)
+
+    assert service.events == ["generate", "fwd-bwd", "step", "sync", "cancel"]
+    (frame,) = service.frames
+    kwargs = frame["kwargs"]
+    assert kwargs["input_ids"].shape[0] == 12
+    assert frame["processing"]["config"]["global_batch_size"] == 12
+    assert kwargs["image_row_ids"].tolist() == list(range(6))
+    assert kwargs["video_row_ids"].tolist() == list(range(6, 12))
+    assert not bool(((kwargs["mm_token_type_ids"] > 0) & (frame["context"]["loss_mask"] > 0)).any())
+    assert logged[0]["rollouts/trained"] == 12
+    assert logged[0]["rollouts/dropped"] == 4
 
 
 def test_evaluator_refuses_a_result_count_that_does_not_match_the_questions():

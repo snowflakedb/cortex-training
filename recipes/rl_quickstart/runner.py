@@ -149,6 +149,11 @@ class MediaTask(Task, Protocol):
         ``(problem, result, sampled tokens, advantage)`` rollouts."""
         ...
 
+    def keep_rollout(self, rollout: tuple[Any, dict, list[int], float]) -> bool:
+        """False for a rollout the task cannot train on; the runner drops it and counts it in
+        ``rollouts/dropped``."""
+        ...
+
 
 def job_body(config: Config, *, overrides: Sequence[Path] | None = None) -> dict:
     """The RL job: the catalog's training and inference files, ``overrides``
@@ -463,6 +468,17 @@ def train(config: Config, task: Task) -> None:
                         )
                     trained_sample_ids.append(sample_id)
 
+            # A MediaTask drops the rollouts it cannot train on (e.g. a sampled
+            # media placeholder token) before the batch is sized.
+            if media_task:
+                kept = [
+                    (rollout, sample_id)
+                    for rollout, sample_id in zip(rollouts_D, trained_sample_ids)
+                    if task.keep_rollout(rollout)
+                ]
+                metrics["rollouts/dropped"] = len(rollouts_D) - len(kept)
+                rollouts_D = [rollout for rollout, _ in kept]
+                trained_sample_ids = [sample_id for _, sample_id in kept]
             n_trained = len(rollouts_D) if media_task else len(datums_D)
             train_loss = float("nan")
             if n_trained == 0:
