@@ -105,7 +105,7 @@ with credential_provider() as creds:              # or credential_provider("NAME
 ```
 
 `credential_provider(connection=None, *, database=None, schema=None)` picks the
-connection as `from_configs()` does. A profile signs
+connection the client would use, as `selected_profile()` below describes. A profile signs
 in once, through the Snowflake Connector, whatever way it signs in (a PAT, a key
 pair, SSO, a password), and `headers()` returns its session token. Only
 `CORTEX_TRAINING_HOST` and `CORTEX_TRAINING_PAT`, used when no profile exists
@@ -127,11 +127,16 @@ The provider has `host` (the form HTTPS calls use), `base_url`, `database`,
   can't be pickled: call `credential_provider()` in each process.
 - Its `repr()` names the profile and host, never a token, and it logs no token.
   `close()` (or leaving the `with` block) ends the session.
-- `selected_profile(connection=None)` returns the name of the profile
-  `credential_provider()` would sign in with, without signing in: `connection`,
-  else the profile `cortex-training login` saved, else the Snowflake default
-  profile. It's `None` when no profile exists (CI). It reads only local files,
-  and raises a `ValueError` for a profile that doesn't exist.
+- `selected_profile(connection=None)` returns the name of the profile the
+  client would sign in with, without signing in. It follows the client's own
+  rules: `connection`, else `CORTEX_TRAINING_CONNECTION` (deprecated, with its
+  warning), else the profile `cortex-training login` saved, else the Snowflake
+  default profile. It's `None` when the client would use no profile: the CI
+  variables, an old JSON config (`CORTEX_TRAINING_CONFIG`), or nothing set up
+  (where `credential_provider()` raises). It reads only local files, and raises
+  a `ValueError` for a profile that doesn't exist. `credential_provider()` with
+  no `connection` makes the same choice; with an old JSON config or the CI
+  variables, it sends their PAT, as the client does.
 
 ## Client metrics
 
