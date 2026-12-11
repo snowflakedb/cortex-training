@@ -17,6 +17,7 @@ EXAMPLES = REPO_ROOT / "recipes"
 RL_OVERRIDES = EXAMPLES / "rl_quickstart" / "overrides.json"
 SFT_OVERRIDES = EXAMPLES / "sft_quickstart" / "overrides.json"
 DARE_OVERRIDES = EXAMPLES / "sft_quickstart" / "dare" / "overrides.json"
+GEOMETRY_OVERRIDES = EXAMPLES / "rl_quickstart" / "geometry_grpo" / "overrides.json"
 
 # Each runnable recipe and the folder that holds its entry point, task,
 # metadata and data.
@@ -457,6 +458,7 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
         inference,
         distillation_overrides,
         DARE_OVERRIDES,
+        GEOMETRY_OVERRIDES,
         dflash2_overrides,
     }
 
@@ -464,13 +466,17 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
         data = json.loads(path.read_text())
         assert set(data) == {"_comment"} and isinstance(data["_comment"], str) and data["_comment"]
 
-    for path in (RL_OVERRIDES, distillation_overrides, DARE_OVERRIDES, dflash2_overrides):
+    for path in (RL_OVERRIDES, distillation_overrides, DARE_OVERRIDES, GEOMETRY_OVERRIDES, dflash2_overrides):
         assert isinstance(json.loads(path.read_text()).get("_comment"), str)
 
     dare = json.loads(DARE_OVERRIDES.read_text())
     ds_batch_fields = {"train_batch_size": None, "train_micro_batch_size_per_gpu": None, "gradient_accumulation_steps": None}
     assert dare["sub_job_configs"] == [
         {"job_type": "training", "training_config": {"n_gpus": 8, "ds_config": ds_batch_fields}}
+    ]
+    geometry = json.loads(GEOMETRY_OVERRIDES.read_text())
+    assert geometry["sub_job_configs"] == [
+        {"job_type": "training", "training_config": {"mb_spec": {"max_tokens_per_mb": 32768}}}
     ]
 
     override = json.loads(RL_OVERRIDES.read_text())

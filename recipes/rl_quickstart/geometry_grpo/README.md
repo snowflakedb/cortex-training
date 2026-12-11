@@ -18,20 +18,24 @@ python -m recipes.rl_quickstart.geometry_grpo.train
 ```
 
 The default is Qwen3.6-35B-A3B with LoRA. Pass `model=Qwen/Qwen3.8-27B` for the dense model, and `lora=false` for a
-full-weight run. Each model and mode takes the example's job file:
+full-weight run. The job is built as Math GRPO's is, from the model catalog and
+[`rl/overrides.json`](../overrides.json) (see [How a recipe builds its job](../../README.md#how-a-recipe-builds-its-job)),
+plus this example's [`overrides.json`](overrides.json). On H200, the catalog's standard layouts are:
 
-| Job file | Training GPUs | Sampling GPUs |
+| Model and mode | Training GPUs | Sampling GPUs |
 |---|---|---|
-| [`qwen3.6-35b-a3b-lora.json`](qwen3.6-35b-a3b-lora.json) | 8, EP4 | 8, TP1 |
-| [`qwen3.6-35b-a3b-full.json`](qwen3.6-35b-a3b-full.json) | 8, EP8 and SP4 | 8, TP1 |
-| [`qwen3.8-27b-lora.json`](qwen3.8-27b-lora.json) | 8, SP8 | 8, TP1 |
-| [`qwen3.8-27b-full.json`](qwen3.8-27b-full.json) | 16, SP8 | 8, TP1 |
+| Qwen3.6-35B-A3B, LoRA | 8, EP4 | 8, TP1 |
+| Qwen3.6-35B-A3B, full-weight | 8, EP8 and SP4 | 8, TP1 |
+| Qwen3.8-27B, LoRA | 8, SP8 | 8, TP1 |
+| Qwen3.8-27B, full-weight | 16, SP8 | 8, TP1 |
 
-- Each file is the catalog's standard H200 job for the model and mode, with the Math GRPO overrides. Pass
-  `job_config=` to use another job file; another model's job comes from the catalog.
-- Under sequence parallelism, a file packs up to 32768 tokens per micro-batch (`mb_spec.max_tokens_per_mb`) instead
-  of 10240. The trainer refuses an image whose tokens straddle a cut between ranks' windows, and with 10240 a long
-  rollout can leave no cut that a diagram doesn't straddle.
+- This example's `overrides.json` packs up to 32768 tokens per micro-batch (`mb_spec.max_tokens_per_mb`) instead of
+  10240. Under sequence parallelism, the trainer refuses an image whose tokens straddle a cut between ranks'
+  windows, and with 10240 a long rollout can leave no cut that a diagram doesn't straddle.
+- `hardware=b300` takes the catalog's B300 files, which have no Qwen3.6-35B-A3B LoRA job. A full-weight run on B300
+  also needs [Arctic-Platform#741](https://github.com/Snowflake-AI-Research/Arctic-Platform/pull/741) in the serving
+  image, which `EXAMPLE_IMAGE_TAG` does not have.
+- Pass `job_config=` to use a job file as is, without the catalog or either overrides file.
 - The renderer defaults to `qwen3_5_disable_thinking`, Qwen3.5's chat format without thinking. tinker-cookbook's
   default renderers for these models think, and 1,024 response tokens can't hold that.
 - LoRA leaves the vision tower frozen: the adapters target the language model's projections. A full-weight run
@@ -63,8 +67,9 @@ each, up to 1,024 response tokens.
 
 ## Results
 
-On qa6, on dev images with that media support, each model and mode with this example's job file, 10 steps with an
-eval at steps 0, 5 and 9 on 128 test problems:
+On qa6, on dev images with that media support, each model and mode with the job this example builds on H200 (the
+Qwen3.6-35B-A3B LoRA runs packed 10240 tokens per micro-batch, before this example's `overrides.json`), 10 steps
+with an eval at steps 0, 5 and 9 on 128 test problems:
 
 | Model | Mode | Test accuracy (steps 0, 5, 9) |
 |---|---|---|
@@ -73,10 +78,10 @@ eval at steps 0, 5 and 9 on 128 test problems:
 | Qwen3.6-35B-A3B | LoRA | 0.672, 0.656, 0.719 |
 | Qwen3.6-35B-A3B | full-weight | 0.672, 0.789, 0.852 |
 
-On qa6, on `EXAMPLE_IMAGE_TAG` with the example's defaults, LoRA, 5 steps with an eval at steps 0 and 4 on 64 test
-problems:
+On qa6, on `EXAMPLE_IMAGE_TAG`, LoRA, 5 steps with an eval at steps 0 and 4 on 64 test problems:
 
-| Model | Test accuracy (steps 0, 4) |
-|---|---|
-| Qwen3.8-27B | 0.625, 0.719 |
-| Qwen3.6-35B-A3B | 0.719, 0.719 |
+| Model | Job | Test accuracy (steps 0, 4) |
+|---|---|---|
+| Qwen3.8-27B | the example's defaults | 0.625, 0.719 |
+| Qwen3.6-35B-A3B | the example's defaults, 10240 tokens per micro-batch | 0.719, 0.719 |
+| Qwen3.6-35B-A3B | the example's defaults with its `overrides.json` (32768 tokens per micro-batch) | 0.766, 0.766 |

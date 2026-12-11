@@ -53,41 +53,67 @@ def test_the_reward_scores_the_last_boxed_answer(response, answer, correct, boxe
     assert geometry.score_response(response, answer) == (correct, {"correct": correct, "boxed": boxed})
 
 
-@pytest.mark.parametrize(("model", "lora"), sorted(geometry_train.EXAMPLE_JOBS))
-def test_each_example_job_is_its_models_and_modes_and_fits_an_image_in_a_window(model, lora):
-    body = json.loads(open(geometry_train.EXAMPLE_JOBS[(model, lora)]).read())
+@pytest.fixture
+def catalog_job(monkeypatch):
+    from recipes.rl_quickstart import runner
+
+    monkeypatch.setenv("CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS", "0")
+    return lambda **settings: runner.job_body(geometry_train.Config(**settings))
+
+
+def _training(body: dict) -> dict:
+    return next(sub for sub in body["sub_job_configs"] if sub["job_type"] == "training")["training_config"]
+
+
+@pytest.mark.parametrize("model", geometry_train.EXAMPLE_MODELS)
+@pytest.mark.parametrize("lora", [True, False])
+def test_a_catalog_job_packs_32768_tokens_per_micro_batch(catalog_job, model, lora):
+    body = catalog_job(model=model, lora=lora)
     sub_jobs = {sub["job_type"]: sub for sub in body["sub_job_configs"]}
-    training = sub_jobs["training"]["training_config"]
-    sampling = sub_jobs["sampling"]["inference_config"]
 
     assert {sub["model_name"] for sub in sub_jobs.values()} == {model}
-    assert ("peft_config" in training, "peft_config" in sampling) == (lora, lora)
-    assert sampling["max_seq_len"] <= training["max_seq_len"]
-    assert "vision.modality" not in (training.get("model_options") or {})
-    if training.get("sp_size", 1) > 1:
-        assert training["mb_spec"]["max_tokens_per_mb"] >= 32768
+    assert ("peft_config" in sub_jobs["training"]["training_config"]) == lora
+    assert _training(body)["mb_spec"]["max_tokens_per_mb"] == 32768
 
 
-LORA_JOB = geometry_train.EXAMPLE_JOBS[(geometry_train.QWEN3_6_35B_A3B, True)]
+def test_the_catalog_sets_the_layout(catalog_job):
+    dense = _training(catalog_job(model=geometry_train.QWEN3_8_27B, lora=False))
+    moe = _training(catalog_job(model=geometry_train.QWEN3_6_35B_A3B, lora=False))
+
+    assert (dense["n_gpus"], dense["sp_size"]) == (16, 8)
+    assert (moe["n_gpus"], moe["ep_size"], moe["sp_size"]) == (8, 8, 4)
+
+
+def test_a_b300_job_takes_the_catalog_s_b300_files(catalog_job):
+    body = catalog_job(model=geometry_train.QWEN3_8_27B, lora=True, hardware="b300")
+
+    assert body["hardware"] == "B300"
+    assert _training(body)["attn_implementation"] == "flash_attention_4"
+    assert _training(body)["mb_spec"]["max_tokens_per_mb"] == 32768
+
+
+def test_a_job_config_skips_the_examples_overrides(catalog_job, tmp_path):
+    lora = catalog_job(model=geometry_train.QWEN3_6_35B_A3B, lora=True)
+    _training(lora)["mb_spec"]["max_tokens_per_mb"] = 10240
+    path = tmp_path / "job.json"
+    path.write_text(json.dumps({key: value for key, value in lora.items() if key != "debug"}))
+
+    assert _training(catalog_job(job_config=str(path)))["mb_spec"]["max_tokens_per_mb"] == 10240
+
+
 RENDERER = geometry_train.EXAMPLE_RENDERER
 
 
 @pytest.mark.parametrize(
-    ("overrides", "job_config", "renderer_name"),
+    ("overrides", "renderer_name"),
     [
-        ({}, LORA_JOB, RENDERER),
-        ({"job_config": "mine.json"}, "mine.json", RENDERER),
-        ({"renderer_name": "qwen3_5"}, LORA_JOB, "qwen3_5"),
-        ({"job_id": "job-1"}, None, RENDERER),
-        (
-            {"model": geometry_train.QWEN3_8_27B, "lora": False},
-            geometry_train.EXAMPLE_JOBS[(geometry_train.QWEN3_8_27B, False)],
-            RENDERER,
-        ),
-        ({"model": "Qwen/Qwen3-VL-8B-Instruct"}, None, None),
+        ({}, RENDERER),
+        ({"renderer_name": "qwen3_5"}, "qwen3_5"),
+        ({"model": geometry_train.QWEN3_8_27B, "lora": False}, RENDERER),
+        ({"model": "Qwen/Qwen3-VL-8B-Instruct"}, None),
     ],
 )
-def test_example_models_take_the_examples_job_and_renderer(monkeypatch, overrides, job_config, renderer_name):
+def test_example_models_take_the_examples_renderer(monkeypatch, overrides, renderer_name):
     seen = []
     monkeypatch.setattr(geometry_train, "GeometryTask", lambda **kwargs: SimpleNamespace(**kwargs))
     monkeypatch.setattr(geometry_train, "train", lambda config, task: seen.append((config, task)))
@@ -95,15 +121,12 @@ def test_example_models_take_the_examples_job_and_renderer(monkeypatch, override
     geometry_train.main(geometry_train.Config(**overrides))
 
     [(config, task)] = seen
-    assert (config.job_config, config.renderer_name) == (job_config, renderer_name)
+    assert (config.job_config, config.renderer_name) == (None, renderer_name)
     assert task.model == config.model
 
 
-def test_a_default_run_takes_the_examples_release_image(monkeypatch):
-    from recipes.rl_quickstart import runner
-
-    monkeypatch.setenv("CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS", "0")
-    body = runner.job_body(geometry_train.Config(job_config=LORA_JOB))
+def test_a_default_run_takes_the_examples_release_image(catalog_job):
+    body = catalog_job()
 
     assert body["debug"] == {"job": {"image_tag": geometry_train.EXAMPLE_IMAGE_TAG}}
     assert geometry_train.EXAMPLE_IMAGE_TAG.startswith("release_")

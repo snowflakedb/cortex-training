@@ -112,8 +112,9 @@ overriding the one before:
    kind and mode (see the [catalog layout](../model-catalog/README.md#layout)).
    An RL job combines the training and inference files.
 2. **The recipe's `overrides.json`:** applies to every catalog-built run of
-   that recipe. An SFT task folder can add its own, applied after
-   `sft_quickstart/overrides.json`: `sft_quickstart/dare/overrides.json` trains DARE on 8 GPUs.
+   that recipe. An SFT or RL task folder can add its own, applied after the
+   recipe's: `sft_quickstart/dare/overrides.json` trains DARE on 8 GPUs, and
+   `rl_quickstart/geometry_grpo/overrides.json` packs Geometry3K's micro-batches up to 32768 tokens.
 3. **Command line:** `lr=`, `train_batch_size=`, `max_seq_len=`. When you leave
    them out, the values from the layers below stay.
 
