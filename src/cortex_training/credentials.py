@@ -48,7 +48,7 @@ from cortex_training.client.auth import credentials_rejected_hint
 from cortex_training.client.auth import rest_host
 from cortex_training.client.errors import is_auth_expired
 
-__all__ = ["CredentialProvider", "PatRejectedError", "credential_provider", "is_auth_expired"]
+__all__ = ["CredentialProvider", "PatRejectedError", "credential_provider", "is_auth_expired", "selected_profile"]
 
 logger = logging.getLogger(__name__)
 
@@ -205,6 +205,33 @@ class CredentialProvider:
     __str__ = __repr__
 
 
+def selected_profile(connection: str | None = None) -> str | None:
+    """The Snowflake connection profile the client would sign in with, without signing in.
+
+    It follows the client's own resolution (as :meth:`CortexTrainingClient.from_configs`
+    and the recipes resolve): ``connection``, else ``CORTEX_TRAINING_CONNECTION``
+    (deprecated, with its warning), else, unless an old JSON config or complete
+    direct credentials are in effect, the profile ``cortex-training login``
+    saved, else the Snowflake default profile. Reads only local files.
+
+    Args:
+        connection: A profile name to check, or None to use the one the client would.
+
+    Returns:
+        The profile's name. None when the client would use no profile: the CI
+        variables (``CORTEX_TRAINING_HOST`` and ``CORTEX_TRAINING_PAT``), an old
+        JSON config (``CORTEX_TRAINING_CONFIG``), or nothing set up at all, where
+        :func:`credential_provider` would raise.
+
+    Raises:
+        ValueError: The profile named, saved, or set as the default doesn't
+            exist, or a profile file, config.json, or an old JSON config can't be read.
+    """
+    from cortex_training.connection import _client_choice
+
+    return _client_choice(connection).profile
+
+
 def credential_provider(
     connection: str | None = None,
     *,
@@ -213,13 +240,28 @@ def credential_provider(
 ) -> CredentialProvider:
     """A provider for the connection :meth:`CortexTrainingClient.from_configs` would use.
 
-    The profile is ``connection``, else the one ``cortex-training login`` saved,
-    else the Snowflake default profile; with no profile at all,
-    ``CORTEX_TRAINING_HOST`` + ``CORTEX_TRAINING_PAT``. The database and schema
-    follow ``from_configs()``. A profile signs in here, once.
+    The connection is the one the client would use (see :func:`selected_profile`):
+    ``connection``, else ``CORTEX_TRAINING_CONNECTION``, else the profile
+    ``cortex-training login`` saved, else the Snowflake default profile. With no
+    profile, the PAT the client would send: the CI variables, or an old JSON
+    config. The database and schema follow ``from_configs()``. A profile signs
+    in here, once.
     """
     from cortex_training import _picker
+    from cortex_training.connection import _client_choice
 
+    if connection is None:
+        choice = _client_choice(None, database=database, schema=schema)
+        if choice.base_url:
+            raise ValueError(f"{choice.source} is a local or mock server, which needs no credential provider")
+        if choice.profile is None and choice.pat:
+            # An old JSON config, or the CI variables while a profile exists: what the client sends.
+            host = rest_host(_picker.normalize_host(choice.host, choice.source))
+            return CredentialProvider(
+                _Pat(choice.pat), host=host, base_url=f"https://{host}",
+                database=choice.database, schema=choice.schema, profile=None,
+            )
+        connection = choice.profile
     resolution = _picker.resolve(connection=connection, database=database, schema=schema)
     logger.info("Cortex Training target: %s", resolution.describe())
     if resolution.profile is None:
