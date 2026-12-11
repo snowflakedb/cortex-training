@@ -167,7 +167,12 @@ class FakeClient:
     def poll_request(self, job_id, request_id):
         self.polled_request = (job_id, request_id)
         if request_id == "req-generate-1":
-            return {"responses": [{"text": "MoE routing sends tokens to experts."}]}
+            return {
+                "results": [
+                    {"text": " A first response.\nWith two lines.", "token_ids": [101, 102]},
+                    {"text": "A second response.", "token_ids": [103]},
+                ],
+            }
         if request_id == "req-weight-sync-1":
             return {"synced": True}
         if request_id == "req-load-1":
@@ -565,6 +570,100 @@ def test_submit_dry_run_does_not_require_connection(tmp_path, monkeypatch):
 
     assert rc == 0
     assert json.loads(stdout.getvalue())["job_id"] == "dry"
+
+
+@pytest.mark.parametrize(
+    "options, model, hardware, job_types",
+    [
+        (["--type", "sampling"], "Qwen/Qwen3-0.6B", "H200", ["sampling"]),
+        (["--type", "training"], "Qwen/Qwen3-0.6B", "H200", ["training"]),
+        (
+            ["--type", "rl", "--context", "long", "--hardware", "b300"],
+            "Qwen/Qwen3.6-35B-A3B", "B300", ["training", "sampling"],
+        ),
+    ],
+)
+def test_submit_builds_catalog_job_in_memory(options, model, hardware, job_types, tmp_path, monkeypatch):
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+    stdout = io.StringIO()
+    assert cli.main(["submit", *options, "--model", model, "--dry-run"], stdout=stdout) == 0
+    body = json.loads(stdout.getvalue())
+    assert body["hardware"] == hardware
+    assert [job["job_type"] for job in body["sub_job_configs"]] == job_types
+    assert all(job["model_name"] == model for job in body["sub_job_configs"])
+    assert list(workdir.iterdir()) == []
+
+
+def test_submit_sends_catalog_body_and_waits():
+    instances = []
+    stdout = io.StringIO()
+    rc = cli.main(
+        _base_args() + [
+            "submit", "--type", "sampling", "--model", "Qwen/Qwen3.8-27B", "--replicas", "1",
+            "--wait", "--job-id", "catalog-job",
+        ],
+        client_factory=_factory(instances),
+        stdout=stdout,
+    )
+    assert rc == 0
+    body = instances[0].submitted_body
+    assert body["sub_job_configs"][0]["inference_config"]["n_gpus"] == 1
+    assert instances[0].waited_job_id == body["job_id"] == "catalog-job"
+
+
+@pytest.mark.parametrize(
+    ("model", "options", "n_gpus", "tensor_parallel_size"),
+    [
+        ("Qwen/Qwen3.8-27B", [], 8, 1),
+        ("Qwen/Qwen3.8-27B", ["--replicas", "1"], 1, 1),
+        ("Qwen/Qwen3-30B-A3B", ["--replicas", "1"], 4, 4),
+        ("Qwen/Qwen3.8-27B", ["--replicas", "2"], 2, 1),
+    ],
+)
+def test_submit_catalog_sampling_replica_count(model, options, n_gpus, tensor_parallel_size):
+    stdout = io.StringIO()
+    assert cli.main(["submit", "--type", "sampling", "--model", model, *options, "--dry-run"], stdout=stdout) == 0
+    body = json.loads(stdout.getvalue())
+    inference = body["sub_job_configs"][0]["inference_config"]
+    assert body["hardware"] == "H200"
+    assert inference["n_gpus"] == n_gpus
+    assert inference["vllm_config"]["tensor_parallel_size"] == tensor_parallel_size
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (["job.json", "--replicas", "1"], "--replicas requires a catalog job with --type sampling"),
+        (["--type", "training", "--replicas", "1"], "--replicas requires a catalog job with --type sampling"),
+        (["--type", "rl", "--replicas", "1"], "--replicas requires a catalog job with --type sampling"),
+        (["--type", "sampling", "--replicas", "0"], "expected a positive integer"),
+    ],
+)
+def test_submit_rejects_invalid_replica_options(options, message, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.parse_args(["submit", *options, "--dry-run"])
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_submit_reports_unavailable_catalog_configuration():
+    stderr = io.StringIO()
+    rc = cli.main(
+        ["submit", "--type", "sampling", "--model", "Qwen/Qwen3-0.6B", "--context", "long", "--dry-run"],
+        stderr=stderr,
+    )
+    assert rc == 1
+    assert "has no sampling job for --context long --hardware h200" in stderr.getvalue()
+    assert "Available options: --context standard --hardware h200, --context standard --hardware b300" in stderr.getvalue()
+
+
+@pytest.mark.parametrize("options", [["--type", "sampling"], ["--model", "gpt2"], ["job.json", "--context", "long"]])
+def test_submit_rejects_incomplete_or_mixed_catalog_input(options):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["submit", *options, "--dry-run"])
+    assert exc.value.code == 2
 
 
 def _write_two_training_job(tmp_path):
@@ -2349,7 +2448,7 @@ def test_generate_reads_json_and_polls(tmp_path):
     )
 
     rc = cli.main(
-        _base_args() + ["--job-id", "job-1", "generate", str(path)],
+        _base_args() + ["--job-id", "job-1", "generate", str(path), "--raw"],
         client_factory=_factory(instances),
         stdout=stdout,
     )
@@ -2375,8 +2474,67 @@ def test_generate_reads_json_and_polls(tmp_path):
         "job_id": "job-1",
         "prompt_count": 2,
         "request_id": "req-generate-1",
-        "result": {"responses": [{"text": "MoE routing sends tokens to experts."}]},
+        "result": {
+            "results": [
+                {"text": " A first response.\nWith two lines.", "token_ids": [101, 102]},
+                {"text": "A second response.", "token_ids": [103]},
+            ],
+        },
     }
+
+
+def test_generate_batches_prompts_and_prints_text():
+    instances = []
+    stdout = io.StringIO()
+
+    rc = cli.main(
+        _base_args() + [
+            "--job-id", "job-1", "generate", "--prompt", "hello", "--prompt", "-", "--max-tokens", "64",
+            "--temperature", "0", "--top-p", "0.9",
+        ],
+        client_factory=_factory(instances),
+        stdout=stdout,
+        stdin=io.StringIO("A file prompt.\nWith two lines.\n"),
+    )
+
+    assert rc == 0
+    assert instances[0].generate_prompts == ["hello", "A file prompt.\nWith two lines.\n"]
+    assert instances[0].generate_sampling_params == {"max_tokens": 64, "temperature": 0, "top_p": 0.9}
+    assert instances[0].polled_request == ("job-1", "req-generate-1")
+    assert stdout.getvalue() == " A first response.\nWith two lines.\nA second response.\n"
+
+
+def test_generate_accepts_json_from_stdin():
+    instances = []
+
+    rc = cli.main(
+        _base_args() + ["--job-id", "job-1", "generate", "-"],
+        client_factory=_factory(instances),
+        stdout=io.StringIO(),
+        stdin=io.StringIO(json.dumps({"prompts": ["hello"]})),
+    )
+
+    assert rc == 0
+    assert instances[0].generate_prompts == ["hello"]
+    assert instances[0].generate_sampling_params is None
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ([], "one of the arguments"),
+        (["-", "--prompt", "hello"], "not allowed with argument"),
+        (["-", "--max-tokens", "5"], "require --prompt"),
+        (["--prompt", "-", "--prompt", "-"], "accepts --prompt - only once"),
+        (["--prompt", "hello", "--top-p", "1.1"], "--top-p must be greater than 0 and at most 1"),
+    ],
+)
+def test_generate_rejects_invalid_options(options, message, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.parse_args(_base_args() + ["--job-id", "job-1", "generate", *options])
+
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
 
 
 def test_generate_accepts_per_prompt_sampling_params(tmp_path):
@@ -2473,7 +2631,7 @@ def test_generate_prints_a_waited_result_without_polling(tmp_path):
 
     def factory(_args):
         client = FakeClient()
-        client.generate_waited_result = {"responses": [{"text": "hi"}]}
+        client.generate_waited_result = {"results": [{"text": "hi"}]}
         instances.append(client)
         return client
 
@@ -2485,12 +2643,27 @@ def test_generate_prints_a_waited_result_without_polling(tmp_path):
 
     assert rc == 0
     assert instances[0].polled_request is None
-    assert json.loads(stdout.getvalue()) == {
-        "job_id": "job-1",
-        "prompt_count": 1,
-        "request_id": "req-generate-1",
-        "result": {"responses": [{"text": "hi"}]},
-    }
+    assert stdout.getvalue() == "hi\n"
+
+
+def test_generate_reports_missing_text_without_partial_stdout():
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+
+    class TokenResultClient(FakeClient):
+        def poll_request(self, job_id, request_id):
+            return {"results": [{"text": "hi"}, {"token_ids": [101]}]}
+
+    rc = cli.main(
+        _base_args() + ["--job-id", "job-1", "generate", "--prompt", "hello", "--prompt", "world"],
+        client_factory=lambda args: TokenResultClient(),
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+    assert rc == 1
+    assert stdout.getvalue() == ""
+    assert "generate result 2 did not contain text. Use --raw" in stderr.getvalue()
 
 
 @pytest.mark.parametrize("wait_seconds", [0, None])
@@ -4382,6 +4555,61 @@ def _save_choice(profile):
     path = Path(os.environ["SNOWFLAKE_HOME"]) / "cortex-training" / "config.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"profile": profile}))
+
+
+@pytest.mark.parametrize(
+    ("flags", "saved", "profile"),
+    [([], False, "default"), ([], True, "saved"), (["-c", "other"], True, "other")],
+)
+def test_account_info_queries_the_selected_profile(monkeypatch, flags, saved, profile):
+    import snowflake.connector
+
+    from cortex_training.cli import main
+
+    for name in (
+        "CORTEX_TRAINING_BASE_URL",
+        "CORTEX_TRAINING_CONFIG",
+        "CORTEX_TRAINING_CONNECTION",
+        "CORTEX_TRAINING_HOST",
+        "CORTEX_TRAINING_PAT",
+        "SNOWFLAKE_HOST",
+        "SNOWFLAKE_PAT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CORTEX_TRAINING_LOGIN_FILE", str(Path(os.environ["SNOWFLAKE_HOME"]) / "no-login.json"))
+    _write_profiles("default", "saved", "other")
+    if saved:
+        _save_choice("saved")
+    expected = {"ACCOUNT_LOCATOR": "LOCATOR", "ORGANIZATION_NAME": "ORG", "REGION": "REGION"}
+    connect = MagicMock()
+    connection = connect.return_value
+
+    def connect_with_prompt(**_kwargs):
+        print("Opening browser to sign in")
+        return connection
+
+    connect.side_effect = connect_with_prompt
+    cursor = connection.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = expected
+    monkeypatch.setattr(snowflake.connector, "connect", connect)
+    client_factory = MagicMock()
+    stdout, stderr = io.StringIO(), io.StringIO()
+
+    code = main(["--compact", *flags, "account-info"], client_factory=client_factory, stdout=stdout, stderr=stderr)
+
+    assert code == 0, stderr.getvalue()
+    assert stdout.getvalue() == json.dumps(expected, separators=(",", ":")) + "\n"
+    assert "Opening browser to sign in\n" in stderr.getvalue()
+    client_factory.assert_not_called()
+    connect.assert_called_once_with(connection_name=profile)
+    connection.cursor.assert_called_once_with(snowflake.connector.DictCursor)
+    query = cursor.execute.call_args.args[0]
+    assert " ".join(query.split()) == (
+        "SELECT CURRENT_ACCOUNT() AS ACCOUNT_LOCATOR, "
+        "CURRENT_ORGANIZATION_NAME() AS ORGANIZATION_NAME, CURRENT_REGION() AS REGION;"
+    )
+    connection.cursor.return_value.__exit__.assert_called_once()
+    connection.close.assert_called_once()
 
 
 def test_a_json_config_still_works_and_warns(tmp_path, monkeypatch):

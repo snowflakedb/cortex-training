@@ -145,14 +145,24 @@ def default_profile_name() -> str:
     return "default"
 
 
-def write_profile(name: str, values: Mapping[str, Any]) -> Path:
+def unused_name(base: str, names: Mapping[str, Any]) -> str:
+    if base not in names:
+        return base
+    number = 2
+    while f"{base}-{number}" in names:
+        number += 1
+    return f"{base}-{number}"
+
+
+def write_profile(name: str, values: Mapping[str, Any], *, replace: bool = True) -> Path:
     """Add or replace the profile ``name`` and return the file written.
 
     An existing profile is replaced as a whole: keys not in ``values``, and
     comments inside that profile's table, are dropped. Every other profile,
     setting, and comment in the file is kept. ``None`` values are left out, and
     path values are written as strings. A new profile's name must use letters,
-    digits, ``_`` or ``-``; an existing profile can have any name.
+    digits, ``_`` or ``-``; an existing profile can have any name. Pass
+    ``replace=False`` to require a new name.
     """
     if not values:
         raise ProfileFileError(f"profile {name!r} needs at least one setting")
@@ -162,6 +172,8 @@ def write_profile(name: str, values: Mapping[str, Any]) -> Path:
     with _locked(path):
         document = _parse(path, keep_format=True) if path.is_file() else tomlkit.document()
         tables = _profile_tables(path, document)
+        if not replace and name in tables:
+            raise ProfileFileError(f"profile {name!r} already exists")
         if name not in tables:
             _check_name(name)
         table = tomlkit.table()

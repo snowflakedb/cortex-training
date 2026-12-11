@@ -41,6 +41,24 @@ ConnectListener = Callable[[str, float, "BaseException | None"], None]
 _UNREPORTED_CONNECTS_KEPT = 4
 
 
+def _read_account_info(connection: Any, *, timeout: int | None = None) -> dict[str, Any]:
+    """Read the account identifiers from an open Connector session."""
+    from snowflake.connector import DictCursor
+
+    with connection.cursor(DictCursor) as cursor:
+        cursor.execute(
+            "SELECT\n"
+            "    CURRENT_ACCOUNT() AS ACCOUNT_LOCATOR,\n"
+            "    CURRENT_ORGANIZATION_NAME() AS ORGANIZATION_NAME,\n"
+            "    CURRENT_REGION() AS REGION;",
+            timeout=timeout,
+        )
+        row = cursor.fetchone()
+    if row is None:
+        raise RuntimeError("Snowflake returned no account information.")
+    return row
+
+
 class SnowflakeProfileError(RuntimeError):
     """A Snowflake connection profile could not provide client auth."""
 
@@ -239,6 +257,12 @@ class SnowflakeProfileAuth:
     def _require_open(self) -> None:
         if self._closed:
             raise SnowflakeProfileError("Snowflake profile authentication is closed")
+
+    def _account_info(self) -> dict[str, Any]:
+        self._ensure_process()
+        with self._lock:
+            self._require_open()
+            return _read_account_info(self._connection, timeout=60)
 
     @property
     def base_url(self) -> str:
