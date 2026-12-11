@@ -3431,7 +3431,8 @@ both places:
   to a `context` tensor. The request-wide counts and the prompt grouping
   below are derived from the same values the training step uses. Earlier
   service versions let a `context` value replace the `kwargs` value.
-- `balance_batch`: the first boolean wins, `kwargs` first.
+- `balance_batch`: the first non-null value wins, `kwargs` first. The value
+  must be a boolean or `null` in both places (see below).
 - `max_response_len`, `max_token_len_per_gpu`, `rollout_n`,
   `zorro_train_max_rollouts`, and `zorro_train_enable`: the first non-null
   value wins, `kwargs` first. For example, `kwargs: {zorro_train_enable:
@@ -3451,6 +3452,10 @@ Labels follow the same rule, with one difference. On a `processing` request, lab
 |---|---|
 | omitted, `null`, or `true` | Balanced, as described below |
 | `false` | Arrival order |
+
+Any other value, such as `0`, `"false"`, or a tensor, in `kwargs` or in
+`context`, makes the service reject the request. Earlier service versions
+ignored such a value and balanced.
 
 Arrival order keeps rows in request order and cuts them into contiguous
 ranges. When the row count isn't a multiple of the rank count, the first
