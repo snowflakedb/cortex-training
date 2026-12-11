@@ -83,6 +83,9 @@ def main(config: Config) -> dict[str, Any]:
         mask_text_hints=config.mask_text_hints,
         mask_seed=config.mask_seed,
         media_preprocessing=config.media_preprocessing,
+        loss_tokens_per_step=config.loss_tokens_per_step,
+        external_stage_path=config.external_stage_path,
+        freeze_vision=config.freeze_vision,
     )
     if config.preflight:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

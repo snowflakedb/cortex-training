@@ -32,6 +32,7 @@ from typing import Any
 
 import datasets
 import torch
+from recipes.sft_quickstart.runner import CausalCrossEntropy
 from recipes.utils import MEDIA_PREPROCESSING
 from recipes.utils import RowMedia
 from recipes.utils import TrainSequence
@@ -72,6 +73,52 @@ def encoded_image(path: Path) -> bytes:
     return buffer.getvalue()
 
 
+@dataclass(frozen=True)
+class ConstantNormalizedCrossEntropy:
+    """``weighted_cross_entropy`` with ``logprob_weights_shifted = loss_mask / tokens_per_step``.
+
+    The server sums ``weight * NLL`` over the whole request without normalizing, however it splits
+    the rows across ranks, so every step's loss is ``sum(loss_mask * NLL) / tokens_per_step``:
+    CaPtain's trainer divides every step by the same token count instead of by that step's own.
+    """
+
+    tokens_per_step: float
+
+    def __post_init__(self) -> None:
+        if not self.tokens_per_step > 0:
+            raise ValueError(f"loss_tokens_per_step must be positive, got {self.tokens_per_step!r}")
+
+    def processing(self) -> dict[str, Any]:
+        return {"loss_fn": "weighted_cross_entropy", "post": ["compute_logprobs"]}
+
+    def context(self, context: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        return {**context, "logprob_weights_shifted": context["loss_mask"] / float(self.tokens_per_step)}
+
+    def metrics(self, result: dict[str, Any], loss_weight_sum: float) -> dict[str, float]:
+        """``train_loss``, the loss the step trained on, and ``train_nll``, the token-weighted mean."""
+        step_metrics = result.get("metrics") or {}
+        if "weighted_cross_entropy_objective_sum" not in step_metrics:
+            raise RuntimeError("the weighted_cross_entropy result has no weighted_cross_entropy_objective_sum")
+        objective = float(step_metrics["weighted_cross_entropy_objective_sum"])
+        return {
+            "train_loss": objective,
+            "train_nll": objective * self.tokens_per_step / max(loss_weight_sum, 1e-12),
+        }
+
+
+def freeze_vision_dropped(job: dict) -> bool:
+    """Whether a running job's record shows a training sub-job config without ``freeze_vision``.
+
+    Once a job runs, service versions that report it list each sub-job's effective config, without
+    the keys the service did not use; the others echo the submitted config, which keeps the field.
+    So a missing field means it was not applied, and a present one does not prove it was.
+    """
+    for sub in job.get("sub_jobs") or ():
+        if sub.get("job_type") == "training":
+            return not (sub.get("training_config") or {}).get("freeze_vision")
+    return False
+
+
 def labels_loss_mask(labels: torch.Tensor, weight: float) -> list[float]:
     """CaPtain's labels hold token ``i`` where token ``i`` is supervised; ``loss_mask[i]`` weights logits[i]."""
     return next_token_loss_mask([weight if int(label) != IGNORE_INDEX else 0.0 for label in labels.tolist()])
@@ -89,6 +136,11 @@ class CaptainTask:
     mask_text_hints: float = 0.2
     mask_seed: int = 0
     media_preprocessing: str = "server"
+    # CaPtain's constant normalizer C; None trains on each step's token-weighted mean.
+    loss_tokens_per_step: float | None = None
+    # A stage path to start the training sub-job from instead of the catalog model's weights.
+    external_stage_path: str | None = None
+    freeze_vision: bool = False
     name: str = "captain"
     _captain: ModuleType | None = field(default=None, init=False, repr=False)
     _dataset: Any = field(default=None, init=False, repr=False)
@@ -96,6 +148,42 @@ class CaptainTask:
     def __post_init__(self) -> None:
         if self.media_preprocessing not in MEDIA_PREPROCESSING:
             raise ValueError(f"media_preprocessing must be one of {MEDIA_PREPROCESSING}, got {self.media_preprocessing!r}")
+        if self.loss_tokens_per_step is not None:
+            ConstantNormalizedCrossEntropy(self.loss_tokens_per_step)
+
+    def step_loss(self) -> Any:
+        """The runner's step loss: CaPtain's constant normalizer when set, else the runner's default."""
+        if self.loss_tokens_per_step is None:
+            return CausalCrossEntropy()
+        return ConstantNormalizedCrossEntropy(self.loss_tokens_per_step)
+
+    def adjust_job(self, body: dict) -> None:
+        """Start the training sub-job from ``external_stage_path`` and send ``training_config.freeze_vision``.
+
+        ``freeze_vision`` takes effect only on a server version whose trainer supports it (see
+        docs/reference/rest-api.md); :meth:`job_started` checks what the running job reports.
+        """
+        for sub in body.get("sub_job_configs") or ():
+            if sub.get("job_type") != "training":
+                continue
+            if self.external_stage_path:
+                sub["source_checkpoint_info"] = {"external_stage_path": self.external_stage_path}
+            if self.freeze_vision:
+                sub.setdefault("training_config", {})["freeze_vision"] = True
+
+    def job_started(self, client: Any, job_id: str) -> None:
+        """Stop before the first step if the running job dropped ``freeze_vision``."""
+        if not self.freeze_vision:
+            return
+        if freeze_vision_dropped(client.get_job(job_id)):
+            raise RuntimeError(
+                "the running job's training config has no freeze_vision: this service version ignores it and"
+                " would train the vision tower too"
+            )
+        logger.warning(
+            "freeze_vision sent; a service version that echoes the submitted config cannot confirm it was"
+            " applied, so check the trainer's frozen-parameter count in the job's logs"
+        )
 
     def source(self) -> Any:
         """CaPtain's ``RolloutSFTDataset`` over ``data``, built once."""

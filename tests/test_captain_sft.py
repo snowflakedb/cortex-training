@@ -199,13 +199,16 @@ class TestRunnerMedia:
         kwargs, context = runner.collate_sequences(
             [_sequence([1, 5, 5, 2], media)], pad_token_id=PAD, max_seq_len=8
         )
-        context = runner.per_step_normalized(context, 4.0)
+        from recipes.sft_quickstart.captain.task import ConstantNormalizedCrossEntropy
+
+        loss = ConstantNormalizedCrossEntropy(4.0)
+        context = loss.context(context)
 
         frame = wire.loads(
             _forward_backward_payload(
                 kwargs,
                 context=context,
-                processing=runner.weighted_cross_entropy_processing(),
+                processing=loss.processing(),
                 media_processing={},
             )
         )
@@ -229,20 +232,29 @@ class _Config(SimpleNamespace):
     """A runner config; a class of its own so the runner finds no example overrides.json for it."""
 
 
+def _captain(**settings):
+    from recipes.sft_quickstart.captain.task import CaptainTask
+
+    return CaptainTask(captain_repo="unused", data="unused", image_root=None, processor="unused", **settings)
+
+
 class TestConstantNormalizer:
     def test_weights_are_the_loss_mask_over_the_constant(self):
-        runner = _runner()
+        from recipes.sft_quickstart.captain.task import ConstantNormalizedCrossEntropy
+
         context = {"loss_mask": torch.tensor([[0.0, 1.0, 0.5, 0.0]])}
 
-        out = runner.per_step_normalized(context, 2.0)
+        out = ConstantNormalizedCrossEntropy(2.0).context(context)
 
         assert out["logprob_weights_shifted"].tolist() == [[0.0, 0.5, 0.25, 0.0]]
         assert out["loss_mask"] is context["loss_mask"]
         assert "logprob_weights_shifted" not in context
-        with pytest.raises(ValueError, match="positive"):
-            runner.per_step_normalized(context, 0.0)
 
-    def _train(self, monkeypatch, *, loss_tokens_per_step, metrics, client=None, **settings):
+    def test_a_zero_constant_is_refused_rather_than_ignored(self):
+        with pytest.raises(ValueError, match="positive"):
+            _captain(loss_tokens_per_step=0)
+
+    def _train(self, monkeypatch, *, metrics, client=None, **settings):
         runner = _runner()
         import datasets
 
@@ -251,13 +263,12 @@ class TestConstantNormalizer:
 
         @contextmanager
         def running_job(client, body, job_id=None):
+            calls.append(body)
             yield "job"
 
         def forward_backward_step(client, job_id, kwargs, **step):
             calls.append(step)
-            return {"avg_loss": 3.0, "metrics": dict(metrics)}, {
-                "global_steps": len(calls)
-            }
+            return {"avg_loss": 3.0, "metrics": dict(metrics)}, {"global_steps": len(calls)}
 
         monkeypatch.setattr(
             runner,
@@ -283,15 +294,15 @@ class TestConstantNormalizer:
         monkeypatch.setattr(runner, "log_saved_checkpoints", lambda **kwargs: None)
 
         media = RowMedia(kind="image", token_id=5, items=(PNG_BYTES,))
+        captain = _captain(**settings)
         task = SimpleNamespace(
             name="fake",
-            load_dataset=lambda n_train: datasets.Dataset.from_dict(
-                {"index": list(range(n_train))}
-            ),
-            build_sequence=lambda row, renderer, max_seq_len: _sequence(
-                [1, 5, 7, 2], media, weight=2.0
-            ),
+            load_dataset=lambda n_train: datasets.Dataset.from_dict({"index": list(range(n_train))}),
+            build_sequence=lambda row, renderer, max_seq_len: _sequence([1, 5, 7, 2], media, weight=2.0),
             sample_prompt=lambda: None,
+            step_loss=captain.step_loss,
+            adjust_job=captain.adjust_job,
+            job_started=captain.job_started,
         )
         config = _Config(
             config="unused",
@@ -310,18 +321,43 @@ class TestConstantNormalizer:
             debug_image_tag=None,
             enable_thinking=False,
             renderer_name=None,
-            loss_tokens_per_step=loss_tokens_per_step,
-            **settings,
         )
         runner.train(config, task)
-        return calls, logged
+        body, *steps = calls
+        return body, steps, logged
 
-    def test_a_zero_constant_is_refused_rather_than_ignored(self, monkeypatch):
-        def no_client(*args, **kwargs):
-            raise AssertionError("the job must not start")
+    def test_a_constant_sends_weighted_cross_entropy(self, monkeypatch):
+        _, steps, logged = self._train(
+            monkeypatch,
+            loss_tokens_per_step=4.0,
+            metrics={"weighted_cross_entropy_objective_sum": 6.0},
+        )
 
-        with pytest.raises(ValueError, match="positive"):
-            self._train(monkeypatch, loss_tokens_per_step=0, metrics={}, client=SimpleNamespace(get_job=no_client))
+        (step,) = steps
+        assert step["processing"] == {"loss_fn": "weighted_cross_entropy", "post": ["compute_logprobs"]}
+        assert step["media_processing"] == {}
+        assert step["context"]["logprob_weights_shifted"].sum().item() == pytest.approx(8 * 2.0 / 4.0)
+        # 6.0 * 4 / (8 rows * weight 2), not the server's avg_loss.
+        assert logged[0]["train_nll"] == pytest.approx(1.5)
+        assert logged[0]["train_loss"] == pytest.approx(6.0)
+
+    def test_without_a_constant_the_step_is_causal_cross_entropy(self, monkeypatch):
+        _, steps, logged = self._train(monkeypatch, metrics={})
+
+        (step,) = steps
+        assert step["processing"]["loss_fn"] == "causal_cross_entropy"
+        assert "logprob_weights_shifted" not in step["context"]
+        assert logged[0]["train_nll"] == 3.0
+        assert "train_loss" not in logged[0]
+
+    def test_a_task_without_hooks_trains_on_causal_cross_entropy(self, monkeypatch):
+        runner = _runner()
+        assert runner.CausalCrossEntropy().metrics({"avg_loss": 2.5}, 10.0) == {"train_nll": 2.5}
+        assert runner.CausalCrossEntropy().processing() == runner.causal_cross_entropy_processing()
+
+    def test_a_missing_objective_metric_fails_clearly(self, monkeypatch):
+        with pytest.raises(RuntimeError, match="weighted_cross_entropy_objective_sum"):
+            self._train(monkeypatch, loss_tokens_per_step=4.0, metrics={})
 
     @staticmethod
     def _job(training_config):
@@ -331,80 +367,60 @@ class TestConstantNormalizer:
         client = SimpleNamespace(get_job=lambda job_id: self._job({"max_seq_len": 64}))
 
         with pytest.raises(RuntimeError, match="freeze_vision"):
-            self._train(monkeypatch, loss_tokens_per_step=None, metrics={}, client=client, freeze_vision=True)
+            self._train(monkeypatch, metrics={}, client=client, freeze_vision=True)
 
     def test_a_running_job_that_kept_freeze_vision_trains(self, monkeypatch):
         client = SimpleNamespace(get_job=lambda job_id: self._job({"freeze_vision": True}))
 
-        calls, _ = self._train(monkeypatch, loss_tokens_per_step=None, metrics={}, client=client, freeze_vision=True)
+        body, steps, _ = self._train(monkeypatch, metrics={}, client=client, freeze_vision=True)
 
-        assert len(calls) == 1
+        (training,) = [sub for sub in body["sub_job_configs"] if sub["job_type"] == "training"]
+        assert training["training_config"]["freeze_vision"] is True
+        assert len(steps) == 1
+
+    def test_without_freeze_vision_the_job_is_not_read(self, monkeypatch):
+        def no_get_job(job_id):
+            raise AssertionError("only a freeze_vision run reads the job record")
+
+        body, steps, _ = self._train(monkeypatch, metrics={}, client=SimpleNamespace(get_job=no_get_job))
+
+        (training,) = [sub for sub in body["sub_job_configs"] if sub["job_type"] == "training"]
+        assert "freeze_vision" not in training["training_config"]
+        assert "source_checkpoint_info" not in training
+        assert len(steps) == 1
 
 
 def test_freeze_vision_dropped_reads_the_training_sub_job():
-    runner = _runner()
+    from recipes.sft_quickstart.captain.task import freeze_vision_dropped
 
     def job(*subs):
         return {"sub_jobs": list(subs)}
 
     sampling = {"job_type": "sampling", "inference_config": {}}
-    assert runner.freeze_vision_dropped(job(sampling, {"job_type": "training", "training_config": {}}))
-    assert runner.freeze_vision_dropped(job({"job_type": "training", "training_config": None}))
-    assert not runner.freeze_vision_dropped(job({"job_type": "training", "training_config": {"freeze_vision": True}}))
-    assert not runner.freeze_vision_dropped(job(sampling))
+    assert freeze_vision_dropped(job(sampling, {"job_type": "training", "training_config": {}}))
+    assert freeze_vision_dropped(job({"job_type": "training", "training_config": None}))
+    assert not freeze_vision_dropped(job({"job_type": "training", "training_config": {"freeze_vision": True}}))
+    assert not freeze_vision_dropped(job(sampling))
 
-    def test_a_constant_sends_weighted_cross_entropy(self, monkeypatch):
-        calls, logged = self._train(
-            monkeypatch,
-            loss_tokens_per_step=4.0,
-            metrics={"weighted_cross_entropy_objective_sum": 6.0},
-        )
 
-        (step,) = calls
-        assert step["processing"]["loss_fn"] == "weighted_cross_entropy"
-        assert step["media_processing"] == {}
-        assert step["context"]["logprob_weights_shifted"].sum().item() == pytest.approx(
-            8 * 2.0 / 4.0
-        )
-        # 6.0 * 4 / (8 rows * weight 2), not the server's avg_loss.
-        assert logged[0]["train_nll"] == pytest.approx(1.5)
-        assert logged[0]["train_loss"] == pytest.approx(6.0)
-
-    def test_without_a_constant_the_step_is_causal_cross_entropy(self, monkeypatch):
-        calls, logged = self._train(monkeypatch, loss_tokens_per_step=None, metrics={})
-
-        (step,) = calls
-        assert step["processing"]["loss_fn"] == "causal_cross_entropy"
-        assert "logprob_weights_shifted" not in step["context"]
-        assert logged[0]["train_nll"] == 3.0
-
-    def test_a_missing_objective_metric_fails_clearly(self, monkeypatch):
-        with pytest.raises(RuntimeError, match="weighted_cross_entropy_objective_sum"):
-            self._train(monkeypatch, loss_tokens_per_step=4.0, metrics={})
+def _training_sub(body):
+    (training,) = [sub for sub in body["sub_job_configs"] if sub["job_type"] == "training"]
+    return training
 
 
 def test_external_stage_path_starts_the_training_sub_job_from_it():
     runner = _runner()
     from recipes.sft_quickstart.captain.train import Config
 
-    body = runner.job_body(
-        Config(config="unused", external_stage_path="@DB.SCHEMA.STAGE/untied")
-    )
+    body = runner.job_body(Config(config="unused"))
     plain = runner.job_body(Config(config="unused"))
-    (training,) = [
-        sub for sub in body["sub_job_configs"] if sub["job_type"] == "training"
-    ]
-    (plain_training,) = [
-        sub for sub in plain["sub_job_configs"] if sub["job_type"] == "training"
-    ]
+    _captain(external_stage_path="@DB.SCHEMA.STAGE/untied").adjust_job(body)
+    _captain().adjust_job(plain)
+    training, plain_training = _training_sub(body), _training_sub(plain)
 
-    assert training["source_checkpoint_info"] == {
-        "external_stage_path": "@DB.SCHEMA.STAGE/untied"
-    }
+    assert training["source_checkpoint_info"] == {"external_stage_path": "@DB.SCHEMA.STAGE/untied"}
     assert "source_checkpoint_info" not in plain_training
-    assert training["training_config"]["model_options"] == {
-        "numerics": {"fp32_parity": False}
-    }
+    assert training["training_config"]["model_options"] == {"numerics": {"fp32_parity": False}}
     assert training["model_name"] == "Qwen/Qwen3.5-4B"
     assert training["training_config"]["train_batch_size"] == 16
     assert training["training_config"]["max_seq_len"] == 66048
@@ -415,14 +431,35 @@ def test_freeze_vision_is_sent_only_when_asked():
     from recipes.sft_quickstart.captain.train import Config
 
     def training_config(**settings):
-        body = runner.job_body(Config(config="unused", **settings))
-        (training,) = [
-            sub for sub in body["sub_job_configs"] if sub["job_type"] == "training"
-        ]
-        return training["training_config"]
+        body = runner.job_body(Config(config="unused"))
+        _captain(**settings).adjust_job(body)
+        return _training_sub(body)["training_config"]
 
     assert training_config(freeze_vision=True)["freeze_vision"] is True
     assert "freeze_vision" not in training_config()
+
+
+def test_the_entry_point_hands_the_captain_options_to_the_task(monkeypatch):
+    from recipes.sft_quickstart.captain import train as captain_train
+
+    seen = {}
+    monkeypatch.setattr(captain_train, "train", lambda config, task: seen.setdefault("task", task))
+
+    captain_train.main(
+        captain_train.Config(
+            config="unused",
+            captain_repo="repo",
+            data="rows.jsonl",
+            external_stage_path="@DB.SCHEMA.STAGE/untied",
+            freeze_vision=True,
+        )
+    )
+
+    task = seen["task"]
+    assert task.loss_tokens_per_step == 13205.9
+    assert task.external_stage_path == "@DB.SCHEMA.STAGE/untied"
+    assert task.freeze_vision is True
+    assert task.processor == "Qwen/Qwen3.5-4B"
 
 
 # ─── The CaPtain task ────────────────────────────────────────────────────────

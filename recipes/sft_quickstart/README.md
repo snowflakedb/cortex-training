@@ -75,11 +75,9 @@ Also list it under `datasets` in the example's metadata, `conversational/example
 
 ## Expected results
 
-Each step logs `train_nll` and `loss_weight_sum`. A config with
-`loss_tokens_per_step` set (CaPtain's) trains every step on
-`sum(loss_mask * NLL) / loss_tokens_per_step` with `weighted_cross_entropy`
-instead of the step's own token-weighted mean, and also logs that value as
-`train_loss`; `train_nll` stays the token-weighted mean. On the default task,
+Each step logs `train_nll` and `loss_weight_sum`. A task can bring its own step
+loss with a `step_loss()` hook (CaPtain's divides every step by one constant and
+also logs `train_loss`); `train_nll` stays the token-weighted mean. On the default task,
 `train_nll` should drop quickly and `loss_weight_sum` should stay constant.
 Metrics are written under `log_path`. A task with a held-out set, such as DARE,
 also logs `valid_nll` every `eval_every` steps.

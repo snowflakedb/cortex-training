@@ -77,17 +77,47 @@ class Task(Protocol):
 
     def sample_prompt(self) -> str | None: ...
 
+    # Optional hooks, used when the task defines them:
+    #   adjust_job(body) -> None          edits the job body before the job is created.
+    #   job_started(client, job_id) -> None
+    #                                     checks the running job before the first step.
+    #   step_loss() -> StepLoss           the loss every step trains on; CausalCrossEntropy otherwise.
+
+
+class StepLoss(Protocol):
+    """How a training step's loss is requested and logged."""
+
+    def processing(self) -> dict[str, Any]:
+        """The step's ``processing`` (``loss_fn`` and its settings)."""
+        ...
+
+    def context(self, context: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        """The step's ``context``, from the collated one (``loss_mask`` and the rest)."""
+        ...
+
+    def metrics(self, result: dict[str, Any], loss_weight_sum: float) -> dict[str, float]:
+        """The step's loss metrics from the forward-backward result; ``train_nll`` at least."""
+        ...
+
+
+class CausalCrossEntropy:
+    """``causal_cross_entropy``: each step's token-weighted mean NLL."""
+
+    def processing(self) -> dict[str, Any]:
+        return causal_cross_entropy_processing()
+
+    def context(self, context: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        return context
+
+    def metrics(self, result: dict[str, Any], loss_weight_sum: float) -> dict[str, float]:
+        return {"train_nll": float(result["avg_loss"])}
+
 
 def job_body(config: Config) -> dict:
     """The training job: the catalog file, sft/overrides.json, the example's own
     overrides.json (see :func:`_example_overrides`), then ``config``.
-
-    A config with ``external_stage_path`` starts the training sub-job from the weights at that
-    stage path (see docs/guides/training/external-weights.md), also with ``job_config=``. One
-    with ``freeze_vision`` set sends ``training_config.freeze_vision`` (docs/reference/rest-api.md),
-    for a server whose trainer loads the vision tower frozen when asked.
     """
-    body = build_job(
+    return build_job(
         "training",
         model=config.model,
         context=config.context,
@@ -102,29 +132,6 @@ def job_body(config: Config) -> dict:
         max_seq_len=config.max_seq_len,
         debug_image_tag=config.debug_image_tag,
     )
-    stage_path = getattr(config, "external_stage_path", None)
-    freeze_vision = bool(getattr(config, "freeze_vision", False))
-    for sub in body.get("sub_job_configs") or ():
-        if sub.get("job_type") != "training":
-            continue
-        if stage_path:
-            sub["source_checkpoint_info"] = {"external_stage_path": stage_path}
-        if freeze_vision:
-            sub.setdefault("training_config", {})["freeze_vision"] = True
-    return body
-
-
-def freeze_vision_dropped(job: dict) -> bool:
-    """Whether a running job's record shows a training sub-job config without ``freeze_vision``.
-
-    Once a job runs, service versions that report it list each sub-job's effective config, without
-    the keys the service did not use; the others echo the submitted config, which keeps the field.
-    So a missing field means it was not applied, and a present one does not prove it was.
-    """
-    for sub in job.get("sub_jobs") or ():
-        if sub.get("job_type") == "training":
-            return not (sub.get("training_config") or {}).get("freeze_vision")
-    return False
 
 
 def _example_overrides(config: Config) -> list[Path]:
@@ -143,10 +150,6 @@ def causal_cross_entropy_processing() -> dict[str, Any]:
         "post": ["compute_logprobs"],
         "config": {},
     }
-
-
-def weighted_cross_entropy_processing() -> dict[str, Any]:
-    return {"loss_fn": "weighted_cross_entropy", "post": ["compute_logprobs"]}
 
 
 def collate_sequences(
@@ -179,18 +182,6 @@ def batch_media_processing(config: Config, kwargs: dict[str, Any]) -> dict | Non
     if not encoded_media_batch(kwargs):
         return None
     return dict(getattr(config, "media_processing", None) or {})
-
-
-def per_step_normalized(context: dict[str, torch.Tensor], tokens_per_step: float) -> dict[str, torch.Tensor]:
-    """``context`` for ``weighted_cross_entropy`` so that the step's loss is ``sum(loss_mask * NLL) / tokens_per_step``.
-
-    The server sums ``weight * NLL`` over the whole request without normalizing, however it
-    splits the rows across ranks, so a constant per-step denominator reproduces a trainer that
-    divides every step by the same token count instead of by that step's own.
-    """
-    if not tokens_per_step > 0:
-        raise ValueError(f"loss_tokens_per_step must be positive, got {tokens_per_step!r}")
-    return {**context, "logprob_weights_shifted": context["loss_mask"] / float(tokens_per_step)}
 
 
 def lr_multiplier(step: int, total_steps: int, *, schedule: str = "linear", warmup_ratio: float = 0.0) -> float:
@@ -259,6 +250,9 @@ def train(config: Config, task: Task) -> dict[str, Any]:
         logger.info("Using debug image_tag=%s", config.debug_image_tag)
 
     body = job_body(config)
+    adjust_job = getattr(task, "adjust_job", None)
+    if callable(adjust_job):
+        adjust_job(body)
     training_sub = next(
         (
             sub
@@ -268,7 +262,6 @@ def train(config: Config, task: Task) -> dict[str, Any]:
         {},
     )
     training = training_sub.get("training_config") or {}
-    freeze_vision = bool(training.get("freeze_vision"))
     batch_size = int(training.get("train_batch_size"))
     max_seq_len = int(training.get("max_seq_len"))
     learning_rate = float((training.get("optimizer") or {}).get("lr"))
@@ -322,11 +315,8 @@ def train(config: Config, task: Task) -> dict[str, Any]:
         if eval_sequences:
             logger.info("valid_nll on %d held-out examples every %d steps", n_eval, eval_every)
 
-    # Set, every step's loss is sum(loss_mask * NLL) / loss_tokens_per_step; unset, the token-weighted mean.
-    tokens_per_step = getattr(config, "loss_tokens_per_step", None)
-    weighted = tokens_per_step is not None
-    if weighted and not tokens_per_step > 0:
-        raise ValueError(f"loss_tokens_per_step must be positive, got {tokens_per_step!r}")
+    make_step_loss = getattr(task, "step_loss", None)
+    step_loss: StepLoss = make_step_loss() if callable(make_step_loss) else CausalCrossEntropy()
 
     client = make_client(config.config, config.connection)
     connection_args = example_connection_args(config.config, config.connection)
@@ -347,16 +337,9 @@ def train(config: Config, task: Task) -> dict[str, Any]:
         return {"valid_nll": valid_nll, "time_valid": time.time() - eval_start}
 
     with running_job(client, body, job_id=config.job_id) as job_id:
-        if freeze_vision:
-            if freeze_vision_dropped(client.get_job(job_id)):
-                raise RuntimeError(
-                    "the running job's training config has no freeze_vision: this service version ignores it and"
-                    " would train the vision tower too"
-                )
-            logger.warning(
-                "freeze_vision sent; a service version that echoes the submitted config cannot confirm it was"
-                " applied, so check the trainer's frozen-parameter count in the job's logs"
-            )
+        job_started = getattr(task, "job_started", None)
+        if callable(job_started):
+            job_started(client, job_id)
         ml_logger = setup_logging(config, client=client, job_id=job_id)
         for step in range(total_steps):
             metrics: dict[str, float] = {}
@@ -390,36 +373,20 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                 pad_to_max_seq_len=config.pad_to_max_length,
             )
             loss_weight_sum = float(context["loss_mask"].sum())
-            if weighted:
-                context = per_step_normalized(context, tokens_per_step)
             fwd_bwd_result, step_result = forward_backward_step(
                 client,
                 job_id,
                 kwargs,
-                context=context,
+                context=step_loss.context(context),
                 learning_rate=current_lr,
-                processing=(
-                    weighted_cross_entropy_processing() if weighted else causal_cross_entropy_processing()
-                ),
+                processing=step_loss.processing(),
                 media_processing=batch_media_processing(config, kwargs),
             )
 
-            step_metrics = fwd_bwd_result.get("metrics") or {}
-            if weighted:
-                if "weighted_cross_entropy_objective_sum" not in step_metrics:
-                    raise RuntimeError(
-                        "the weighted_cross_entropy result has no weighted_cross_entropy_objective_sum"
-                    )
-                # sum(loss_mask * NLL) / tokens_per_step, the loss the step trained on.
-                objective = float(step_metrics["weighted_cross_entropy_objective_sum"])
-                metrics["train_loss"] = objective
-                train_loss = objective * tokens_per_step / max(loss_weight_sum, 1e-12)
-            else:
-                train_loss = float(fwd_bwd_result["avg_loss"])
-            metrics.update(step_metrics)
+            metrics.update(fwd_bwd_result.get("metrics") or {})
             metrics.update(step_result.get("metrics") or {})
+            metrics.update(step_loss.metrics(fwd_bwd_result, loss_weight_sum))
             metrics.update(
-                train_nll=train_loss,
                 loss_weight_sum=loss_weight_sum,
                 global_steps=step_result.get("global_steps", step + 1),
                 progress=step / n_train_batches,
