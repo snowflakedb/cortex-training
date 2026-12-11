@@ -31,6 +31,7 @@ from typing import Any
 
 from recipes.utils import build_job
 from recipes.utils import source_checkpoint_info
+from recipes.utils import source_model_entry
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,13 @@ def inference_endpoint_body(
     max_seq_len: int | None = None,
     source_job_id: str | None = None,
     checkpoint_id: str | None = None,
+    primary_stage_path: str | None = None,
+    draft_job_id: str | None = None,
+    draft_checkpoint_id: str | None = None,
+    draft_stage_path: str | None = None,
+    speculative_method: str = "dflash",
+    num_speculative_tokens: int | None = None,
+    use_source_models: bool = False,
     debug_image_tag: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, str] | None]:
     """Return ``(create-job body, source checkpoint info or None)``.
@@ -56,8 +64,77 @@ def inference_endpoint_body(
     A ``job_config`` file replaces both of those layers and is used as is.
     Either way ``max_seq_len`` applies, a checkpoint goes on the sampling
     sub-job, and ``debug_image_tag`` adds the debug block.
+
+    When only a single primary source is named (and ``use_source_models`` is
+    false), the sampling sub-job uses legacy ``source_checkpoint_info`` so
+    accounts without ``source_models`` enabled stay compatible. Passing a draft
+    source or ``use_source_models=True`` populates ``source_models`` instead.
     """
-    source = source_checkpoint_info(source_job_id, checkpoint_id)
+    has_primary_checkpoint = source_job_id is not None or checkpoint_id is not None
+    has_primary_stage = primary_stage_path is not None
+    if has_primary_checkpoint and has_primary_stage:
+        raise ValueError("pass source_job_id/checkpoint_id or primary_stage_path, not both")
+
+    has_draft_checkpoint = draft_job_id is not None or draft_checkpoint_id is not None
+    has_draft_stage = draft_stage_path is not None
+    has_draft = has_draft_checkpoint or has_draft_stage
+    if has_draft_checkpoint and has_draft_stage:
+        raise ValueError("pass draft_job_id/draft_checkpoint_id or draft_stage_path, not both")
+
+    overrides: list[dict[str, Any]] = []
+    source: dict[str, str] | None = None
+    source_models: list[dict[str, str]] | None = None
+
+    if has_draft or use_source_models:
+        entries: list[dict[str, str]] = []
+        if has_primary_checkpoint or has_primary_stage:
+            entries.append(
+                source_model_entry(
+                    "primary",
+                    source_job_id=source_job_id,
+                    checkpoint_id=checkpoint_id,
+                    external_stage_path=primary_stage_path,
+                )
+            )
+        if has_draft:
+            if num_speculative_tokens is None or num_speculative_tokens < 1:
+                raise ValueError("a draft source requires num_speculative_tokens >= 1")
+            entries.append(
+                source_model_entry(
+                    "draft",
+                    source_job_id=draft_job_id,
+                    checkpoint_id=draft_checkpoint_id,
+                    external_stage_path=draft_stage_path,
+                )
+            )
+            overrides.append(
+                {
+                    "sub_job_configs": [
+                        {
+                            "job_type": "sampling",
+                            "inference_config": {
+                                "vllm_config": {
+                                    "speculative_config": {
+                                        "method": speculative_method,
+                                        "num_speculative_tokens": num_speculative_tokens,
+                                    }
+                                }
+                            },
+                        }
+                    ]
+                }
+            )
+        if not entries:
+            raise ValueError("use_source_models requires at least one primary or draft source")
+        source_models = entries
+    elif has_primary_stage:
+        path = str(primary_stage_path).strip()
+        if not path:
+            raise ValueError("primary_stage_path must be non-empty")
+        source = {"external_stage_path": path}
+    else:
+        source = source_checkpoint_info(source_job_id, checkpoint_id)
+
     body = build_job(
         "inference",
         model=model,
@@ -66,10 +143,12 @@ def inference_endpoint_body(
         lora=lora,
         job_config=job_config,
         example_dir=_EXAMPLE_DIR,
+        overrides=overrides,
         search_dirs=(_EXAMPLE_DIR,),
         max_seq_len=max_seq_len,
         debug_image_tag=debug_image_tag,
         source_checkpoint=source,
+        source_models=source_models,
     )
     return body, source
 

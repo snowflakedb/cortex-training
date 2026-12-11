@@ -1546,6 +1546,8 @@ class SubJobConfig(BaseModel):
         seed: The random seed.
         model_post_init_ops: The post-initialization operations to run on the model.
         source_checkpoint_info: The checkpoint to start from when the job is created.
+        source_models: Model sources by role, such as `primary` and `draft`, used instead of
+            `source_checkpoint_info`.
     """
 
     job_type: JobType = PydanticField(description="Sub-job type (training, sampling, or log_probability).")
@@ -1557,6 +1559,7 @@ class SubJobConfig(BaseModel):
     seed: int | None = PydanticField(default=None, description="Random seed.")
     model_post_init_ops: list[str] | None = PydanticField(default=None, alias="model_post_init", description="List of post-initialization operations.")
     source_checkpoint_info: dict | None = PydanticField(default=None, description="Checkpoint to resume from at creation time.")
+    source_models: list[dict] | None = PydanticField(default=None, description="Model sources by role, used instead of source_checkpoint_info.")
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True, validate_assignment=True)
 
@@ -1570,6 +1573,12 @@ class SubJobConfig(BaseModel):
         elif self.job_type in (JobType.SAMPLING, JobType.LOG_PROBABILITY):
             if self.sampling is None:
                 raise ValueError(f"{self.job_type.value} sub-job requires a `sampling` block")
+        _validate_source_models(
+            self.source_models,
+            self.source_checkpoint_info,
+            inference_config=self.sampling.to_wire() if self.sampling is not None else None,
+            location="sub_job",
+        )
         return self
 
     @classmethod
@@ -1590,6 +1599,7 @@ class SubJobConfig(BaseModel):
         seed: int | None = None,
         model_post_init: list[str] | None = None,
         source_checkpoint_info: dict | None = None,
+        source_models: list[dict] | None = None,
     ) -> "SubJobConfig":
         """Build a training sub-job.
 
@@ -1617,6 +1627,9 @@ class SubJobConfig(BaseModel):
             model_post_init: The post-initialization operations to run on the model.
             source_checkpoint_info: The checkpoint to start from when the job is created, such as
                 `{"checkpoint_id": "...", "source_job_id": "..."}`.
+            source_models: Model sources by role, such as
+                `[{"role": "primary", "checkpoint_id": "...", "source_job_id": "..."}]`. Mutually
+                exclusive with `source_checkpoint_info`. Requires account enablement.
 
         Returns:
             A `SubJobConfig` for a training sub-job.
@@ -1645,6 +1658,7 @@ class SubJobConfig(BaseModel):
             seed=seed,
             model_post_init=model_post_init,
             source_checkpoint_info=source_checkpoint_info,
+            source_models=source_models,
         )
 
     @classmethod
@@ -1662,6 +1676,7 @@ class SubJobConfig(BaseModel):
         seed: int | None = None,
         model_post_init: list[str] | None = None,
         source_checkpoint_info: dict | None = None,
+        source_models: list[dict] | None = None,
     ) -> "SubJobConfig":
         """Build a sampling sub-job.
 
@@ -1681,6 +1696,10 @@ class SubJobConfig(BaseModel):
             model_post_init: The post-initialization operations to run on the model.
             source_checkpoint_info: The checkpoint to start from when the job is created, such as
                 `{"checkpoint_id": "...", "source_job_id": "..."}`.
+            source_models: Model sources by role, such as a `"primary"` checkpoint paired with a
+                `"draft"` external stage path for speculative decoding. Mutually exclusive with
+                `source_checkpoint_info` and `speculative_config.from_source_checkpoint`. Requires
+                account enablement.
 
         Returns:
             A `SubJobConfig` for a sampling sub-job.
@@ -1709,6 +1728,7 @@ class SubJobConfig(BaseModel):
             seed=seed,
             model_post_init=model_post_init,
             source_checkpoint_info=source_checkpoint_info,
+            source_models=source_models,
         )
 
     def validate(self) -> None:
@@ -1741,6 +1761,8 @@ class SubJobConfig(BaseModel):
             wire["training_config"] = self.training.to_wire()
         if self.sampling is not None:
             wire["inference_config"] = self.sampling.to_wire()
+        if self.source_models is not None:
+            wire["source_models"] = self.source_models
         if self.source_checkpoint_info is not None:
             wire["source_checkpoint_info"] = self.source_checkpoint_info
         return wire
@@ -1766,6 +1788,55 @@ def _reject_zero_stage_3(ds_config: Any, *, location: str) -> None:
 _MODEL_PROVIDER_WIRE_ALIASES = {"arctic": "prime_rl"}
 
 
+def _validate_source_models(
+    sources: Any,
+    legacy: Any,
+    *,
+    inference_config: Any = None,
+    location: str,
+) -> None:
+    """Validate ``source_models`` rules shared by typed configs and raw create-job bodies."""
+    if sources is None:
+        return
+    if not isinstance(sources, list) or not sources:
+        raise ValueError(f"{location}.source_models must be a non-empty list of source objects")
+    if legacy is not None:
+        raise ValueError(f"{location}: source_models and source_checkpoint_info are mutually exclusive")
+    if isinstance(inference_config, Mapping):
+        vllm_cfg = inference_config.get("vllm_config")
+        if isinstance(vllm_cfg, Mapping):
+            extra_kwargs = vllm_cfg.get("extra_engine_kwargs")
+            spec_candidates = [
+                vllm_cfg.get("speculative_config"),
+                extra_kwargs.get("speculative_config") if isinstance(extra_kwargs, Mapping) else None,
+            ]
+            for spec_cfg in spec_candidates:
+                if isinstance(spec_cfg, Mapping) and spec_cfg.get("from_source_checkpoint"):
+                    raise ValueError(
+                        f"{location}: source_models and speculative_config.from_source_checkpoint are mutually exclusive"
+                    )
+    seen_roles: set[str] = set()
+    for index, entry in enumerate(sources):
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"{location}.source_models[{index}] must be a JSON object")
+        role = entry.get("role")
+        if not isinstance(role, str) or not role or role != role.strip():
+            raise ValueError(
+                f"{location}.source_models[{index}].role must be a non-empty string without leading or trailing whitespace"
+            )
+        if len(role) > 64:
+            raise ValueError(f"{location}.source_models[{index}].role must be at most 64 characters")
+        if role in seen_roles:
+            raise ValueError(f"{location}.source_models: duplicate role {role!r}")
+        seen_roles.add(role)
+        for field in ("checkpoint_id", "source_job_id"):
+            val = entry.get(field)
+            if isinstance(val, str) and val != val.strip():
+                raise ValueError(
+                    f"{location}.source_models[{index}].{field} must not have leading or trailing whitespace"
+                )
+
+
 def _validate_raw_sub_job_configs(sub_job_configs: list) -> None:
     """Validate a raw create-job body in place: canonicalize every ``peft_config`` and reject ZeRO-3.
 
@@ -1782,6 +1853,12 @@ def _validate_raw_sub_job_configs(sub_job_configs: list) -> None:
         job_type = _normalized_job_type(sub_job.get("job_type"))
         config_key = "training_config" if job_type == JobType.TRAINING.value else "inference_config"
         job_config = sub_job.get(config_key)
+        _validate_source_models(
+            sub_job.get("source_models"),
+            sub_job.get("source_checkpoint_info"),
+            inference_config=job_config if config_key == "inference_config" else None,
+            location=f"sub_job_configs[{index}]",
+        )
         if job_type == JobType.TRAINING.value and isinstance(job_config, dict):
             _reject_zero_stage_3(
                 job_config.get("ds_config"),
@@ -1846,7 +1923,9 @@ def create_job_body_from_job(job: Mapping[str, Any], *, experiment_name: str | N
     so is `experiment_name` when you don't pass one. The fields the service adds, such as
     `job_id`, `status`, and the times, are left out. A sub-job that started from external
     weights has `source_checkpoint_info.external_stage_path` set to `None`, for you to fill in,
-    because the job record doesn't say which weights. For a model-deployment job, the
+    because the job record doesn't say which weights. A `source_models` entry that came from an
+    external stage likewise has `external_stage_path` set to `None` (and `source_checkpoint_info`
+    is set to `None` when `source_models` is present). For a model-deployment job, the
     `experiment_name` argument is ignored and a timeout that the job didn't set isn't filled in.
 
     Pass the body to `create_job_from_body`.
@@ -1883,15 +1962,34 @@ def create_job_body_from_job(job: Mapping[str, Any], *, experiment_name: str | N
         config = {key: value for key, value in sub_job.items() if key not in _SUB_JOB_SERVICE_FIELDS}
         for key in _RELAUNCH_SUB_JOB_FIELDS:
             config.setdefault(key, None)
-        source = config["source_checkpoint_info"]
-        if isinstance(source, Mapping):
-            # The service reports is_external, and rejects it on create, in place of
-            # the stage path it never returns.
-            config["source_checkpoint_info"] = ({"external_stage_path": None} if source.get("is_external")
-                                                else {k: v for k, v in source.items() if k != "is_external"})
+        source_models = config.get("source_models")
+        if isinstance(source_models, list) and source_models:
+            config["source_models"] = [_relaunch_source_model(entry) for entry in source_models]
+            # Service records may echo a legacy copy of the primary in source_checkpoint_info
+            # alongside source_models; clear it so the relaunch body stays mutually exclusive.
+            config["source_checkpoint_info"] = None
+        else:
+            config.pop("source_models", None)
+            source = config["source_checkpoint_info"]
+            if isinstance(source, Mapping):
+                config["source_checkpoint_info"] = _relaunch_source(source)
         configs.append(config)
     body["sub_job_configs"] = configs
     return _whole_numbers_as_ints(body)
+
+
+def _relaunch_source(source: Mapping[str, Any]) -> dict:
+    """Return a create-job source dict, replacing ``is_external`` with an empty stage path placeholder."""
+    if source.get("is_external"):
+        return {"external_stage_path": None}
+    return {k: v for k, v in source.items() if k != "is_external"}
+
+
+def _relaunch_source_model(entry: Mapping[str, Any]) -> dict:
+    """Return a ``source_models`` entry in create-job form for relaunch."""
+    if "model_registry" in entry:
+        return {"role": entry.get("role"), "registry_model": {"name": None, "version": None}}
+    return {"role": entry.get("role"), **_relaunch_source(entry)}
 
 
 # ─── Model deployments ───────────────────────────────────────────────────

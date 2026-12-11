@@ -13,6 +13,7 @@ from the model catalog instead; see
 | [`sampling.json`](sampling.json) | A sampling sub-job for `Qwen/Qwen3.6-35B-A3B` |
 | [`rl.json`](rl.json) | Colocated training and sampling sub-jobs |
 | [`external-weights-training.json`](external-weights-training.json) | A training sub-job from a Hugging Face model directory on a stage |
+| [`source-models-sampling.json`](source-models-sampling.json) | A sampling sub-job pairing a `primary` checkpoint with a `draft` on a stage (`source_models`) |
 
 [`model-deployment-checkpoint.json`](model-deployment-checkpoint.json) is not a
 create-job body: it is a model-deployment spec for

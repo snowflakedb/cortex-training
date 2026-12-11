@@ -14,8 +14,9 @@ the Cortex Training client.
   [starting from your own weights](guides/training/external-weights.md), plus the
   [runnable examples](../recipes/README.md).
 - Inference users: [deploy a model for streaming inference](guides/inference/deploy-model.md)
-  behind an OpenAI-compatible endpoint, or
-  [serve a training checkpoint](guides/inference/serve-checkpoint.md).
+  behind an OpenAI-compatible endpoint,
+  [serve a training checkpoint](guides/inference/serve-checkpoint.md), or
+  [load multiple source models (`source_models`)](guides/inference/source-models.md).
 - Framework users: see the [framework examples](../recipes/README.md) for
   RL frameworks integrated with Cortex.
 - Operators: see [job management](guides/operations/manage-jobs.md) and
