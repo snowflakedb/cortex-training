@@ -20,11 +20,13 @@ from recipes.logging import setup_logging
 from recipes.utils import build_job
 from recipes.utils import build_renderer
 from recipes.utils import collate
+from recipes.utils import encoded_media_batch
 from recipes.utils import forward
 from recipes.utils import forward_backward_step
 from recipes.utils import inference_job_args
 from recipes.utils import log_saved_checkpoints
 from recipes.utils import make_client
+from recipes.utils import media_batch_inputs
 from recipes.utils import example_connection_args
 from recipes.utils import running_job
 from recipes.utils import save_example_checkpoints
@@ -75,6 +77,37 @@ class Task(Protocol):
 
     def sample_prompt(self) -> str | None: ...
 
+    # Optional: step_loss() -> StepLoss, the loss every step trains on; CausalCrossEntropy otherwise.
+
+
+class StepLoss(Protocol):
+    """How a training step's loss is requested and logged."""
+
+    def processing(self) -> dict[str, Any]:
+        """The step's ``processing`` (``loss_fn`` and its settings)."""
+        ...
+
+    def context(self, context: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        """The step's ``context``, from the collated one (``loss_mask`` and the rest)."""
+        ...
+
+    def metrics(self, result: dict[str, Any], loss_weight_sum: float) -> dict[str, float]:
+        """The step's loss metrics from the forward-backward result; ``train_nll`` at least."""
+        ...
+
+
+class CausalCrossEntropy:
+    """``causal_cross_entropy``: each step's token-weighted mean NLL."""
+
+    def processing(self) -> dict[str, Any]:
+        return causal_cross_entropy_processing()
+
+    def context(self, context: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        return context
+
+    def metrics(self, result: dict[str, Any], loss_weight_sum: float) -> dict[str, float]:
+        return {"train_nll": float(result["avg_loss"])}
+
 
 def job_body(config: Config) -> dict:
     """The training job: the catalog file, sft/overrides.json, the example's own
@@ -115,6 +148,34 @@ def causal_cross_entropy_processing() -> dict[str, Any]:
     }
 
 
+def collate_sequences(
+    sequences: list[Any],
+    *,
+    pad_token_id: int,
+    max_seq_len: int,
+    pad_to_max_seq_len: bool = False,
+) -> tuple[dict[str, Any], dict[str, torch.Tensor]]:
+    """``collate``, plus the media keys of the sequences that carry media (``TrainSequence.media``)."""
+    kwargs, context = collate(
+        sequences,
+        pad_token_id=pad_token_id,
+        max_seq_len=max_seq_len,
+        pad_to_max_seq_len=pad_to_max_seq_len,
+    )
+    media = [getattr(sequence, "media", None) for sequence in sequences]
+    if any(item is not None for item in media):
+        kwargs.update(media_batch_inputs(kwargs["input_ids"], media))
+    return kwargs, context
+
+
+def batch_media_processing(kwargs: dict[str, Any]) -> dict | None:
+    """The frame's ``media_processing``: ``{}`` (vLLM's defaults) for a batch with encoded media, else None.
+
+    A supervised job has no sampling sub-job to copy media settings from.
+    """
+    return {} if encoded_media_batch(kwargs) else None
+
+
 def lr_multiplier(step: int, total_steps: int, *, schedule: str = "linear", warmup_ratio: float = 0.0) -> float:
     if schedule not in ("linear", "cosine", "constant"):
         raise ValueError(f"lr_schedule must be linear, cosine, or constant, got {schedule!r}")
@@ -148,7 +209,7 @@ def heldout_nll(
     total_nll = 0.0
     total_weight = 0.0
     for start in range(0, len(sequences), batch_size):
-        kwargs, context = collate(
+        kwargs, context = collate_sequences(
             sequences[start : start + batch_size],
             pad_token_id=pad_token_id,
             max_seq_len=max_seq_len,
@@ -157,7 +218,12 @@ def heldout_nll(
         loss_mask = context["loss_mask"]
         # forward reads labels as sent, for every model provider.
         kwargs["labels"] = next_token_labels(kwargs["input_ids"], loss_mask)
-        logprobs = forward(client, job_id, kwargs)["logprobs"]
+        logprobs = forward(
+            client,
+            job_id,
+            kwargs,
+            media_processing=batch_media_processing(kwargs),
+        )["logprobs"]
         total_nll -= float((logprobs.float() * loss_mask).sum())
         total_weight += float(loss_mask.sum())
     return total_nll / total_weight
@@ -234,6 +300,9 @@ def train(config: Config, task: Task) -> dict[str, Any]:
         if eval_sequences:
             logger.info("valid_nll on %d held-out examples every %d steps", n_eval, eval_every)
 
+    make_step_loss = getattr(task, "step_loss", None)
+    step_loss: StepLoss = make_step_loss() if callable(make_step_loss) else CausalCrossEntropy()
+
     client = make_client(config.config, config.connection)
     connection_args = example_connection_args(config.config, config.connection)
 
@@ -278,27 +347,28 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                 )
                 for row in batch_rows
             ]
-            kwargs, context = collate(
+            kwargs, context = collate_sequences(
                 sequences,
                 pad_token_id=pad_token_id,
                 max_seq_len=max_seq_len,
                 pad_to_max_seq_len=config.pad_to_max_length,
             )
+            loss_weight_sum = float(context["loss_mask"].sum())
             fwd_bwd_result, step_result = forward_backward_step(
                 client,
                 job_id,
                 kwargs,
-                context=context,
+                context=step_loss.context(context),
                 learning_rate=current_lr,
-                processing=causal_cross_entropy_processing(),
+                processing=step_loss.processing(),
+                media_processing=batch_media_processing(kwargs),
             )
 
-            train_loss = float(fwd_bwd_result["avg_loss"])
             metrics.update(fwd_bwd_result.get("metrics") or {})
             metrics.update(step_result.get("metrics") or {})
+            metrics.update(step_loss.metrics(fwd_bwd_result, loss_weight_sum))
             metrics.update(
-                train_nll=train_loss,
-                loss_weight_sum=float(context["loss_mask"].sum()),
+                loss_weight_sum=loss_weight_sum,
                 global_steps=step_result.get("global_steps", step + 1),
                 progress=step / n_train_batches,
                 time_total=time.time() - start_time,

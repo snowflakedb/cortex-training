@@ -8,7 +8,8 @@ datasets, `identity.py` scores identity evaluations, and `data/` holds the
 bundled data. It runs on the shared loop in `runner.py`.
 
 [DARE-Bench agent SFT](dare/README.md) uses the same loop for multi-turn
-tool-calling traces.
+tool-calling traces, and [CaPtain robot-agent SFT](captain/README.md) for
+multimodal rows with many images each.
 
 ## Run
 
@@ -74,7 +75,9 @@ Also list it under `datasets` in the example's metadata, `conversational/example
 
 ## Expected results
 
-Each step logs `train_nll` and `loss_weight_sum`. On the default task,
+Each step logs `train_nll` and `loss_weight_sum`. A task can bring its own step
+loss with a `step_loss()` hook (CaPtain's divides every step by one constant and
+also logs `train_loss`); `train_nll` stays the token-weighted mean. On the default task,
 `train_nll` should drop quickly and `loss_weight_sum` should stay constant.
 Metrics are written under `log_path`. A task with a held-out set, such as DARE,
 also logs `valid_nll` every `eval_every` steps.

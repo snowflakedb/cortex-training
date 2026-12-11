@@ -499,6 +499,8 @@ class TrainSequence:
     loss_mask: list[float]
     # Sent as ``advantages`` for RL losses; supervised sequences leave it None.
     advantage: float | None = None
+    # The row's media items, for a supervised row whose placeholder tokens are already in input_ids.
+    media: RowMedia | None = None
 
     def __post_init__(self) -> None:
         if len(self.loss_mask) != len(self.input_ids):
@@ -695,6 +697,45 @@ class MediaPrompt:
         return _media_chunk(self.model_input, self.kind)
 
 
+@dataclass(frozen=True)
+class RowMedia:
+    """Every media item of one kind in a supervised row, in the order their placeholder tokens appear.
+
+    A supervised row (SFT) is tokenized by the client, placeholders included, so unlike a
+    :class:`MediaPrompt` it can hold any number of items. ``token_id`` is the placeholder token
+    the items' embeddings replace.
+
+    ``items`` holds each item's encoded bytes (PNG or JPEG for an image, MP4 for a video) for
+    server preprocessing: the training job runs them through vLLM's processor with the frame's
+    ``media_processing``. ``media`` holds the client's tensors instead, in the training batch
+    layout, from the model's Hugging Face processor: ``pixel_values`` and ``image_grid_thw`` (one
+    grid row per item) for images, ``pixel_values_videos`` and ``video_grid_thw`` for videos. Set
+    exactly one. Either way the row's placeholder count must be what the processor expands the
+    items to; the training job refuses a token count a grid does not match.
+    """
+
+    kind: str
+    token_id: int
+    items: tuple[bytes, ...] = ()
+    media: dict[str, torch.Tensor] | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in MEDIA_BATCH_KEYS:
+            raise ValueError(f"media kind must be one of {sorted(MEDIA_BATCH_KEYS)}, got {self.kind!r}")
+        if bool(self.items) == (self.media is not None):
+            raise ValueError("row media sets exactly one of items (server preprocessing) or media (client tensors)")
+        if self.media is None:
+            return
+        values_key, grid_key, _, _ = MEDIA_BATCH_KEYS[self.kind]
+        missing = {values_key, grid_key} - set(self.media)
+        if missing:
+            raise ValueError(f"{self.kind} media needs {sorted(missing)}")
+
+    @property
+    def preprocessing(self) -> str:
+        return "server" if self.media is None else "client"
+
+
 def _media_chunk(model_input: Any, kind: str) -> ImageChunk | VideoChunk:
     chunks = [chunk for chunk in model_input.chunks if isinstance(chunk, _MEDIA_CHUNKS[kind])]
     if len(chunks) != 1:
@@ -702,10 +743,11 @@ def _media_chunk(model_input: Any, kind: str) -> ImageChunk | VideoChunk:
     return chunks[0]
 
 
-def media_batch_inputs(input_ids: torch.Tensor, prompts: Sequence[MediaPrompt | None]) -> dict[str, Any]:
+def media_batch_inputs(input_ids: torch.Tensor, prompts: Sequence[MediaPrompt | RowMedia | None]) -> dict[str, Any]:
     """The media keys a collated batch adds: each row's items, in row order, and their token types.
 
-    ``prompts[i]`` is row ``i``'s media prompt, or ``None`` for a text row. A kind's items travel
+    ``prompts[i]`` is row ``i``'s media prompt (one item) or row media (any number of items of
+    one kind), or ``None`` for a text row. A kind's items travel
     one way in a batch: as ``image_bytes`` / ``video_bytes`` for server preprocessing, which
     the frame's ``media_processing`` goes with (see :func:`forward_backward`), or as tensors for
     client preprocessing.
@@ -713,7 +755,7 @@ def media_batch_inputs(input_ids: torch.Tensor, prompts: Sequence[MediaPrompt | 
     if len(prompts) != input_ids.shape[0]:
         raise ValueError(f"{len(prompts)} media entries for {input_ids.shape[0]} rows")
     token_types = torch.zeros_like(input_ids)
-    items: dict[str, list[tuple[int, MediaPrompt]]] = {kind: [] for kind in MEDIA_BATCH_KEYS}
+    items: dict[str, list[tuple[int, MediaPrompt | RowMedia]]] = {kind: [] for kind in MEDIA_BATCH_KEYS}
     for row, prompt in enumerate(prompts):
         if prompt is None:
             continue
@@ -728,8 +770,13 @@ def media_batch_inputs(input_ids: torch.Tensor, prompts: Sequence[MediaPrompt | 
         if len(preprocessing) > 1:
             raise ValueError(f"a batch's {kind} items are all server- or all client-preprocessed, not a mix")
         if preprocessing == {"server"}:
-            out[MEDIA_BYTES_KEYS[kind]] = encoded_media_items([prompt.encoded for _, prompt in entries])
-            out[rows_key] = torch.tensor([row for row, _ in entries], dtype=torch.long)
+            encoded = [
+                (row, item)
+                for row, prompt in entries
+                for item in (prompt.items if isinstance(prompt, RowMedia) else (prompt.encoded,))
+            ]
+            out[MEDIA_BYTES_KEYS[kind]] = encoded_media_items([item for _, item in encoded])
+            out[rows_key] = torch.tensor([row for row, _ in encoded], dtype=torch.long)
             continue
         out[values_key] = torch.cat([prompt.media[values_key] for _, prompt in entries])
         out[grid_key] = torch.cat([prompt.media[grid_key] for _, prompt in entries])
@@ -812,13 +859,16 @@ def forward(
     client: CortexTrainingClient,
     job_id: str,
     kwargs: dict[str, torch.Tensor],
+    media_processing: dict | None = None,
 ) -> dict:
     """No-grad forward pass returning per-token ``logprobs``.
 
     The server gathers ``logits[i]`` at ``kwargs["labels"][i]`` without shifting,
-    for every model provider, and returns 0 where the label is -100.
+    for every model provider, and returns 0 where the label is -100. ``media_processing``
+    goes with encoded media, as in :func:`forward_backward`.
     """
-    request_id = client.forward(job_id, _forward_backward_payload(kwargs))["request_id"]
+    payload = _forward_backward_payload(kwargs, media_processing=media_processing)
+    request_id = client.forward(job_id, payload)["request_id"]
     return client.poll_request(job_id, request_id)
 
 

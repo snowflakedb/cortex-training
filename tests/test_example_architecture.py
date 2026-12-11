@@ -17,6 +17,7 @@ EXAMPLES = REPO_ROOT / "recipes"
 RL_OVERRIDES = EXAMPLES / "rl_quickstart" / "overrides.json"
 SFT_OVERRIDES = EXAMPLES / "sft_quickstart" / "overrides.json"
 DARE_OVERRIDES = EXAMPLES / "sft_quickstart" / "dare" / "overrides.json"
+CAPTAIN_OVERRIDES = EXAMPLES / "sft_quickstart" / "captain" / "overrides.json"
 GEOMETRY_OVERRIDES = EXAMPLES / "rl_quickstart" / "geometry_grpo" / "overrides.json"
 
 # Each runnable recipe and the folder that holds its entry point, task,
@@ -26,6 +27,7 @@ EXAMPLE_FOLDERS = (
     "sft_quickstart/custom_loss",
     "dpo_quickstart",
     "sft_quickstart/dare",
+    "sft_quickstart/captain",
     "rl_quickstart/math_grpo",
     "rl_quickstart/geometry_grpo",
     "inference",
@@ -446,8 +448,8 @@ def test_overrides_json_sits_between_the_catalog_and_the_command_line(tmp_path):
 
 def test_every_example_ships_an_overrides_file_with_a_comment():
     # Every example ships an overrides.json carrying a human "_comment"; SFT and
-    # inference are comment-only (no real overrides), RL, distillation and DARE
-    # also carry their real settings.
+    # inference are comment-only (no real overrides), RL, distillation, DARE and
+    # CaPtain also carry their real settings.
     sft = SFT_OVERRIDES
     inference = EXAMPLES / "inference" / "overrides.json"
     distillation_overrides = EXAMPLES / "distillation" / "overrides.json"
@@ -458,6 +460,7 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
         inference,
         distillation_overrides,
         DARE_OVERRIDES,
+        CAPTAIN_OVERRIDES,
         GEOMETRY_OVERRIDES,
         dflash2_overrides,
     }
@@ -466,7 +469,14 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
         data = json.loads(path.read_text())
         assert set(data) == {"_comment"} and isinstance(data["_comment"], str) and data["_comment"]
 
-    for path in (RL_OVERRIDES, distillation_overrides, DARE_OVERRIDES, GEOMETRY_OVERRIDES, dflash2_overrides):
+    for path in (
+        RL_OVERRIDES,
+        distillation_overrides,
+        DARE_OVERRIDES,
+        CAPTAIN_OVERRIDES,
+        GEOMETRY_OVERRIDES,
+        dflash2_overrides,
+    ):
         assert isinstance(json.loads(path.read_text()).get("_comment"), str)
 
     dare = json.loads(DARE_OVERRIDES.read_text())

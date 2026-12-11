@@ -1,0 +1,15 @@
+{
+  "_comment": "CaPtain trains with the stock bf16 residual stream (Hugging Face Trainer), so numerics.fp32_parity is off here; the server's default is on. Applied after sft/overrides.json to CaPtain runs built from the catalog. Skipped with job_config=. See recipes/README.md, \"How an example builds its job\", for how this file is merged.",
+  "sub_job_configs": [
+    {
+      "job_type": "training",
+      "training_config": {
+        "model_options": {
+          "numerics": {
+            "fp32_parity": false
+          }
+        }
+      }
+    }
+  ]
+}
