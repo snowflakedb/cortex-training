@@ -9,8 +9,8 @@ from recipes.sft_quickstart.runner import job_body
 from recipes.sft_quickstart.runner import train
 
 # A serving image with Arctic Platform's Qwen3.5 vision-language loading and media in training batches, which the
-# deployed image does not have yet.
-EXAMPLE_IMAGE_TAG = "release_20261210_115329_df2c5ddb9c4"
+# deployed image does not have yet (the Geometry3K example's image). Back to None once the deployed image has it.
+EXAMPLE_IMAGE_TAG = "release_20261211_103616_632bd207193"
 
 
 @chz.chz
@@ -27,12 +27,6 @@ class Config:
     hardware: str = "h200"
     lora: bool = False
     job_config: str | None = None
-    # Weights to start from instead of the catalog model's, such as CaPtain's untied base
-    # (see README.md). A stage path like @DB.SCHEMA.STAGE/path.
-    external_stage_path: str | None = None
-    # CaPtain trains the language model only. Sends training_config.freeze_vision, which
-    # needs a server version whose trainer supports it (see README.md).
-    freeze_vision: bool = False
     # CaPtain's settings: 16 rows a step, lr 1e-5 with 30 warmup steps and a cosine decay,
     # 1.5 epochs of the 24,440-row mix. A few rows encode slightly past 65,536 tokens.
     lr: float | None = 1e-05
@@ -89,8 +83,6 @@ def main(config: Config) -> dict[str, Any]:
         mask_seed=config.mask_seed,
         media_preprocessing=config.media_preprocessing,
         loss_tokens_per_step=config.loss_tokens_per_step,
-        external_stage_path=config.external_stage_path,
-        freeze_vision=config.freeze_vision,
     )
     if config.preflight:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

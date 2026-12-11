@@ -106,19 +106,6 @@ class ConstantNormalizedCrossEntropy:
         }
 
 
-def freeze_vision_dropped(job: dict) -> bool:
-    """Whether a running job's record shows a training sub-job config without ``freeze_vision``.
-
-    Once a job runs, service versions that report it list each sub-job's effective config, without
-    the keys the service did not use; the others echo the submitted config, which keeps the field.
-    So a missing field means it was not applied, and a present one does not prove it was.
-    """
-    for sub in job.get("sub_jobs") or ():
-        if sub.get("job_type") == "training":
-            return not (sub.get("training_config") or {}).get("freeze_vision")
-    return False
-
-
 def labels_loss_mask(labels: torch.Tensor, weight: float) -> list[float]:
     """CaPtain's labels hold token ``i`` where token ``i`` is supervised; ``loss_mask[i]`` weights logits[i]."""
     return next_token_loss_mask([weight if int(label) != IGNORE_INDEX else 0.0 for label in labels.tolist()])
@@ -138,9 +125,6 @@ class CaptainTask:
     media_preprocessing: str = "server"
     # CaPtain's constant normalizer C; None trains on each step's token-weighted mean.
     loss_tokens_per_step: float | None = None
-    # A stage path to start the training sub-job from instead of the catalog model's weights.
-    external_stage_path: str | None = None
-    freeze_vision: bool = False
     name: str = "captain"
     _captain: ModuleType | None = field(default=None, init=False, repr=False)
     _dataset: Any = field(default=None, init=False, repr=False)
@@ -156,34 +140,6 @@ class CaptainTask:
         if self.loss_tokens_per_step is None:
             return CausalCrossEntropy()
         return ConstantNormalizedCrossEntropy(self.loss_tokens_per_step)
-
-    def adjust_job(self, body: dict) -> None:
-        """Start the training sub-job from ``external_stage_path`` and send ``training_config.freeze_vision``.
-
-        ``freeze_vision`` takes effect only on a server version whose trainer supports it (see
-        docs/reference/rest-api.md); :meth:`job_started` checks what the running job reports.
-        """
-        for sub in body.get("sub_job_configs") or ():
-            if sub.get("job_type") != "training":
-                continue
-            if self.external_stage_path:
-                sub["source_checkpoint_info"] = {"external_stage_path": self.external_stage_path}
-            if self.freeze_vision:
-                sub.setdefault("training_config", {})["freeze_vision"] = True
-
-    def job_started(self, client: Any, job_id: str) -> None:
-        """Stop before the first step if the running job dropped ``freeze_vision``."""
-        if not self.freeze_vision:
-            return
-        if freeze_vision_dropped(client.get_job(job_id)):
-            raise RuntimeError(
-                "the running job's training config has no freeze_vision: this service version ignores it and"
-                " would train the vision tower too"
-            )
-        logger.warning(
-            "freeze_vision sent; a service version that echoes the submitted config cannot confirm it was"
-            " applied, so check the trainer's frozen-parameter count in the job's logs"
-        )
 
     def source(self) -> Any:
         """CaPtain's ``RolloutSFTDataset`` over ``data``, built once."""

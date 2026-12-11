@@ -177,21 +177,9 @@ class TestRunnerMedia:
             pad_token_id=PAD,
             max_seq_len=8,
         )
-        settings = {"mm_processor_kwargs": {"max_pixels": 1024}}
 
-        assert runner.batch_media_processing(SimpleNamespace(), server) == {}
-        assert (
-            runner.batch_media_processing(
-                SimpleNamespace(media_processing=settings), server
-            )
-            == settings
-        )
-        assert (
-            runner.batch_media_processing(
-                SimpleNamespace(media_processing=settings), client
-            )
-            is None
-        )
+        assert runner.batch_media_processing(server) == {}
+        assert runner.batch_media_processing(client) is None
 
     def test_a_server_batch_round_trips_the_wire(self):
         runner = _runner()
@@ -254,7 +242,7 @@ class TestConstantNormalizer:
         with pytest.raises(ValueError, match="positive"):
             _captain(loss_tokens_per_step=0)
 
-    def _train(self, monkeypatch, *, metrics, client=None, **settings):
+    def _train(self, monkeypatch, *, metrics, **settings):
         runner = _runner()
         import datasets
 
@@ -275,7 +263,7 @@ class TestConstantNormalizer:
             "build_renderer",
             lambda *args, **kwargs: (SimpleNamespace(pad_token_id=PAD), None, "fake"),
         )
-        monkeypatch.setattr(runner, "make_client", lambda *args, **kwargs: client or object())
+        monkeypatch.setattr(runner, "make_client", lambda *args, **kwargs: object())
         monkeypatch.setattr(runner, "running_job", running_job)
         monkeypatch.setattr(
             runner,
@@ -301,8 +289,6 @@ class TestConstantNormalizer:
             build_sequence=lambda row, renderer, max_seq_len: _sequence([1, 5, 7, 2], media, weight=2.0),
             sample_prompt=lambda: None,
             step_loss=captain.step_loss,
-            adjust_job=captain.adjust_job,
-            job_started=captain.job_started,
         )
         config = _Config(
             config="unused",
@@ -359,85 +345,6 @@ class TestConstantNormalizer:
         with pytest.raises(RuntimeError, match="weighted_cross_entropy_objective_sum"):
             self._train(monkeypatch, loss_tokens_per_step=4.0, metrics={})
 
-    @staticmethod
-    def _job(training_config):
-        return {"sub_jobs": [{"job_type": "training", "training_config": training_config}]}
-
-    def test_a_running_job_that_dropped_freeze_vision_stops_before_training(self, monkeypatch):
-        client = SimpleNamespace(get_job=lambda job_id: self._job({"max_seq_len": 64}))
-
-        with pytest.raises(RuntimeError, match="freeze_vision"):
-            self._train(monkeypatch, metrics={}, client=client, freeze_vision=True)
-
-    def test_a_running_job_that_kept_freeze_vision_trains(self, monkeypatch):
-        client = SimpleNamespace(get_job=lambda job_id: self._job({"freeze_vision": True}))
-
-        body, steps, _ = self._train(monkeypatch, metrics={}, client=client, freeze_vision=True)
-
-        (training,) = [sub for sub in body["sub_job_configs"] if sub["job_type"] == "training"]
-        assert training["training_config"]["freeze_vision"] is True
-        assert len(steps) == 1
-
-    def test_without_freeze_vision_the_job_is_not_read(self, monkeypatch):
-        def no_get_job(job_id):
-            raise AssertionError("only a freeze_vision run reads the job record")
-
-        body, steps, _ = self._train(monkeypatch, metrics={}, client=SimpleNamespace(get_job=no_get_job))
-
-        (training,) = [sub for sub in body["sub_job_configs"] if sub["job_type"] == "training"]
-        assert "freeze_vision" not in training["training_config"]
-        assert "source_checkpoint_info" not in training
-        assert len(steps) == 1
-
-
-def test_freeze_vision_dropped_reads_the_training_sub_job():
-    from recipes.sft_quickstart.captain.task import freeze_vision_dropped
-
-    def job(*subs):
-        return {"sub_jobs": list(subs)}
-
-    sampling = {"job_type": "sampling", "inference_config": {}}
-    assert freeze_vision_dropped(job(sampling, {"job_type": "training", "training_config": {}}))
-    assert freeze_vision_dropped(job({"job_type": "training", "training_config": None}))
-    assert not freeze_vision_dropped(job({"job_type": "training", "training_config": {"freeze_vision": True}}))
-    assert not freeze_vision_dropped(job(sampling))
-
-
-def _training_sub(body):
-    (training,) = [sub for sub in body["sub_job_configs"] if sub["job_type"] == "training"]
-    return training
-
-
-def test_external_stage_path_starts_the_training_sub_job_from_it():
-    runner = _runner()
-    from recipes.sft_quickstart.captain.train import Config
-
-    body = runner.job_body(Config(config="unused"))
-    plain = runner.job_body(Config(config="unused"))
-    _captain(external_stage_path="@DB.SCHEMA.STAGE/untied").adjust_job(body)
-    _captain().adjust_job(plain)
-    training, plain_training = _training_sub(body), _training_sub(plain)
-
-    assert training["source_checkpoint_info"] == {"external_stage_path": "@DB.SCHEMA.STAGE/untied"}
-    assert "source_checkpoint_info" not in plain_training
-    assert training["training_config"]["model_options"] == {"numerics": {"fp32_parity": False}}
-    assert training["model_name"] == "Qwen/Qwen3.5-4B"
-    assert training["training_config"]["train_batch_size"] == 16
-    assert training["training_config"]["max_seq_len"] == 66048
-
-
-def test_freeze_vision_is_sent_only_when_asked():
-    runner = _runner()
-    from recipes.sft_quickstart.captain.train import Config
-
-    def training_config(**settings):
-        body = runner.job_body(Config(config="unused"))
-        _captain(**settings).adjust_job(body)
-        return _training_sub(body)["training_config"]
-
-    assert training_config(freeze_vision=True)["freeze_vision"] is True
-    assert "freeze_vision" not in training_config()
-
 
 def test_a_default_run_takes_the_examples_release_image():
     runner = _runner()
@@ -460,15 +367,11 @@ def test_the_entry_point_hands_the_captain_options_to_the_task(monkeypatch):
             config="unused",
             captain_repo="repo",
             data="rows.jsonl",
-            external_stage_path="@DB.SCHEMA.STAGE/untied",
-            freeze_vision=True,
         )
     )
 
     task = seen["task"]
     assert task.loss_tokens_per_step == 13205.9
-    assert task.external_stage_path == "@DB.SCHEMA.STAGE/untied"
-    assert task.freeze_vision is True
     assert task.processor == "Qwen/Qwen3.5-4B"
 
 

@@ -77,11 +77,7 @@ class Task(Protocol):
 
     def sample_prompt(self) -> str | None: ...
 
-    # Optional hooks, used when the task defines them:
-    #   adjust_job(body) -> None          edits the job body before the job is created.
-    #   job_started(client, job_id) -> None
-    #                                     checks the running job before the first step.
-    #   step_loss() -> StepLoss           the loss every step trains on; CausalCrossEntropy otherwise.
+    # Optional: step_loss() -> StepLoss, the loss every step trains on; CausalCrossEntropy otherwise.
 
 
 class StepLoss(Protocol):
@@ -172,16 +168,12 @@ def collate_sequences(
     return kwargs, context
 
 
-def batch_media_processing(config: Config, kwargs: dict[str, Any]) -> dict | None:
-    """The frame's ``media_processing`` for a batch with encoded media, else None.
+def batch_media_processing(kwargs: dict[str, Any]) -> dict | None:
+    """The frame's ``media_processing``: ``{}`` (vLLM's defaults) for a batch with encoded media, else None.
 
-    A supervised job has no sampling sub-job to copy media settings from, so they come from
-    ``config.media_processing`` when the example's config defines one; ``{}`` (no example
-    defines one yet) is vLLM's defaults.
+    A supervised job has no sampling sub-job to copy media settings from.
     """
-    if not encoded_media_batch(kwargs):
-        return None
-    return dict(getattr(config, "media_processing", None) or {})
+    return {} if encoded_media_batch(kwargs) else None
 
 
 def lr_multiplier(step: int, total_steps: int, *, schedule: str = "linear", warmup_ratio: float = 0.0) -> float:
@@ -212,12 +204,8 @@ def heldout_nll(
     pad_token_id: int,
     max_seq_len: int,
     pad_to_max_seq_len: bool = False,
-    media_processing: dict | None = None,
 ) -> float:
-    """Token-weighted mean NLL over whole batches, from no-grad forward passes.
-
-    ``media_processing`` goes with batches that carry encoded media.
-    """
+    """Token-weighted mean NLL over whole batches, from no-grad forward passes."""
     total_nll = 0.0
     total_weight = 0.0
     for start in range(0, len(sequences), batch_size):
@@ -234,7 +222,7 @@ def heldout_nll(
             client,
             job_id,
             kwargs,
-            media_processing=media_processing if encoded_media_batch(kwargs) else None,
+            media_processing=batch_media_processing(kwargs),
         )["logprobs"]
         total_nll -= float((logprobs.float() * loss_mask).sum())
         total_weight += float(loss_mask.sum())
@@ -250,9 +238,6 @@ def train(config: Config, task: Task) -> dict[str, Any]:
         logger.info("Using debug image_tag=%s", config.debug_image_tag)
 
     body = job_body(config)
-    adjust_job = getattr(task, "adjust_job", None)
-    if callable(adjust_job):
-        adjust_job(body)
     training_sub = next(
         (
             sub
@@ -331,15 +316,11 @@ def train(config: Config, task: Task) -> dict[str, Any]:
             pad_token_id=pad_token_id,
             max_seq_len=max_seq_len,
             pad_to_max_seq_len=config.pad_to_max_length,
-            media_processing=dict(getattr(config, "media_processing", None) or {}),
         )
         logger.info("valid_nll %.4f", valid_nll)
         return {"valid_nll": valid_nll, "time_valid": time.time() - eval_start}
 
     with running_job(client, body, job_id=config.job_id) as job_id:
-        job_started = getattr(task, "job_started", None)
-        if callable(job_started):
-            job_started(client, job_id)
         ml_logger = setup_logging(config, client=client, job_id=job_id)
         for step in range(total_steps):
             metrics: dict[str, float] = {}
@@ -380,7 +361,7 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                 context=step_loss.context(context),
                 learning_rate=current_lr,
                 processing=step_loss.processing(),
-                media_processing=batch_media_processing(config, kwargs),
+                media_processing=batch_media_processing(kwargs),
             )
 
             metrics.update(fwd_bwd_result.get("metrics") or {})
