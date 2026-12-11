@@ -59,7 +59,10 @@ _SESSION_PREFIX = 'Snowflake Token="'
 
 # The longest an endpoint JWT may live; Snowflake accepts at most an hour.
 MAX_JWT_LIFETIME = 3600
-_KEY_FIELDS = ("private_key_file", "private_key_path", "private_key")
+# The default stays under the maximum, for clock skew, until a live call shows an hour works.
+DEFAULT_JWT_LIFETIME = 3000
+# The key settings the Connector reads (it has no private_key_path).
+_KEY_FIELDS = ("private_key_file", "private_key")
 
 
 class PatRejectedError(SnowflakeProfileError):
@@ -173,15 +176,17 @@ class CredentialProvider:
         self._require_open()
         return self._backend.refresh(sent_headers)
 
-    def endpoint_jwt(self, lifetime: int = MAX_JWT_LIFETIME) -> str:
+    def endpoint_jwt(self, lifetime: int = DEFAULT_JWT_LIFETIME) -> str:
         """A key-pair JWT for endpoints that take an API key, such as the OpenAI-compatible ones.
 
         It is signed with the profile's private key, as the Snowflake Connector
         signs its own, and is valid for ``lifetime`` seconds. Each call makes a
-        new one; nothing is sent.
+        new one; nothing is sent. A JWT can't be refreshed: a client that keeps
+        one as a fixed ``api_key`` gets 401s once it expires, so call this
+        again before then.
 
         Args:
-            lifetime: Seconds the JWT is valid, from 1 to 3600.
+            lifetime: Seconds the JWT is valid, from 1 to 3600; 3000 by default.
 
         Returns:
             The JWT, to send as ``Authorization: Bearer <JWT>``. It is a secret: never log it.
@@ -238,7 +243,10 @@ def _signs_in_with_a_key_pair(values: Mapping[str, Any]) -> bool:
 
 
 def _private_key(profile: str, values: Mapping[str, Any]) -> Any:
-    """The profile's private key, loaded as the Connector loads it (a PEM file, or base64 DER inline)."""
+    """The profile's private key, loaded as the Connector loads it (a PEM file, or base64 DER inline).
+
+    Like the Connector, ``private_key_file`` is opened with ``~`` expanded.
+    """
     import base64
 
     from cryptography.hazmat.primitives.serialization import load_der_private_key
@@ -246,7 +254,7 @@ def _private_key(profile: str, values: Mapping[str, Any]) -> Any:
 
     password = values.get("private_key_file_pwd")
     password = password.encode("utf-8") if isinstance(password, str) else password
-    path = values.get("private_key_file") or values.get("private_key_path")
+    path = values.get("private_key_file")
     try:
         if path:
             from pathlib import Path
@@ -261,10 +269,10 @@ def _private_key(profile: str, values: Mapping[str, Any]) -> Any:
         where = f"its private key file {path}" if path else "its private_key"
         reason = exc.strerror if isinstance(exc, OSError) else type(exc).__name__
         raise ValueError(f"profile {profile!r}: can't read {where} ({reason}); check the file and private_key_file_pwd") from None
-    raise ValueError(f"profile {profile!r} has no private_key_file, private_key_path or private_key")
+    raise ValueError(f"profile {profile!r} has no private_key_file or private_key")
 
 
-def _key_pair_jwt(profile: str, lifetime: int = MAX_JWT_LIFETIME) -> str:
+def _key_pair_jwt(profile: str, lifetime: int = DEFAULT_JWT_LIFETIME) -> str:
     """A key-pair JWT for ``profile``, valid for ``lifetime`` seconds (see CredentialProvider.endpoint_jwt).
 
     Reads only local files; nothing signs in.
@@ -278,7 +286,8 @@ def _key_pair_jwt(profile: str, lifetime: int = MAX_JWT_LIFETIME) -> str:
 
     Raises:
         ValueError: The profile doesn't sign in with a key pair, its key can't
-            be read, or ``lifetime`` is out of range.
+            be read or used, ``lifetime`` is out of range, or
+            ``JWT_LIFETIME_IN_SECONDS`` changes it.
     """
     from cortex_training import _profiles
 
@@ -299,14 +308,25 @@ def _key_pair_jwt(profile: str, lifetime: int = MAX_JWT_LIFETIME) -> str:
 
     # The Connector's own claims (iss ACCOUNT.USER.SHA256:<fingerprint>, sub, iat, exp) and
     # signing; its default lifetime is 60 s, so it's set here.
-    signer = AuthByKeyPair(private_key=_private_key(profile, values), lifetime_in_seconds=lifetime)
-    token = signer.prepare(account=str(account), user=str(user))
-    # The Connector lets JWT_LIFETIME_IN_SECONDS override the lifetime; never exceed the one asked for.
+    key = _private_key(profile, values)
+    try:
+        signer = AuthByKeyPair(private_key=key, lifetime_in_seconds=lifetime)
+        token = signer.prepare(account=str(account), user=str(user))
+    except Exception as exc:
+        # The Connector's error type and number only: never the key, its passphrase, or a JWT.
+        errno = getattr(exc, "errno", None)
+        detail = f"{type(exc).__name__}{f' {errno}' if errno else ''}"
+        raise ValueError(f"profile {profile!r}: the Snowflake Connector couldn't sign a JWT with its key ({detail})") from None
+    # The Connector lets JWT_LIFETIME_IN_SECONDS change the lifetime: a longer JWT is over
+    # the limit, and a shorter one would expire under a caller that asked for more.
     import jwt
 
     claims = jwt.decode(token, options={"verify_signature": False})
-    if claims["exp"] - claims["iat"] > lifetime:
-        raise ValueError("JWT_LIFETIME_IN_SECONDS is set and asks for a longer JWT; unset it")
+    if claims["exp"] - claims["iat"] != lifetime:
+        raise ValueError(
+            f"JWT_LIFETIME_IN_SECONDS is set and changes the JWT's lifetime to {claims['exp'] - claims['iat']} s "
+            f"(asked for {lifetime} s); unset it"
+        )
     return token
 
 

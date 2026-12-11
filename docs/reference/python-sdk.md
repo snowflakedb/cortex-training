@@ -127,14 +127,19 @@ The provider has `host` (the form HTTPS calls use), `base_url`, `database`,
   can't be pickled: call `credential_provider()` in each process.
 - Its `repr()` names the profile and host, never a token, and it logs no token.
   `close()` (or leaving the `with` block) ends the session.
-- `endpoint_jwt(lifetime=3600)` returns a key-pair JWT, for endpoints that take
+- `endpoint_jwt(lifetime=3000)` returns a key-pair JWT, for endpoints that take
   an API key (`Authorization: Bearer <JWT>`), such as an OpenAI-compatible
   client's `api_key`. It needs a profile that signs in with a key pair
-  (`authenticator = "SNOWFLAKE_JWT"` with `private_key_file`, and
-  `private_key_file_pwd` for an encrypted key). It's signed with the profile's
-  key, with the claims the Snowflake Connector uses, and lives `lifetime`
-  seconds, at most an hour; each call makes a new one, reading only local files.
-  Other profiles, and the CI variables, raise a `ValueError`.
+  (`authenticator = "SNOWFLAKE_JWT"` with `private_key_file`, or
+  `private_key`, and `private_key_file_pwd` for an encrypted key). It's signed
+  with the profile's key, with the claims the Snowflake Connector uses, and
+  lives `lifetime` seconds: 3000 by default, at most 3600 (an hour). A JWT can't
+  be refreshed, so a client that keeps one as a fixed `api_key` gets 401s once
+  it expires: call `endpoint_jwt()` again before then. Each call makes a new
+  one, reading only local files. Other profiles, and the CI variables, raise a
+  `ValueError`, as does `JWT_LIFETIME_IN_SECONDS` if set, since the Connector
+  would let it change the lifetime. Whether the endpoints also want
+  `X-Snowflake-Authorization-Token-Type: KEYPAIR_JWT` isn't checked live yet.
 
 ## Client metrics
 

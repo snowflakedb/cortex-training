@@ -320,7 +320,7 @@ def test_a_key_pair_profile_makes_a_signed_jwt_with_the_connector_s_claims(conne
     fingerprint = "SHA256:" + base64.b64encode(hashlib.sha256(der).digest()).decode()
     assert claims["iss"] == f"MYORG-MY_ACCT.ME.{fingerprint}"
     assert claims["sub"] == "MYORG-MY_ACCT.ME"
-    assert claims["exp"] - claims["iat"] == 3600
+    assert claims["exp"] - claims["iat"] == 3000  # the default, under the 3600 s limit
     assert before - 5 <= claims["iat"] <= before + 5
 
 
@@ -334,11 +334,13 @@ def test_the_lifetime_is_bounded_and_can_be_shorter(connector, tmp_path):
                 creds.endpoint_jwt(lifetime=bad)
 
 
-def test_an_environment_override_can_t_make_it_longer(connector, tmp_path, monkeypatch):
+@pytest.mark.parametrize("seconds", ["86400", "60"])
+def test_an_environment_override_can_t_change_the_lifetime(connector, tmp_path, monkeypatch, seconds):
+    # Longer would be over the limit; shorter would expire under a caller that asked for more.
     _key_pair_profile(tmp_path)
-    monkeypatch.setenv("JWT_LIFETIME_IN_SECONDS", "86400")
+    monkeypatch.setenv("JWT_LIFETIME_IN_SECONDS", seconds)
     with credentials.credential_provider("kp") as creds:
-        with pytest.raises(ValueError, match="JWT_LIFETIME_IN_SECONDS"):
+        with pytest.raises(ValueError, match=f"JWT_LIFETIME_IN_SECONDS is set and changes .* to {seconds} s"):
             creds.endpoint_jwt()
 
 
@@ -379,3 +381,38 @@ def test_no_jwt_in_repr_or_logs(connector, tmp_path, caplog):
             text = repr(creds) + str(creds)
     assert token not in text and token not in caplog.text
     assert token.split(".")[2] not in caplog.text  # nor its signature
+
+
+def test_private_key_path_is_not_a_key_setting(connector, tmp_path):
+    # The Connector has no private_key_path, so a profile with only that doesn't sign in with a key pair.
+    _key_pair_profile(tmp_path)
+    path = Path(os.environ["SNOWFLAKE_HOME"]) / "connections.toml"
+    path.write_text(path.read_text() + f'\n[pathonly]\naccount = "ACME"\nuser = "ME"\nprivate_key_path = "{tmp_path / "kp.p8"}"\n')
+    from cortex_training.credentials import _key_pair_jwt
+
+    with pytest.raises(ValueError, match="needs a key-pair profile"):
+        _key_pair_jwt("pathonly")
+
+
+def test_a_tilde_in_the_key_file_is_expanded_as_the_connector_does(connector, tmp_path, monkeypatch):
+    public_key = _key_pair_profile(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = Path(os.environ["SNOWFLAKE_HOME"]) / "connections.toml"
+    path.write_text(path.read_text().replace(f'"{tmp_path / "kp.p8"}"', '"~/kp.p8"'))
+    assert 'private_key_file = "~/kp.p8"' in path.read_text()
+    with credentials.credential_provider("kp") as creds:
+        assert _claims(creds.endpoint_jwt(), public_key)["sub"] == "MYORG-MY_ACCT.ME"
+
+
+def test_a_signing_error_is_a_value_error_without_secrets(connector, tmp_path, monkeypatch):
+    _key_pair_profile(tmp_path, passphrase="KEY-PASSPHRASE")
+    from snowflake.connector.auth.keypair import AuthByKeyPair
+
+    def broken(self, **_kwargs):
+        raise TypeError("Expected bytes, got KEY-PASSPHRASE")
+
+    monkeypatch.setattr(AuthByKeyPair, "prepare", broken)
+    with credentials.credential_provider("kp") as creds:
+        with pytest.raises(ValueError, match="couldn't sign a JWT with its key \\(TypeError\\)") as failure:
+            creds.endpoint_jwt()
+    assert "KEY-PASSPHRASE" not in str(failure.value)
