@@ -12,7 +12,9 @@ under it already give the next steps, the same as the TUI shows.
 |---|---|---|
 | `403` on every call, or "Verify the account name is correct" | The network can't reach the account (a VPN that's off), or the user has no network policy, which a PAT needs | Check the VPN. Otherwise see [Network policy requirement](https://github.com/snowflakedb/cortex-training/blob/main/docs/getting-started/authentication.md#network-policy-requirement) |
 | "Programmatic access token is invalid" | The PAT expired, was revoked, or was mistyped | The user creates a new PAT in Snowsight, then runs `cortex-training login` |
-| `517600`, or "isn't enabled on account" | Cortex Training isn't enabled on that account | The user contacts their Snowflake account team, or picks a profile on another account |
+| `390190` and "SAML Identity Provider account parameter" | The profile uses SAML browser sign-in and Snowflake rejected the identity-provider request | Verify the account address. For a wizard-created profile, create a new profile with **Browser sign-in (Snowflake OAuth)**, the same flow as `snow auth login` |
+| "The requested scope is invalid" and the browser URL includes `offline_access` alongside `refresh_token` | An older Snowflake Python Connector adds a scope that Snowflake OAuth rejects | Press Ctrl+C to stop waiting. Upgrade `snowflake-connector-python` to 4.8.1 or later in the environment that runs `cortex-training`, then retry `cortex-training login NAME` with the saved profile |
+| "Cortex Training API is not enabled for this account" or "isn't enabled on account" | Cortex Training isn't enabled on that account | Email the account locator, organization name, and region shown by `cortex-training login` to `cortex-training@snowflake.com` to request activation. Login keeps a newly saved profile. Once enabled, run the displayed `cortex-training login NAME` command to finish setup |
 | "Schema DB.SCHEMA is not found or not authorized" | The database or schema doesn't exist, or the role can't see it | `cortex-training login` offers to create a missing database (it shows the SQL and asks). For an existing one, an admin runs `GRANT USAGE ON DATABASE DB TO ROLE R` and `GRANT USAGE ON SCHEMA DB.SCHEMA TO ROLE R` |
 | `003001` and "must have USE CORTEX TRAINING granted" | The role lacks the account privilege for creating jobs | An account admin runs `GRANT USE CORTEX TRAINING ON ACCOUNT TO ROLE R` |
 | "CREATE EXPERIMENT privilege required on schema" | Each job creates an experiment; the role can't in that schema | An admin runs `GRANT CREATE EXPERIMENT ON SCHEMA DB.SCHEMA TO ROLE R` |
@@ -23,3 +25,18 @@ under it already give the next steps, the same as the TUI shows.
 
 The full list of privileges per operation is in
 [Access control](https://github.com/snowflakedb/cortex-training/blob/main/docs/reference/rest-api.md#37-access-control).
+
+
+## A deployment owner can't read the backing job
+
+For an existing PRODUCTION deployment, use `cortex-training model-deployment
+list`, `cortex-training model-deployment describe SUPPORT_BOT`, and
+`cortex-training model-deployment wait SUPPORT_BOT`. These commands use the
+MODEL DEPLOYMENT's visibility, so job access isn't also needed. The list
+includes the name and the full model name to send in a chat request.
+
+The service still requires job access to drop by ID. When an owner lacks job
+access, use `cortex-training model-deployment drop SUPPORT_BOT`. Don't grant
+job access just to read or drop an existing named deployment. If deployment
+reads are disabled, the client falls back to visible jobs for list and ID
+reads; name reads keep the service's feature-disabled error.

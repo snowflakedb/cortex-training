@@ -150,20 +150,24 @@ def test_status_shows_the_note_only_in_a_terminal(monkeypatch, tmp_path):
     assert "agent skill is from" not in err
 
 
-def test_the_wheel_ships_the_skill(tmp_path):
+def test_the_wheel_ships_the_skill_and_catalog(tmp_path):
     # Built from a copy of the project, so no build output is left in the checkout.
     pytest.importorskip("setuptools")
     import shutil
 
     project = tmp_path / "project"
     shutil.copytree(REPO_ROOT / "src", project / "src", ignore=shutil.ignore_patterns("*.egg-info", "__pycache__"))
-    for name in ("pyproject.toml", "README.md", "LICENSE"):
+    catalog = REPO_ROOT / "model-catalog" / "models"
+    shutil.copytree(catalog, project / "model-catalog" / "models")
+    for name in ("pyproject.toml", "setup.py", "README.md", "LICENSE"):
         if (REPO_ROOT / name).exists():
             shutil.copy(REPO_ROOT / name, project / name)
     out = tmp_path / "dist"
     script = "import sys; from setuptools import build_meta; build_meta.build_wheel(sys.argv[1])"
     subprocess.run([sys.executable, "-c", script, str(out)], cwd=project, check=True, capture_output=True, timeout=600)
     (wheel,) = out.glob("cortex_training-*.whl")
-    names = zipfile.ZipFile(wheel).namelist()
-    for name in ("SKILL.md", "troubleshooting.md"):
-        assert f"cortex_training/skills/cortex-training-setup/{name}" in names
+    with zipfile.ZipFile(wheel) as archive:
+        for name in ("SKILL.md", "troubleshooting.md"):
+            assert f"cortex_training/skills/cortex-training-setup/{name}" in archive.namelist()
+        for path in catalog.rglob("*.json"):
+            assert archive.read(f"cortex_training/_catalog_data/{path.relative_to(catalog).as_posix()}") == path.read_bytes()

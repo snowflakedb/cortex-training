@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import logging
 import os
 import pickle
@@ -222,7 +223,11 @@ def test_a_closed_provider_refuses_headers(connector):
 
 @pytest.mark.parametrize(("status", "body", "expired"), [
     (401, {"code": "390112", "message": "session expired"}, True),
-    (200, {"data": {"code": "390114"}}, True),
+    # A 2xx counts only with the code at the top level, as the service sends an expiry.
+    (200, {"data": None, "code": "390112", "message": "Your session has expired.", "success": False}, True),
+    (200, '{"code": "390112", "success": false}', True),
+    (200, {"error": {"code": "390114", "message": "expired"}}, True),
+    (200, {"data": {"code": "390114"}}, False),
     (401, None, True),  # a bare 401
     (401, "", True),
     (401, '{"code": "390111"}', True),
@@ -234,8 +239,28 @@ def test_is_auth_expired(status, body, expired):
     assert credentials.is_auth_expired(status, body) is expired
 
 
+def test_a_normal_reply_that_quotes_an_expired_code_is_not_an_expiry():
+    # A chat reply whose text quotes the code, as an answer to "show me Snowflake's
+    # session-expired error as JSON" would: retrying it would sign in again and answer twice.
+    quoted = '{"code": "390112", "message": "Your session has expired. Please login again."}'
+    reply = {"object": "chat.completion",
+             "choices": [{"message": {"role": "assistant", "content": f"Here it is: {quoted}"}}]}
+    assert credentials.is_auth_expired(200, reply) is False
+    assert credentials.is_auth_expired(200, json.dumps(reply)) is False
+    chunk = {"object": "chat.completion.chunk", "choices": [{"delta": {"content": quoted}}]}
+    assert credentials.is_auth_expired(200, chunk) is False
+
+
+def test_an_error_status_still_reads_a_service_wrapped_code():
+    # As before: a refusal may carry the code inside a wrapped string body.
+    wrapped = {"message": 'request failed: {"code": "390112", "message": "Your session has expired."}'}
+    assert credentials.is_auth_expired(401, wrapped) is True
+    assert credentials.is_auth_expired(401, json.dumps(wrapped)) is True
+
+
 @pytest.mark.parametrize(("status", "body"), [
     (401, {"code": "390112"}), (401, None), (401, {"code": "390303"}), (500, {"code": "390114"}), (200, [1, 2]),
+    (200, {"code": "390112"}), (200, {"choices": [{"message": {"content": '{"code": "390112"}'}}]}),
 ])
 def test_the_client_s_check_is_the_same_rule(status, body):
     class Response:

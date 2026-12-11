@@ -22,6 +22,7 @@
         "ep_size": 4,
         "model_options": {
           "lm_head": {
+            "token_chunk_size": 8192,
             "cross_entropy": false
           }
         },

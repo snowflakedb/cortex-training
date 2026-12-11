@@ -20,18 +20,28 @@ the response is server-sent events: one ``data: {chunk}`` line per delta, and
 ``data: [DONE]`` at the end. The endpoint takes ``max_completion_tokens`` and
 rejects ``max_tokens`` (HTTP 400 ``unsupported_parameter``). Only ``requests``
 is needed, so the example runs without the ``openai`` package.
+
+A call takes its auth headers (from :mod:`cortex_training.credentials`, or
+:func:`pat_headers`) and, optionally, a ``refresh`` that returns new ones: an
+answer that says the token expired is retried once with them. A stream is
+retried only before its first chunk.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import time
+from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 import requests
+
+from cortex_training.credentials import is_auth_expired
 
 SSE_DATA_PREFIX = "data:"
 SSE_DONE = "[DONE]"
@@ -39,13 +49,18 @@ SSE_DONE = "[DONE]"
 ERROR_BODY_LIMIT = 500
 
 
-def deployment_headers(pat: str) -> dict[str, str]:
-    """Return the headers that authenticate a deployment call with a PAT."""
-    return {
-        "Authorization": f"Bearer {pat}",
-        "X-Snowflake-Authorization-Token-Type": "PROGRAMMATIC_ACCESS_TOKEN",
-        "Content-Type": "application/json",
-    }
+# Returns new auth headers after an answer rejected the ones it's given as expired.
+Refresh = Callable[[Mapping[str, str]], Mapping[str, str]]
+
+
+def pat_headers(pat: str) -> dict[str, str]:
+    """Return the auth headers that send a PAT itself."""
+    return {"Authorization": f"Bearer {pat}", "X-Snowflake-Authorization-Token-Type": "PROGRAMMATIC_ACCESS_TOKEN"}
+
+
+def deployment_headers(auth: Mapping[str, str]) -> dict[str, str]:
+    """Return the headers for a deployment call: ``auth`` plus the JSON content type."""
+    return {**auth, "Content-Type": "application/json"}
 
 
 def chat_messages(prompt: str, system: str | None = None) -> list[dict[str, str]]:
@@ -137,9 +152,16 @@ def _raise_for_status(response: requests.Response) -> None:
     raise DeploymentCallError(f"chat completions returned HTTP {response.status_code}: {body}")
 
 
+def _body(response: requests.Response) -> Any:
+    try:
+        return response.json()
+    except ValueError:
+        return response.text
+
+
 def stream_chat(
     base_url: str,
-    pat: str,
+    auth: Mapping[str, str],
     *,
     model: str,
     messages: list[dict[str, str]],
@@ -149,52 +171,90 @@ def stream_chat(
     verify_ssl: bool = True,
     timeout: float = 300.0,
     session: requests.Session | None = None,
+    refresh: Refresh | None = None,
 ) -> ChatResult:
-    """Stream one chat completion, calling ``on_delta(text)`` for each delta."""
+    """Stream one chat completion, calling ``on_delta(text)`` for each delta.
+
+    If the answer, or its first chunk, says ``auth`` expired, the call is sent
+    once more with ``refresh(auth)``.
+    """
     http = session or requests.Session()
     result = ChatResult()
     deltas: list[str] = []
     started = time.monotonic()
-    with http.post(
-        f"{base_url.rstrip('/')}/chat/completions",
-        headers={**deployment_headers(pat), "Accept": "text/event-stream"},
-        json={
-            "model": model,
-            "messages": messages,
-            "max_completion_tokens": max_completion_tokens,
-            "temperature": temperature,
-            "stream": True,
-            # Adds a final chunk with no choices that carries the token counts.
-            "stream_options": {"include_usage": True},
-        },
-        stream=True,
-        verify=verify_ssl,
-        timeout=timeout,
-    ) as response:
-        _raise_for_status(response)
-        for chunk in iter_sse_chunks(response.iter_lines(decode_unicode=True)):
-            result.chunks += 1
-            if chunk.get("usage"):
-                result.usage = chunk["usage"]
-            choices = chunk.get("choices") or ()
-            if choices and choices[0].get("finish_reason"):
-                result.finish_reason = choices[0]["finish_reason"]
-            text = chunk_text(chunk)
-            if not text:
+    for retry in (False, True):
+        with http.post(
+            f"{base_url.rstrip('/')}/chat/completions",
+            headers={**deployment_headers(auth), "Accept": "text/event-stream"},
+            json={
+                "model": model,
+                "messages": messages,
+                "max_completion_tokens": max_completion_tokens,
+                "temperature": temperature,
+                "stream": True,
+                # Adds a final chunk with no choices that carries the token counts.
+                "stream_options": {"include_usage": True},
+            },
+            stream=True,
+            verify=verify_ssl,
+            timeout=timeout,
+        ) as response:
+            can_retry = refresh is not None and not retry
+            if not response.ok:
+                if can_retry and is_auth_expired(response.status_code, response.text):
+                    auth = refresh(auth)
+                    continue
+                _raise_for_status(response)
+            lines = iter(response.iter_lines(decode_unicode=True))
+            first = _first_data_line(lines)
+            if can_retry and first is not None and is_auth_expired(200, _data(first)):
+                auth = refresh(auth)
                 continue
-            if result.time_to_first_token is None:
-                result.time_to_first_token = time.monotonic() - started
-            deltas.append(text)
-            if on_delta is not None:
-                on_delta(text)
+            rest = itertools.chain([first] if first is not None else [], lines)
+            _read_stream(rest, result, deltas, on_delta, started)
+            break
     result.text = "".join(deltas)
     result.total_seconds = time.monotonic() - started
     return result
 
 
+def _first_data_line(lines: Iterator[str | bytes]) -> str | bytes | None:
+    """The first ``data`` line of a stream, skipping blanks and comments; None if there is none."""
+    for raw in lines:
+        line = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+        if line.startswith(SSE_DATA_PREFIX):
+            return raw
+    return None
+
+
+def _data(raw: str | bytes) -> str:
+    line = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    return line[len(SSE_DATA_PREFIX) :].strip()
+
+
+def _read_stream(
+    lines: Iterable[str | bytes], result: ChatResult, deltas: list[str], on_delta: Any, started: float
+) -> None:
+    for chunk in iter_sse_chunks(lines):
+        result.chunks += 1
+        if chunk.get("usage"):
+            result.usage = chunk["usage"]
+        choices = chunk.get("choices") or ()
+        if choices and choices[0].get("finish_reason"):
+            result.finish_reason = choices[0]["finish_reason"]
+        text = chunk_text(chunk)
+        if not text:
+            continue
+        if result.time_to_first_token is None:
+            result.time_to_first_token = time.monotonic() - started
+        deltas.append(text)
+        if on_delta is not None:
+            on_delta(text)
+
+
 def complete_chat(
     base_url: str,
-    pat: str,
+    auth: Mapping[str, str],
     *,
     model: str,
     messages: list[dict[str, str]],
@@ -203,22 +263,30 @@ def complete_chat(
     verify_ssl: bool = True,
     timeout: float = 300.0,
     session: requests.Session | None = None,
+    refresh: Refresh | None = None,
 ) -> ChatResult:
-    """Run one non-streaming chat completion."""
+    """Run one non-streaming chat completion.
+
+    If the answer says ``auth`` expired, the call is sent once more with ``refresh(auth)``.
+    """
     http = session or requests.Session()
     started = time.monotonic()
-    response = http.post(
-        f"{base_url.rstrip('/')}/chat/completions",
-        headers=deployment_headers(pat),
-        json={
-            "model": model,
-            "messages": messages,
-            "max_completion_tokens": max_completion_tokens,
-            "temperature": temperature,
-        },
-        verify=verify_ssl,
-        timeout=timeout,
-    )
+    for retry in (False, True):
+        response = http.post(
+            f"{base_url.rstrip('/')}/chat/completions",
+            headers=deployment_headers(auth),
+            json={
+                "model": model,
+                "messages": messages,
+                "max_completion_tokens": max_completion_tokens,
+                "temperature": temperature,
+            },
+            verify=verify_ssl,
+            timeout=timeout,
+        )
+        if refresh is None or retry or not is_auth_expired(response.status_code, _body(response)):
+            break
+        auth = refresh(auth)
     _raise_for_status(response)
     body = response.json()
     _raise_for_error_body(body)

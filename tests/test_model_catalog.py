@@ -43,6 +43,12 @@ _FULL_STANDARD_LONG = [
     "long/h200-inference-full",
     "long/h200-training-full",
 ]
+
+
+def _b300(files: list[str]) -> list[str]:
+    return [key.replace("/h200-", "/b300-") for key in files]
+
+
 EXPECTED_FILES = {
     "thinkingmachines/Inkling-2-Small-MXFP8": [
         "standard/h200-inference-full",
@@ -52,18 +58,24 @@ EXPECTED_FILES = {
         "long/h200-inference-lora",
         "long/h200-training-lora",
     ],
-    "Qwen/Qwen3-0.6B": _TRAINABLE_STANDARD,
-    "Qwen/Qwen3-1.7B": _TRAINABLE_STANDARD,
-    "Qwen/Qwen3-4B-Instruct-2507": _FULL_STANDARD_LONG,
-    "Qwen/Qwen3-8B": _TRAINABLE_STANDARD,
-    "Qwen/Qwen3.5-2B": _TRAINABLE_LONG + _TRAINABLE_STANDARD,
-    "Qwen/Qwen3.5-4B": _TRAINABLE_LONG + _TRAINABLE_STANDARD,
-    "Qwen/Qwen3.5-9B": _TRAINABLE_STANDARD + ["long/h200-inference-full", "long/h200-training-full"],
-    "Qwen/Qwen3.6-35B-A3B": _TRAINABLE_LONG + _TRAINABLE_STANDARD,
-    "Qwen/Qwen3.8-27B": _TRAINABLE_LONG + _TRAINABLE_STANDARD,
+    "Qwen/Qwen3-0.6B": _TRAINABLE_STANDARD + _b300(_TRAINABLE_STANDARD),
+    "Qwen/Qwen3-1.7B": _TRAINABLE_STANDARD + _b300(_TRAINABLE_STANDARD),
+    "Qwen/Qwen3-4B-Instruct-2507": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
+    "Qwen/Qwen3-8B": _TRAINABLE_STANDARD + _b300(_TRAINABLE_STANDARD),
+    "Qwen/Qwen3.5-2B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _b300(_TRAINABLE_LONG + _TRAINABLE_STANDARD),
+    "Qwen/Qwen3.5-4B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _b300(_TRAINABLE_LONG + _TRAINABLE_STANDARD),
+    "Qwen/Qwen3.5-9B": _TRAINABLE_STANDARD
+    + ["long/h200-inference-full", "long/h200-training-full"]
+    + _b300(_TRAINABLE_STANDARD + ["long/h200-inference-full", "long/h200-training-full"]),
+    "Qwen/Qwen3.6-35B-A3B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _b300(_FULL_STANDARD_LONG),
+    "Qwen/Qwen3.8-27B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _b300(_TRAINABLE_LONG + _TRAINABLE_STANDARD),
+    "Qwen/Qwen4-35B-A3B": ["standard/h200-inference-full", "long/h200-inference-full"],
+    "meta-models/Muse-Spark-Open-816B-A42B": ["standard/h200-inference-full", "long/h200-inference-full"],
     "Qwen/Qwen3-30B-A3B": [
         "standard/h200-inference-full",
         "standard/h200-training-full",
+        "standard/b300-inference-full",
+        "standard/b300-training-full",
     ],
     "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
         "standard/h200-inference-lora",
@@ -72,14 +84,15 @@ EXPECTED_FILES = {
         "long/h200-inference-lora",
         "long/h200-training-full",
         "long/h200-training-lora",
+        "standard/b300-training-lora",
     ],
     "openai/gpt-oss-120b": ["long/h200-inference-full"],
     "google/gemma-3-4b-it": _FULL_STANDARD_LONG,
     "google/gemma-4-31B-it": _FULL_STANDARD_LONG,
     "google/medgemma-4b-it": _FULL_STANDARD_LONG,
     "google/medgemma-1.5-4b-it": _FULL_STANDARD_LONG,
-    "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16": _FULL_STANDARD_LONG,
-    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": _FULL_STANDARD_LONG,
+    "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
     "zai-org/GLM-5.3": ["standard/h200-inference-full", "long/h200-inference-full"],
     "zai-org/GLM-5.3-Flash": [
         "standard/h200-inference-full",
@@ -120,11 +133,11 @@ def _config(body: dict) -> dict:
 
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
-        "models": 22,
-        "files": 105,
-        "training": 50,
-        "inference": 55,
-        "rl": 48,
+        "models": 24,
+        "files": 170,
+        "training": 81,
+        "inference": 89,
+        "rl": 78,
         "distillation": 1,
     }
 
@@ -161,6 +174,8 @@ def test_catalog_models_include_license_links():
         "Qwen/Qwen3.5-9B": "Apache 2.0",
         "Qwen/Qwen3.6-35B-A3B": "Apache 2.0",
         "Qwen/Qwen3.8-27B": "Apache 2.0",
+        "Qwen/Qwen4-35B-A3B": "Apache 2.0",
+        "meta-models/Muse-Spark-Open-816B-A42B": "Muse Model License",
         "Qwen/Qwen3-30B-A3B": "Apache 2.0",
         "Qwen/Qwen3-4B-Instruct-2507": "Apache 2.0",
         "deepseek-ai/DeepSeek-V4.1-Flash-1017": "MIT",
@@ -189,6 +204,8 @@ def test_moe_models_record_router_replay_geometry():
         "thinkingmachines/Inkling-2-Small-MXFP8": {"num_moe_layers": 48, "topk": 8, "num_experts": 384},
         "Qwen/Qwen3-30B-A3B": {"num_moe_layers": 48, "topk": 8, "num_experts": 128},
         "Qwen/Qwen3.6-35B-A3B": {"num_moe_layers": 40, "topk": 8, "num_experts": 256},
+        "Qwen/Qwen4-35B-A3B": {"num_moe_layers": 40, "topk": 8, "num_experts": 256},
+        "meta-models/Muse-Spark-Open-816B-A42B": {"num_moe_layers": 62, "topk": 8, "num_experts": 256},
         "deepseek-ai/DeepSeek-V4.1-Flash-1017": {"num_moe_layers": 40, "topk": 6, "num_experts": 384},
         "openai/gpt-oss-120b": {"num_moe_layers": 36, "topk": 4, "num_experts": 128},
         "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16": {"num_moe_layers": 23, "topk": 6, "num_experts": 128},
@@ -216,10 +233,20 @@ def test_validation_dates_match_completed_live_smokes():
         ("Qwen/Qwen3.5-4B", "standard/h200-training-lora"): "2026-09-02",
         ("Qwen/Qwen3.5-9B", "long/h200-inference-full"): "2026-10-14",
         ("Qwen/Qwen3.5-9B", "long/h200-training-full"): "2026-10-14",
-        ("Qwen/Qwen3.6-35B-A3B", "standard/h200-training-full"): "2026-09-02",
+        ("Qwen/Qwen3.6-35B-A3B", "standard/h200-training-full"): "2026-12-03",
         ("Qwen/Qwen3.6-35B-A3B", "standard/h200-training-lora"): "2026-11-05",
         ("Qwen/Qwen3.8-27B", "long/h200-training-full"): "2026-09-02",
         ("Qwen/Qwen3.8-27B", "long/h200-training-lora"): "2026-09-02",
+        ("Qwen/Qwen3.8-27B", "standard/b300-inference-full"): "2026-12-02",
+        ("Qwen/Qwen4-35B-A3B", "long/h200-inference-full"): "2026-12-08",
+        ("Qwen/Qwen4-35B-A3B", "standard/h200-inference-full"): "2026-12-08",
+        ("meta-models/Muse-Spark-Open-816B-A42B", "long/h200-inference-full"): "2026-12-09",
+        ("meta-models/Muse-Spark-Open-816B-A42B", "standard/h200-inference-full"): "2026-12-09",
+        ("Qwen/Qwen3.8-27B", "standard/b300-training-full"): "2026-12-02",
+        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "standard/h200-inference-full"): "2026-12-02",
+        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "standard/b300-inference-full"): "2026-12-02",
+        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "standard/b300-training-full"): "2026-12-02",
+        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "standard/h200-training-full"): "2026-12-02",
         ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "long/h200-training-full"): "2026-10-23",
         ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "long/h200-training-lora"): "2026-10-26",
         ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "standard/h200-training-full"): "2026-10-23",
@@ -230,8 +257,9 @@ def test_validation_dates_match_completed_live_smokes():
         ("google/medgemma-1.5-4b-it", "long/h200-training-full"): "2026-10-15",
         ("google/medgemma-4b-it", "long/h200-inference-full"): "2026-10-15",
         ("google/medgemma-4b-it", "long/h200-training-full"): "2026-10-15",
-        ("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", "long/h200-training-full"): "2026-10-14",
-        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "long/h200-training-full"): "2026-10-14",
+        ("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", "long/h200-training-full"): "2026-12-03",
+        ("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", "standard/h200-training-full"): "2026-12-03",
+        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "long/h200-training-full"): "2026-12-03",
         ("zai-org/GLM-5.3-Flash", "long/h200-inference-lora"): "2026-10-20",
         ("zai-org/GLM-5.3-Flash", "long/h200-training-lora"): "2026-10-20",
         ("zai-org/GLM-5.3-Flash-BF16", "long/h200-inference-full"): "2026-10-20",
@@ -240,6 +268,15 @@ def test_validation_dates_match_completed_live_smokes():
         ("thinkingmachines/Inkling-2-Small-MXFP8", "long/h200-training-lora"): "2026-11-12",
         ("thinkingmachines/Inkling-2-Small-MXFP8", "standard/h200-inference-lora"): "2026-11-12",
         ("thinkingmachines/Inkling-2-Small-MXFP8", "standard/h200-training-lora"): "2026-11-12",
+        ("Qwen/Qwen3.5-2B", "standard/b300-training-full"): "2026-12-04",
+        ("Qwen/Qwen3.5-2B", "standard/b300-training-lora"): "2026-12-04",
+        ("Qwen/Qwen3.5-2B", "standard/b300-inference-full"): "2026-12-04",
+        ("Qwen/Qwen3.5-2B", "standard/b300-inference-lora"): "2026-12-04",
+        ("Qwen/Qwen3.5-2B", "long/b300-training-full"): "2026-12-04",
+        ("Qwen/Qwen3.5-2B", "long/b300-training-lora"): "2026-12-04",
+        ("Qwen/Qwen3.5-2B", "long/b300-inference-full"): "2026-12-04",
+        ("Qwen/Qwen3.5-2B", "long/b300-inference-lora"): "2026-12-04",
+        ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "standard/b300-training-lora"): "2026-12-04",
     }
 
 
@@ -281,6 +318,10 @@ def test_files_keep_their_source_sequence_lengths():
         ("Qwen/Qwen3.8-27B", "long", "training"): 262144,
         ("Qwen/Qwen3.8-27B", "standard", "inference"): 65536,
         ("Qwen/Qwen3.8-27B", "standard", "training"): 65536,
+        ("Qwen/Qwen4-35B-A3B", "long", "inference"): 262144,
+        ("Qwen/Qwen4-35B-A3B", "standard", "inference"): 65536,
+        ("meta-models/Muse-Spark-Open-816B-A42B", "long", "inference"): 262144,
+        ("meta-models/Muse-Spark-Open-816B-A42B", "standard", "inference"): 65536,
         ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "long", "inference"): 262144,
         ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "long", "training"): 262144,
         ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "standard", "inference"): 65536,
@@ -365,9 +406,15 @@ def test_inference_job_args_picks_the_models_own_standard_tier():
 
 
 def test_every_file_names_its_hardware():
-    assert {
-        _body(model_id, key)["hardware"] for model_id, files in EXPECTED_FILES.items() for key in files
-    } == {"H200"}
+    mismatched = [
+        (model_id, key)
+        for model_id, files in EXPECTED_FILES.items()
+        for key in files
+        if _body(model_id, key)["hardware"] != key.split("/")[1].split("-")[0].upper()
+    ]
+    assert mismatched == []
+    hardware = {key.split("/")[1].split("-")[0] for files in EXPECTED_FILES.values() for key in files}
+    assert hardware == {"h200", "b300"}
 
 
 def test_qwen3_8b_files_carry_the_example_defaults():
@@ -455,7 +502,10 @@ def test_lora_inference_files_match_their_training_adapter():
 def test_qwen_inference_uses_single_gpu_tensor_parallelism(model_id):
     for key in EXPECTED_FILES[model_id]:
         # Qwen3.5-9B's 262,144-token long tier serves on eight GPUs instead.
-        if "inference" in key and (model_id, key) != ("Qwen/Qwen3.5-9B", "long/h200-inference-full"):
+        if "inference" in key and (model_id, key) not in {
+            ("Qwen/Qwen3.5-9B", "long/h200-inference-full"),
+            ("Qwen/Qwen3.5-9B", "long/b300-inference-full"),
+        }:
             assert _config(_body(model_id, key))["vllm_config"]["tensor_parallel_size"] == 1
 
 
@@ -675,7 +725,7 @@ def _invalid(catalog_dir: Path, match: str) -> str:
 
 
 def test_copied_catalog_is_valid(catalog):
-    assert validate_catalog(catalog)["models"] == 22
+    assert validate_catalog(catalog)["models"] == 24
 
 
 def test_distillation_jobs_build_with_make_distillation_config(catalog):
