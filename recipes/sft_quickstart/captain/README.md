@@ -119,6 +119,4 @@ cap.
 
 Download the final weights-only checkpoint (`cortex-training download-checkpoint
 JOB_ID CHECKPOINT_ID --output-dir ./captain-sft`) and run CaPtain's LIBERO
-harness on it with vLLM, as its README describes. If the exported `config.json`
-does not say `tie_word_embeddings: false`, set it before loading the weights in
-vLLM, or the trained `lm_head` is discarded.
+harness on it with vLLM, as its README describes.
