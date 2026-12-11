@@ -10,9 +10,10 @@ EXAMPLE_MODELS = (QWEN3_6_35B_A3B, QWEN3_8_27B)
 # Qwen3.5's chat format without thinking, for the example's models: tinker-cookbook's default renderers for them
 # think, which 1,024 response tokens can't hold.
 EXAMPLE_RENDERER = "qwen3_5_disable_thinking"
-# A serving image with the media support these models need (Arctic Platform's Qwen3.5 vision-language loading, and
-# a vision tower whose attention stays local under sequence parallelism), which the deployed image does not have yet.
-EXAMPLE_IMAGE_TAG = "release_20261210_115329_df2c5ddb9c4"
+# A serving image with the media support these models need (Arctic Platform's Qwen3.5 vision-language loading, a
+# vision tower whose attention stays local under sequence parallelism, and one that attends with SDPA under
+# FlashAttention 4), which the deployed image does not have yet.
+EXAMPLE_IMAGE_TAG = "release_20261211_103616_632bd207193"
 
 
 @chz.chz

@@ -8,7 +8,7 @@ scores the answers. It is the task veRL's and NeMo-RL's vision GRPO examples use
 
 It sends image prompts, which the server serves only on jobs that have media turned on, on a serving image with
 Arctic Platform's media support for these models. The deployed image does not have that support yet, so the example
-runs its jobs on `release_20261210_115329_df2c5ddb9c4` (`EXAMPLE_IMAGE_TAG` in `train.py`) as a per-job debug image,
+runs its jobs on `release_20261211_103616_632bd207193` (`EXAMPLE_IMAGE_TAG` in `train.py`) as a per-job debug image,
 which the account must be allowed to use. Pass `debug_image_tag=` to use another image.
 
 ## Run
@@ -32,9 +32,7 @@ plus this example's [`overrides.json`](overrides.json). On H200, the catalog's s
 - This example's `overrides.json` packs up to 32768 tokens per micro-batch (`mb_spec.max_tokens_per_mb`) instead of
   10240. Under sequence parallelism, the trainer refuses an image whose tokens straddle a cut between ranks'
   windows, and with 10240 a long rollout can leave no cut that a diagram doesn't straddle.
-- `hardware=b300` takes the catalog's B300 files, which have no Qwen3.6-35B-A3B LoRA job. A full-weight run on B300
-  also needs [Arctic-Platform#741](https://github.com/Snowflake-AI-Research/Arctic-Platform/pull/741) in the serving
-  image, which `EXAMPLE_IMAGE_TAG` does not have.
+- `hardware=b300` takes the catalog's B300 files, which have no Qwen3.6-35B-A3B LoRA job.
 - Pass `job_config=` to use a job file as is, without the catalog or either overrides file.
 - The renderer defaults to `qwen3_5_disable_thinking`, Qwen3.5's chat format without thinking. tinker-cookbook's
   default renderers for these models think, and 1,024 response tokens can't hold that.
@@ -44,7 +42,10 @@ plus this example's [`overrides.json`](overrides.json). On H200, the catalog's s
 The server needs Arctic Platform's dense and MoE Qwen3.5 vision-language loading
 ([Arctic-Platform#727](https://github.com/Snowflake-AI-Research/Arctic-Platform/pull/727)), and, for Qwen3.8-27B
 under sequence parallelism, a vision tower whose attention stays local
-([Arctic-Platform#732](https://github.com/Snowflake-AI-Research/Arctic-Platform/pull/732)).
+([Arctic-Platform#732](https://github.com/Snowflake-AI-Research/Arctic-Platform/pull/732)). A full-weight run on B300
+also needs a vision tower that attends with SDPA under FlashAttention 4
+([Arctic-Platform#741](https://github.com/Snowflake-AI-Research/Arctic-Platform/pull/741)), whose backward otherwise
+fails to compile for the tower. `EXAMPLE_IMAGE_TAG` has all three.
 
 Options are those of [Math GRPO](../README.md#options), plus:
 - `n_train` and `n_test`: the number of training and test-split problems;
@@ -78,10 +79,19 @@ with an eval at steps 0, 5 and 9 on 128 test problems:
 | Qwen3.6-35B-A3B | LoRA | 0.672, 0.656, 0.719 |
 | Qwen3.6-35B-A3B | full-weight | 0.672, 0.789, 0.852 |
 
-On qa6, on `EXAMPLE_IMAGE_TAG`, LoRA, 5 steps with an eval at steps 0 and 4 on 64 test problems:
+On qa6, on `release_20261210_115329_df2c5ddb9c4` (the image before #741), LoRA, 5 steps with an eval at steps 0 and 4
+on 64 test problems:
 
 | Model | Job | Test accuracy (steps 0, 4) |
 |---|---|---|
 | Qwen3.8-27B | the example's defaults | 0.625, 0.719 |
 | Qwen3.6-35B-A3B | the example's defaults, 10240 tokens per micro-batch | 0.719, 0.719 |
 | Qwen3.6-35B-A3B | the example's defaults with its `overrides.json` (32768 tokens per micro-batch) | 0.766, 0.766 |
+
+On qa6, on `EXAMPLE_IMAGE_TAG`, with `hardware=b300` (FlashAttention 4), full-weight, 10 steps with an eval at steps
+0, 5 and 9 on 128 test problems:
+
+| Model | Training GPUs | Test accuracy (steps 0, 5, 9) |
+|---|---|---|
+| Qwen3.8-27B | 16, SP8 | 0.563, 0.789, 0.742 |
+| Qwen3.6-35B-A3B | 8, EP8 and SP4 | 0.703, 0.734, 0.781 |
