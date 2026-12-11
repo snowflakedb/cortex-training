@@ -439,6 +439,16 @@ def test_freeze_vision_is_sent_only_when_asked():
     assert "freeze_vision" not in training_config()
 
 
+def test_a_default_run_takes_the_examples_release_image():
+    runner = _runner()
+    from recipes.sft_quickstart.captain import train as captain_train
+
+    body = runner.job_body(captain_train.Config(config="unused"))
+
+    assert body["debug"] == {"job": {"image_tag": captain_train.EXAMPLE_IMAGE_TAG}}
+    assert captain_train.EXAMPLE_IMAGE_TAG.startswith("release_")
+
+
 def test_the_entry_point_hands_the_captain_options_to_the_task(monkeypatch):
     from recipes.sft_quickstart.captain import train as captain_train
 

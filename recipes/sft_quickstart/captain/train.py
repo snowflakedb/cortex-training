@@ -8,6 +8,10 @@ from recipes.sft_quickstart.captain.task import CaptainTask
 from recipes.sft_quickstart.runner import job_body
 from recipes.sft_quickstart.runner import train
 
+# A serving image with Arctic Platform's Qwen3.5 vision-language loading and media in training batches, which the
+# deployed image does not have yet.
+EXAMPLE_IMAGE_TAG = "release_20261210_115329_df2c5ddb9c4"
+
 
 @chz.chz
 class Config:
@@ -61,7 +65,8 @@ class Config:
     # one over max_seq_len) fails up front rather than at its step. Takes a while on the full mix.
     preflight: bool = False
 
-    debug_image_tag: str | None = None
+    # Passing a tag also turns on the create-job debug options for the run.
+    debug_image_tag: str | None = EXAMPLE_IMAGE_TAG
     enable_thinking: bool = False
     renderer_name: str | None = None
 

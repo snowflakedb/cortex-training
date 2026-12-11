@@ -43,6 +43,10 @@ Media in training batches is behind a service setting that is off by default;
 the account must have it on, and the service must have a media layout for
 Qwen3.5 (`model_type` `qwen3_5`). Without it the first step answers 400
 `unsupported_prompt_shape`.
+The deployed image does not have that support yet, so the example runs its
+jobs on `release_20261210_115329_df2c5ddb9c4` (`EXAMPLE_IMAGE_TAG` in
+`train.py`) as a per-job debug image, which the account must be allowed to use.
+Pass `debug_image_tag=` to use another image.
 
 ## Setup
 
@@ -105,6 +109,7 @@ GPUs, with CaPtain's batch and length, and `numerics.fp32_parity` off
 | `qa_loss_weight=`, `mask_text_hints=`, `mask_seed=` | 0.5, 0.2, 0 | CaPtain's per-token weight of QA rows, text-hint mask probability and its seed |
 | `processor=` | `model` | The Hugging Face processor that renders the rows |
 | `media_preprocessing=` | `server` | `server` or `client`, as above |
+| `debug_image_tag=` | `EXAMPLE_IMAGE_TAG` | The serving image the jobs run on, as above |
 
 ## Mapping to CaPtain's trainer
 
