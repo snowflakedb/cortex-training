@@ -39,14 +39,6 @@ plus this example's [`overrides.json`](overrides.json). On H200, the catalog's s
 - LoRA leaves the vision tower frozen: the adapters target the language model's projections. A full-weight run
   trains the vision tower too.
 
-The server needs Arctic Platform's dense and MoE Qwen3.5 vision-language loading
-([Arctic-Platform#727](https://github.com/Snowflake-AI-Research/Arctic-Platform/pull/727)), and, for Qwen3.8-27B
-under sequence parallelism, a vision tower whose attention stays local
-([Arctic-Platform#732](https://github.com/Snowflake-AI-Research/Arctic-Platform/pull/732)). A full-weight run on B300
-also needs a vision tower that attends with SDPA under FlashAttention 4
-([Arctic-Platform#741](https://github.com/Snowflake-AI-Research/Arctic-Platform/pull/741)), whose backward otherwise
-fails to compile for the tower. `EXAMPLE_IMAGE_TAG` has all three.
-
 Options are those of [Math GRPO](../README.md#options), plus:
 - `n_train` and `n_test`: the number of training and test-split problems;
 - `media_preprocessing`: where the training batch's diagrams are preprocessed, `server` (the default) or `client`.
@@ -79,7 +71,7 @@ with an eval at steps 0, 5 and 9 on 128 test problems:
 | Qwen3.6-35B-A3B | LoRA | 0.672, 0.656, 0.719 |
 | Qwen3.6-35B-A3B | full-weight | 0.672, 0.789, 0.852 |
 
-On qa6, on `release_20261210_115329_df2c5ddb9c4` (the image before #741), LoRA, 5 steps with an eval at steps 0 and 4
+On qa6, on `release_20261210_115329_df2c5ddb9c4` (the example's previous image), LoRA, 5 steps with an eval at steps 0 and 4
 on 64 test problems:
 
 | Model | Job | Test accuracy (steps 0, 4) |
