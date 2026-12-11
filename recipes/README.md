@@ -12,6 +12,7 @@ type on the command line instead of writing a job file.
 | [DARE-Bench agent SFT](sft_quickstart/dare/README.md) | Full-parameter multi-turn tool SFT + agent eval | DARE-Bench |
 | [CaPtain robot-agent SFT](sft_quickstart/captain/README.md) (experimental) | Full-parameter multimodal SFT, many images per row | CaPtain-SFT-Data (LIBERO agent trajectories, visual QA) |
 | [Math GRPO](rl_quickstart/README.md) | Reinforcement learning | Hendrycks MATH, MATH-500 |
+| [Geometry3K GRPO](rl_quickstart/geometry_grpo/README.md) | Reinforcement learning on image prompts (experimental) | Geometry3K diagram problems |
 | [On-policy distillation](distillation/README.md) | Multi-turn tool-use distillation from a frozen teacher | Wiki-search trivia |
 | [Inference endpoint](inference/README.md) | Serve, generate, evaluate open weights or a checkpoint | MATH-500, GSM8K, identity |
 | [Model deployment streaming](model_deployment/README.md) | OpenAI-compatible model deployment, streamed chat | Open weights, checkpoints |
@@ -29,7 +30,7 @@ recipes/
 ├── utils.py                 # make_config, build_job and shared helpers
 ├── logging.py               # metrics logging
 ├── sft_quickstart/          # runner.py (shared loop), overrides.json, conversational/, dare/, captain/
-├── rl_quickstart/           # runner.py (shared loop), overrides.json, math_grpo/, configs/ (generated)
+├── rl_quickstart/           # runner.py (shared loop), overrides.json, math_grpo/, geometry_grpo/, configs/ (generated)
 ├── distillation/            # runner.py (shared loop), episodes.py, overrides.json, on_policy/, tasks/, configs/ (generated)
 ├── inference/               # serve.py, generate.py, evaluate.py, overrides.json
 ├── dflash2/                 # generate_data.py, train.py, evaluate.py, overrides.json, drafts/<model>.json
@@ -112,8 +113,9 @@ overriding the one before:
    kind and mode (see the [catalog layout](../model-catalog/README.md#layout)).
    An RL job combines the training and inference files.
 2. **The recipe's `overrides.json`:** applies to every catalog-built run of
-   that recipe. An SFT task folder can add its own, applied after
-   `sft_quickstart/overrides.json`: `sft_quickstart/dare/overrides.json` trains DARE on 8 GPUs.
+   that recipe. An SFT or RL task folder can add its own, applied after the
+   recipe's: `sft_quickstart/dare/overrides.json` trains DARE on 8 GPUs, and
+   `rl_quickstart/geometry_grpo/overrides.json` packs Geometry3K's micro-batches up to 32768 tokens.
 3. **Command line:** `lr=`, `train_batch_size=`, `max_seq_len=`. When you leave
    them out, the values from the layers below stay.
 

@@ -406,9 +406,7 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                 job_id=job_id,
                 saved=saved,
             )
-            checkpoint_id = str(
-                saved["weights-only"].get("checkpoint_id") or ""
-            ).strip()
+            checkpoint_id = str(saved["weights-only"].get("checkpoint_id") or "").strip()
             if checkpoint_id:
                 logger.info(
                     "Evaluate this weights-only checkpoint with:\n  %s",
@@ -418,9 +416,7 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                         checkpoint_id=checkpoint_id,
                         job_args=inference_job_args(
                             body,
-                            context=config.context
-                            if config.job_config is None
-                            else None,
+                            context=config.context if config.job_config is None else None,
                         ),
                     ),
                 )
@@ -443,7 +439,4 @@ def train(config: Config, task: Task) -> dict[str, Any]:
 
     ml_logger.close()
     logger.info("Training completed")
-    return {
-        "job_id": job_id,
-        "checkpoint_id": saved["weights-only"].get("checkpoint_id"),
-    }
+    return {"job_id": job_id, "checkpoint_id": saved["weights-only"].get("checkpoint_id")}

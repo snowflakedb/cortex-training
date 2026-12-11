@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import statistics
@@ -113,9 +114,10 @@ class Task(Protocol):
 
 def job_body(config: Config) -> dict:
     """The RL job: the catalog's training and inference files, rl/overrides.json,
-    rl/overrides-full.json for a full-weight run, then ``config``, with router
-    replay filled in using the fixed default caps for an MoE model. A
-    ``job_config`` file is used as is instead, plus ``config``'s settings.
+    rl/overrides-full.json for a full-weight run, the example's own overrides.json
+    (see :func:`_example_overrides`), then ``config``, with router replay filled in
+    using the fixed default caps for an MoE model. A ``job_config`` file is used as
+    is instead, plus ``config``'s settings.
     """
     return build_job(
         "rl",
@@ -126,13 +128,24 @@ def job_body(config: Config) -> dict:
         job_config=config.job_config,
         example_dir=_EXAMPLE_DIR,
         search_dirs=(_EXAMPLE_DIR, CONFIGS_DIR),
-        overrides=() if config.lora else (_EXAMPLE_DIR / "overrides-full.json",),
+        overrides=(*(() if config.lora else (_EXAMPLE_DIR / "overrides-full.json",)), *_example_overrides(config)),
         lr=config.lr,
         train_batch_size=config.train_batch_size,
         max_seq_len=config.max_seq_len,
         rollout_batch_size=config.problems_per_batch * config.group_size,
         debug_image_tag=config.debug_image_tag,
     )
+
+
+def _example_overrides(config: Config) -> list[Path]:
+    """The ``overrides.json`` next to the entry point that defines ``config``'s class.
+
+    It applies after ``rl/overrides.json`` and ``rl/overrides-full.json`` to that
+    example only, for example ``rl/geometry_grpo/overrides.json``. An example
+    without one gets none.
+    """
+    path = Path(inspect.getfile(type(config))).resolve().parent / "overrides.json"
+    return [path] if path.is_file() else []
 
 
 def job_record_path(config: Config) -> Path:

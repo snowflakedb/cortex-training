@@ -75,7 +75,7 @@ class _Session:
 
     def refresh(self, sent: Mapping[str, str]) -> dict[str, str]:
         # Signs in again, unless another caller already did since ``sent``.
-        # Renewing the session in place, before signing in again, would go here.
+        # SnowflakeProfileAuth renews the session in place first, and signs in again only if it can't.
         self.auth.refresh(_session_token(sent))
         return self.headers()
 
