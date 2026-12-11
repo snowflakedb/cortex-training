@@ -111,6 +111,20 @@ def credentials_rejected_hint(summary: str) -> str:
     )
 
 
+def _is_transient(exc: BaseException) -> bool:
+    """Whether ``exc`` is a network error worth retrying, not a refusal to renew."""
+    try:
+        from snowflake.connector.errors import OperationalError
+        from snowflake.connector.network import ReauthenticationRequest
+    except ImportError:  # pragma: no cover - the Connector is a dependency
+        return isinstance(exc, OSError)
+    if isinstance(exc, ReauthenticationRequest):
+        return False
+    import requests
+
+    return isinstance(exc, (OperationalError, OSError, requests.RequestException))
+
+
 def _is_pat_rejected(exc: BaseException) -> bool:
     if getattr(exc, "errno", None) == _PAT_REJECTED_ERRNO:
         return True
@@ -347,20 +361,43 @@ class SnowflakeProfileAuth:
         ``rest._renew_session()``, a private Connector method (the Connector uses
         it for the same purpose); tests pin that it exists, so an upgrade that
         removes it fails loudly rather than falling back to a login every time.
-        Any failure (the master token expired, the session is gone, no such
-        method) returns None, and the caller signs in again.
+        What happens on a failure depends on what failed:
+
+        - The session can't be renewed (the Connector's ``ReauthenticationRequest``,
+          such as for an expired master token; a refusal from Snowflake; no such
+          method on this Connector; anything else unexpected): the failed renewal is
+          reported, and None is returned, so the caller signs in again.
+        - A network error (the Connector's ``OperationalError``, ``OSError``, a
+          ``requests`` error): it is retried once. If that fails too, it is raised
+          as :class:`SnowflakeProfileError`, rather than signing in again, which for
+          SSO would open a browser over a passing network blip. The next request
+          tries again.
         """
+        started = time.monotonic()
         renew = getattr(getattr(self._connection, "rest", None), "_renew_session", None)
         if not callable(renew):
+            # Reported, so a Connector without it shows up as failed renewals, not silence.
+            self._note_connect("renew", started, SnowflakeProfileError(
+                "this Snowflake Connector has no rest._renew_session(), so the session can't be "
+                "renewed in place; signing in again instead"
+            ))
             return None
-        started = time.monotonic()
-        try:
-            renew()
-            token = self._read_token(self._connection)
-            self._read_server_url(self._connection)
-        except Exception as exc:  # noqa: BLE001 - any failure falls back to a new login
-            self._note_connect("renew", started, exc)
-            return None
+        for attempt in (1, 2):
+            started = time.monotonic()
+            try:
+                renew()
+                token = self._read_token(self._connection)
+                self._read_server_url(self._connection)
+                break
+            except Exception as exc:  # noqa: BLE001 - sorted into the cases above
+                self._note_connect("renew", started, exc)
+                if not _is_transient(exc):
+                    return None
+                if attempt == 2:
+                    raise SnowflakeProfileError(
+                        f"could not renew the Snowflake session for {self._profile_label()} (a network error, "
+                        f"twice): {exc}"
+                    ) from exc
         if token == current:
             # The Connector reported success but kept the token the API refused.
             self._note_connect("renew", started, SnowflakeProfileError("renewal returned the same session token"))

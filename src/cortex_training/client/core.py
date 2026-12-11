@@ -3781,38 +3781,41 @@ class CortexTrainingClient:
     def _record_connect(
         self, reason: str, duration_ms: float, error: BaseException | None
     ) -> None:
-        """Report one Snowflake Connector login as a ``connect`` outcome.
+        """Report one Snowflake Connector login as a ``connect`` outcome, or a renewal as ``renew``.
 
         ``reason`` is ``startup`` (the profile login a client is built with),
-        ``renew`` (a new token for the same session after one expired),
-        ``refresh`` (a new session, when renewing isn't possible), ``artifact``
-        (a session for artifact LIST and GET) or ``fork``. Logins run before telemetry
+        ``refresh`` (a new session, when renewing one isn't possible), ``artifact``
+        (a session for artifact LIST and GET) or ``fork``; or ``renew``, a new
+        token for the same session after one expired, which is no sign-in and is
+        counted as its own ``renew`` operation. Logins run before telemetry
         exists or inside other operations, so they are reported here rather
         than by :func:`_track_operation`; one inside an operation also adds to
-        that operation's ``connect_count`` and ``connect_ms`` values.
+        that operation's ``connect_count`` and ``connect_ms`` (or ``renew_count``
+        and ``renew_ms``) values.
         """
         if self._metric_emitter is None:
             return
+        operation = "renew" if reason == "renew" else "connect"
         surface = getattr(self, "_telemetry_surface", SDK_SURFACE)
         duration_ms = round(float(duration_ms), 3)
         try:
             values = self._operation_values()
-            values["connect_count"] = int(values.get("connect_count", 0)) + 1
-            values["connect_ms"] = round(float(values.get("connect_ms", 0.0)) + duration_ms, 3)
+            values[f"{operation}_count"] = int(values.get(f"{operation}_count", 0)) + 1
+            values[f"{operation}_ms"] = round(float(values.get(f"{operation}_ms", 0.0)) + duration_ms, 3)
         except Exception:
             logger.debug("client connect values failed", exc_info=True)
         try:
             record_operation = getattr(self._metric_emitter, "record_operation", None)
             if record_operation is not None:
                 record_operation(
-                    "connect",
+                    operation,
                     outcome="success" if error is None else "failure",
                     duration_ms=duration_ms,
                     surface=surface,
                 )
         except Exception:
             logger.debug("client connect count failed", exc_info=True)
-        if error is None and not _success_telemetry_enabled("connect", surface):
+        if error is None and not _success_telemetry_enabled(operation, surface):
             return
         try:
             value: dict[str, Any] = {
@@ -3828,7 +3831,7 @@ class CortexTrainingClient:
                 if "error.code" not in attributes and isinstance(errno, int):
                     # The Connector's error number, such as 394400 for a rejected PAT.
                     attributes["error.code"] = str(errno)
-            self.emit_metric("connect", value, attributes=attributes)
+            self.emit_metric(operation, value, attributes=attributes)
         except Exception:
             logger.debug("client connect metric construction failed", exc_info=True)
 

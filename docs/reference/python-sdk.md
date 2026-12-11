@@ -208,15 +208,22 @@ The TUI also sends one `download_checkpoint` event for each checkpoint it
 downloads, after the `export_checkpoint` call that gets the files' links.
 
 Each Snowflake Connector login is counted as a `connect` operation. A profile
-client's logins are the one it is built with, a renewal after its session
-token expires (a new token for the same session, with no new sign-in, so SSO
-doesn't open a browser again), a new session when renewing fails, and each
-download's own session; a PAT client logs in only for downloads. The event's
-`reason` says which: `startup`, `renew`, `refresh`, `artifact` or `fork`. A failed login's event carries the Connector's error number as
-`error.code`, such as `394400` for a rejected PAT; a login that fails while the
-client is being built is not sent, since telemetry needs its session. A login
-inside another operation also adds `connect_count` and `connect_ms` to that
-operation's event.
+client's logins are the one it is built with, a new session when its session
+can't be renewed, and each download's own session; a PAT client logs in only
+for downloads. The event's `reason` says which: `startup`, `refresh`,
+`artifact` or `fork`. A failed login's event carries the Connector's error
+number as `error.code`, such as `394400` for a rejected PAT; a login that fails
+while the client is being built is not sent, since telemetry needs its
+session. A login inside another operation also adds `connect_count` and
+`connect_ms` to that operation's event.
+
+When a profile client's session token expires (about once an hour), the client
+first renews it: a new token for the same session, with no new sign-in, so SSO
+doesn't open a browser again. Each attempt is counted as a `renew` operation,
+not as a `connect`, and one inside another operation adds `renew_count` and
+`renew_ms` to that operation's event. A failed renewal is followed by a
+`refresh` login, except after a network error, which is retried once and then
+raised.
 
 `cortex-training tui` sends two events of its own:
 

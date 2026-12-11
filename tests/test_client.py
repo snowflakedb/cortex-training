@@ -10783,6 +10783,18 @@ class TestTelemetryOutcomesAndLogins:
         else:
             emitter.emit.assert_not_called()
 
+    def test_a_renewal_is_its_own_operation_not_a_connect(self, monkeypatch):
+        c, emitter, _ = self._profile_client(monkeypatch, lambda **_kw: _fake_connection())
+        c._telemetry_surface = nc.TUI_SURFACE  # so the successes' records are sent too
+        emitter.reset_mock()
+
+        c._record_connect("renew", 12.5, None)
+        c._record_connect("refresh", 80.0, None)
+
+        assert [call.args for call in emitter.record_operation.call_args_list] == [("renew",), ("connect",)]
+        (renew, _), (connect, _) = (call.args for call in emitter.emit.call_args_list)
+        assert (renew, connect) == ("renew", "connect")
+
     def test_a_pat_resolution_takes_the_surface_too(self):
         resolution = SimpleNamespace(profile=None, host="x.test", pat="tok", database="DB", schema="SCH")
         c = CortexTrainingClient._from_resolution(resolution, telemetry_surface=nc.CLI_SURFACE)

@@ -338,10 +338,11 @@ def test_each_login_is_reported_with_why_it_ran() -> None:
     auth.refresh("old-token")
     auth.get_token()  # no login: nothing more
 
-    assert [(reason, error) for reason, _ms, error in reports] == [
-        ("startup", None),
-        ("artifact", None),
-        ("refresh", None),
+    assert [(reason, error is None) for reason, _ms, error in reports] == [
+        ("startup", True),
+        ("artifact", True),
+        ("renew", False),  # these fakes can't renew, which is reported, not silent
+        ("refresh", True),
     ]
     assert all(isinstance(ms, float) and ms >= 0 for _reason, ms, _error in reports)
 
@@ -456,8 +457,20 @@ def test_an_invalidated_token_is_renewed_on_the_next_read() -> None:
     assert auth.get_token() == "renewed-token" and len(logins) == 1
 
 
-@pytest.mark.parametrize("error", [RuntimeError("Master token has expired"), AttributeError("no rest")])
+def _reauthentication_request():
+    from snowflake.connector.errors import ProgrammingError
+    from snowflake.connector.network import ReauthenticationRequest
+
+    return ReauthenticationRequest(ProgrammingError(msg="Master token has expired", errno=390114))
+
+
+@pytest.mark.parametrize("error", [
+    pytest.param(None, id="ReauthenticationRequest"),  # the Connector's "can't renew"
+    RuntimeError("an unexpected failure"),
+    AttributeError("no rest"),
+])
 def test_a_failed_renewal_signs_in_again(error) -> None:
+    error = error or _reauthentication_request()
     old = RenewingConnection(error=error)
     new = FakeConnection(token="new-token")
     logins, connect = _counting(old, new)
@@ -505,3 +518,56 @@ def test_the_installed_connector_still_has_the_private_renew_method() -> None:
     from snowflake.connector.network import SnowflakeRestful
 
     assert callable(getattr(SnowflakeRestful, "_renew_session", None))
+
+
+def test_a_connector_without_the_renew_method_reports_a_failed_renewal() -> None:
+    # FakeConnection's rest has no _renew_session, as a Connector without it wouldn't.
+    logins, connect = _counting(FakeConnection(token="old-token"), FakeConnection(token="new-token"))
+    auth = SnowflakeProfileAuth("training-profile", connect_factory=connect)
+    reports = []
+    auth.set_connect_listener(lambda reason, _ms, error: reports.append((reason, error)))
+    assert auth.refresh("old-token") == "new-token"
+    (_, renew_error) = next(report for report in reports if report[0] == "renew")
+    assert "has no rest._renew_session()" in str(renew_error)
+    assert [reason for reason, _ in reports] == ["startup", "renew", "refresh"]
+
+
+def _network_error():
+    from snowflake.connector.errors import OperationalError
+
+    return OperationalError(msg="Failed to connect: connection reset by peer", errno=251011)
+
+
+def test_a_network_error_is_retried_once_without_a_new_login() -> None:
+    connection = RenewingConnection()
+    real = connection.rest._renew_session
+    failures = [_network_error()]
+
+    def flaky():
+        if failures:
+            raise failures.pop()
+        real()
+
+    connection.rest._renew_session = flaky
+    logins, connect = _counting(connection)
+    auth = SnowflakeProfileAuth("training-profile", connect_factory=connect)
+    reports = []
+    auth.set_connect_listener(lambda reason, _ms, error: reports.append((reason, error is None)))
+    assert auth.refresh("old-token") == "renewed-token"
+    assert len(logins) == 1  # no browser for a blip
+    assert reports == [("startup", True), ("renew", False), ("renew", True)]
+
+
+@pytest.mark.parametrize("error", [_network_error, lambda: OSError("network is unreachable")])
+def test_a_network_error_twice_is_raised_not_a_new_login(error) -> None:
+    connection = RenewingConnection()
+
+    def down():
+        raise error()
+
+    connection.rest._renew_session = down
+    logins, connect = _counting(connection)
+    auth = SnowflakeProfileAuth("training-profile", connect_factory=connect)
+    with pytest.raises(SnowflakeProfileError, match=r"could not renew the Snowflake session .*\(a network error, twice\)"):
+        auth.refresh("old-token")
+    assert len(logins) == 1 and connection.close_count == 0
