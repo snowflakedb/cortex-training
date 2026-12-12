@@ -6,6 +6,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
+
 import cortex_training.cli.commands as cli
 
 JOB_ID = "12345678-1234-4234-8234-123456789abc"
@@ -42,10 +44,19 @@ def marked_job() -> dict:
     }
 
 
+def deployment_record() -> dict:
+    return {**marked_job(), "model_id": DEPLOYMENT_ID, "class": "EVALUATION"}
+
+
 class ServerState:
-    def __init__(self):
+    def __init__(self, deployments_route: bool):
+        # Without the route, the server is one from before it: create and reads
+        # are refused as disabled, and DELETE doesn't know the job.
+        self.deployments_route = deployments_route
+        self.create_path = None
         self.create_body = None
         self.cancelled = False
+        self.deleted = False
 
 
 def handler_type(state: ServerState):
@@ -61,9 +72,17 @@ def handler_type(state: ServerState):
             self.end_headers()
             self.wfile.write(encoded)
 
+        def disabled(self):
+            self.send_json(403, {"code": "517600", "message": "Model deployments are not enabled"})
+
         def do_GET(self):
             if self.path.startswith(f"{PREFIX}/deployments"):
-                self.send_json(403, {"code": "517600", "message": "Model deployments are not enabled"})
+                if not state.deployments_route:
+                    self.disabled()
+                elif self.path == f"{PREFIX}/deployments":
+                    self.send_json(200, {"deployments": [deployment_record()]})
+                else:
+                    self.send_json(200, deployment_record())
                 return
             if self.path == PREFIX:
                 self.send_json(
@@ -86,16 +105,27 @@ def handler_type(state: ServerState):
             self.send_json(404, {"message": "not found"})
 
         def do_POST(self):
-            if self.path == PREFIX:
+            if self.path == f"{PREFIX}/deployments" and not state.deployments_route:
+                self.disabled()
+                return
+            if self.path in (PREFIX, f"{PREFIX}/deployments"):
                 length = int(self.headers.get("Content-Length", "0"))
+                state.create_path = self.path
                 state.create_body = json.loads(self.rfile.read(length))
-                self.send_json(200, {"job_id": JOB_ID})
+                self.send_json(200, {"job_id": JOB_ID, "model_id": DEPLOYMENT_ID})
                 return
             if self.path == f"{PREFIX}/{JOB_ID}:cancel":
                 state.cancelled = True
                 self.send_json(200, {})
                 return
             self.send_json(404, {"message": "not found"})
+
+        def do_DELETE(self):
+            if self.path == f"{PREFIX}/deployments/{DEPLOYMENT_ID}" and state.deployments_route:
+                state.deleted = True
+                self.send_json(200, {})
+                return
+            self.send_json(404, {"code": "517601", "message": f"Deployment {DEPLOYMENT_ID} is not found"})
 
     return Handler
 
@@ -119,8 +149,9 @@ def invoke(base_url: str, *arguments: str) -> dict:
     return outputs[0]
 
 
-def test_model_deployment_lifecycle_over_real_http_mock_server(tmp_path):
-    state = ServerState()
+@pytest.mark.parametrize("deployments_route", [True, False], ids=["deployments-route", "job-route"])
+def test_model_deployment_lifecycle_over_real_http_mock_server(tmp_path, deployments_route):
+    state = ServerState(deployments_route)
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler_type(state))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -199,27 +230,37 @@ def test_model_deployment_lifecycle_over_real_http_mock_server(tmp_path):
     assert [item["deployment"] for item in listed["deployments"]] == [DEPLOYMENT_ID]
     assert waited["status"] == "READY"
     assert dropped == {"deployment": DEPLOYMENT_ID, "dropped": True}
-    assert state.cancelled
-    assert state.create_body == {
-        "idle_timeout_seconds": 0,
-        "hardware": "H200",
-        "sub_job_configs": [
-            {
-                "job_type": "sampling",
-                "model_name": "Qwen/Qwen3-1.7B",
-                "inference_config": {
-                    "max_seq_len": 8192,
-                    "n_gpus": 4,
-                    "deployment_class": "EVALUATION",
-                    "num_replicas": 2,
-                    "vllm_config": {
-                        "tensor_parallel_size": 2,
-                        "max_model_len": 8192,
+    if deployments_route:
+        assert (state.deleted, state.cancelled) == (True, False)
+        assert state.create_path == f"{PREFIX}/deployments"
+        assert state.create_body == {
+            "deployment": {"class": "EVALUATION", "min_replicas": 2, "gpu_type": "H200"},
+            "source": {"type": "base_model", "model": "Qwen/Qwen3-1.7B"},
+            "inference": {"max_seq_len": 8192, "vllm_config": {"tensor_parallel_size": 2, "max_model_len": 8192}},
+        }
+    else:
+        assert (state.deleted, state.cancelled) == (False, True)
+        assert state.create_path == PREFIX
+        assert state.create_body == {
+            "idle_timeout_seconds": 0,
+            "hardware": "H200",
+            "sub_job_configs": [
+                {
+                    "job_type": "sampling",
+                    "model_name": "Qwen/Qwen3-1.7B",
+                    "inference_config": {
+                        "max_seq_len": 8192,
+                        "n_gpus": 4,
+                        "deployment_class": "EVALUATION",
+                        "num_replicas": 2,
+                        "vllm_config": {
+                            "tensor_parallel_size": 2,
+                            "max_model_len": 8192,
+                        },
                     },
-                },
-            }
-        ],
-    }
+                }
+            ],
+        }
     combined = repr((ready, listed, waited, dropped))
     assert f"{JOB_ID}:sampling:0" not in combined
     assert "ordinary-job" not in combined

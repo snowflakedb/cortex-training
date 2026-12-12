@@ -99,18 +99,21 @@ def test_registry_spec_round_trips_and_builds_the_deployments_body():
     assert spec._to_deployments_body() == {
         "deployment": {"class": "EVALUATION", "min_replicas": 2, "gpu_type": "H200"},
         "source": {"type": "registry_model", "registry_model": {"name": "DB.SCH.M", "version": "V1"}},
-        "inference": {"max_seq_len": 4096},
+        "inference": {"max_seq_len": 4096, "vllm_config": {"tensor_parallel_size": 1, "max_model_len": 4096}},
     }
 
 
 
-def test_registry_spec_needs_model_and_version_and_one_gpu_per_replica():
+def test_registry_spec_needs_model_and_version():
     missing = registry_spec()
     del missing["source"]["version"]
     with pytest.raises(ValueError, match="missing required field"):
         ModelDeploymentSpec.from_dict(missing)
-    with pytest.raises(ValueError, match="must be 1 for a 'registry_model' source"):
-        ModelDeploymentSpec.from_dict(registry_spec(gpus=2))
+
+
+def test_an_evaluation_registry_spec_sends_its_gpus_per_replica():
+    body = ModelDeploymentSpec.from_dict(registry_spec(gpus=4))._to_deployments_body()
+    assert body["inference"]["vllm_config"]["tensor_parallel_size"] == 4
 
 
 
@@ -417,16 +420,25 @@ def test_evaluation_checkpoint_still_deploys_straight_from_the_checkpoint():
     instance.get_job = MagicMock(
         return_value={"sub_jobs": [{"job_type": "JOB_TYPE_TRAINING", "model_name": "Qwen/Qwen3-1.7B"}]}
     )
-    instance.create_job_from_body = MagicMock(return_value={"job_id": DEPLOYMENT_JOB_ID})
-    spec = production_checkpoint_spec()
+    instance._session = MagicMock()
+    instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID})
+    spec = production_checkpoint_spec(gpus_per_replica=2)
     spec["deployment"]["class"] = "EVALUATION"
     del spec["deployment"]["name"]
 
     instance.create_model_deployment(spec)
 
     instance.register_checkpoint_for_deployment.assert_not_called()
-    sub_job = instance.create_job_from_body.call_args.args[0]["sub_job_configs"][0]
-    assert sub_job["source_checkpoint_info"] == {"source_job_id": JOB_ID, "checkpoint_id": "cp-1"}
+    assert instance._session.post.call_args.args[0].endswith("/cortex-training/deployments")
+    assert instance._session.post.call_args.kwargs["json"] == {
+        "deployment": {"class": "EVALUATION", "min_replicas": 2, "gpu_type": "H200"},
+        "source": {
+            "type": "checkpoint",
+            "model": "Qwen/Qwen3-1.7B",
+            "checkpoint": {"job_id": JOB_ID, "checkpoint_id": "cp-1"},
+        },
+        "inference": {"max_seq_len": 8192, "vllm_config": {"tensor_parallel_size": 2, "max_model_len": 8192}},
+    }
 
 
 
@@ -945,15 +957,17 @@ def evaluation_job(status: str = "JOB_STATE_RUNNING") -> dict:
     return job
 
 
-def test_drop_of_a_readable_evaluation_deployment_still_cancels_its_job():
+def test_drop_of_an_evaluation_deployment_uses_the_deployments_route():
     instance = client()
     instance.get_job = MagicMock(return_value=evaluation_job())
     instance.cancel_job = MagicMock()
     instance._session = MagicMock()
+    instance._session.delete.return_value = http_response(200, None)
 
     assert instance.drop_model_deployment(f"sf-ct-{DEPLOYMENT_JOB_ID}")["dropped"] is True
-    instance.cancel_job.assert_called_once_with(DEPLOYMENT_JOB_ID)
-    instance._session.delete.assert_not_called()
+    assert instance._session.delete.call_args.args[0].endswith(f"/deployments/sf-ct-{DEPLOYMENT_JOB_ID}")
+    instance.get_job.assert_not_called()
+    instance.cancel_job.assert_not_called()
 
 
 # ─── PRODUCTION read-backs: no schema base_url ──────────────────────────
@@ -1198,25 +1212,26 @@ def registered_checkpoint_spec_with_4_gpus_per_replica() -> dict:
     return spec
 
 
-def test_registering_a_checkpoint_with_more_than_one_gpu_per_replica_is_refused():
+def test_a_registered_evaluation_checkpoint_keeps_its_gpus_per_replica():
     instance = registering_client()
+    instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID})
 
-    with pytest.raises(ValueError, match="deployment.gpus_per_replica must be 1 when the checkpoint is registered"):
-        instance.create_model_deployment(registered_checkpoint_spec_with_4_gpus_per_replica(), register=True)
+    metadata = instance.create_model_deployment(registered_checkpoint_spec_with_4_gpus_per_replica(), register=True)
 
-    instance.register_checkpoint.assert_not_called()
-    instance._session.post.assert_not_called()
+    assert metadata["gpus_per_replica"] == 4
+    body = instance._session.post.call_args.kwargs["json"]
+    assert body["source"]["type"] == "registry_model"
+    assert body["inference"]["vllm_config"]["tensor_parallel_size"] == 4
 
 
-def test_cli_dry_run_refuses_more_than_one_gpu_per_replica_with_register(tmp_path):
+def test_cli_dry_run_accepts_more_than_one_gpu_per_replica_with_register(tmp_path):
     path = tmp_path / "spec.json"
     path.write_text(json.dumps(registered_checkpoint_spec_with_4_gpus_per_replica()))
 
-    code, stdout, stderr = run_cli(None, "model-deployment", "create", "--spec", str(path), "--dry-run", "--register")
+    code, stdout, _ = run_cli(None, "model-deployment", "create", "--spec", str(path), "--dry-run", "--register")
 
-    assert code == 1
-    assert stdout == ""
-    assert "deployment.gpus_per_replica must be 1 when the checkpoint is registered" in stderr
+    assert code == 0
+    assert json.loads(stdout)["deployment"]["gpus_per_replica"] == 4
 
 
 def test_an_evaluation_checkpoint_without_register_keeps_its_gpus_per_replica(tmp_path):

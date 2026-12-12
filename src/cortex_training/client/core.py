@@ -2153,7 +2153,7 @@ def _pending_model_deployment_metadata(
         OUT_DEPLOYMENT: deployment_id,
         OUT_DEPLOYMENT_CLASS: spec.deployment_class,
         OUT_STATUS: DEPLOYMENT_STATUS_PENDING,
-        OUT_MODEL_SOURCE: spec.source_to_wire(),
+        OUT_MODEL_SOURCE: spec._source_read_view(),
         OUT_MAX_SEQ_LEN: spec.max_seq_len,
         OUT_GPUS_PER_REPLICA: spec.gpus_per_replica,
         OUT_REPLICAS: spec.min_replicas,
@@ -4442,39 +4442,17 @@ class CortexTrainingClient:
             )
         try:
             if spec.source_type == SOURCE_TYPE_REGISTRY_MODEL:
-                # Only the deployments route serves a registered version; send the
-                # name fully qualified.
                 spec = replace(
                     spec,
                     registry_model=_registry.qualify_model_name(
                         spec.registry_model, self.database, self.schema
                     ),
                 )
-                response = self._send(
-                    "POST",
-                    f"{self._prefix}/deployments",
-                    json=spec._to_deployments_body(),
-                    retry_on=_is_connect_error,
-                ).json()
-                deployment_id = _deployment_id_from_job_id(response.get(JOB_FIELD_JOB_ID))
-                metadata = _pending_model_deployment_metadata(
-                    spec, deployment_id, self.model_deployment_base_url
-                )
-                if spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS:
-                    # The schema route doesn't serve PRODUCTION. The response names the
-                    # deployment as stored; the spec's name is the fallback.
-                    metadata.pop(OUT_BASE_URL, None)
-                    metadata.update(
-                        self._production_endpoint(
-                            response.get("name") or spec.deployment_name, gateway, gateway_url
-                        )
-                    )
-                return metadata
-            if spec.source_type == SOURCE_TYPE_CHECKPOINT:
+            elif spec.source_type == SOURCE_TYPE_CHECKPOINT:
                 spec = replace(
                     spec, model_name=self._checkpoint_source_model_name(spec.source_job_id)
                 )
-            response = self.create_job_from_body(spec._to_create_job_body())
+            response = self._create_deployment(spec)
         except requests.exceptions.RequestException as exc:
             error = _sanitized_model_deployment_request_error(exc, None)
             if registered_note is not None:
@@ -4485,9 +4463,49 @@ class CortexTrainingClient:
                 error.args = (f"{error.args[0]}\n{registered_note}", *error.args[1:])
             raise error from exc
         deployment_id = _deployment_id_from_job_id(response.get(JOB_FIELD_JOB_ID))
-        return _pending_model_deployment_metadata(
+        metadata = _pending_model_deployment_metadata(
             spec, deployment_id, self.model_deployment_base_url
         )
+        if spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS:
+            # The schema route doesn't serve PRODUCTION. The response names the
+            # deployment as stored; the spec's name is the fallback.
+            metadata.pop(OUT_BASE_URL, None)
+            metadata.update(
+                self._production_endpoint(
+                    response.get("name") or spec.deployment_name, gateway, gateway_url
+                )
+            )
+        return metadata
+
+    def _create_deployment(self, spec: ModelDeploymentSpec) -> dict[str, Any]:
+        """Send ``spec`` to the deployments route and return the response.
+
+        An account without that route answers 403 ``517600``; an EVALUATION
+        deployment of a source create-job can serve is then created as a job.
+
+        Returns:
+            The create response, which has the backing ``job_id``.
+
+        Raises:
+            HTTPError: If the service refuses the create for any other reason.
+        """
+        try:
+            return self._send(
+                "POST",
+                f"{self._prefix}/deployments",
+                json=spec._to_deployments_body(),
+                retry_on=_is_connect_error,
+            ).json()
+        except requests.HTTPError as exc:
+            if (
+                spec.deployment_class != MODEL_DEPLOYMENT_CLASS
+                or spec.source_type == SOURCE_TYPE_REGISTRY_MODEL
+                or getattr(exc.response, "status_code", None) != 403
+                or _response_error_code(exc.response) != _FEATURE_DISABLED_CODE
+            ):
+                raise
+        logger.debug("deployments route is off for this account; creating the deployment as a job")
+        return self.create_job_from_body(spec._to_create_job_body())
 
     def _production_endpoint(
         self, name: str, gateway: str | None = None, gateway_url: str | None = None
@@ -5559,11 +5577,11 @@ class CortexTrainingClient:
 
         Dropping by ID is safe to retry: a deployment that's already `DROPPING` or `DROPPED` is
         reported as dropped. Dropping by name isn't: once the deployment is dropped, its name
-        is free, so a second drop by name reports that it wasn't found. A `FAILED` or
-        `TERMINATED` EVALUATION deployment holds no GPUs and can't be dropped, so the call returns
-        `{"dropped": False, "status": ...}` instead of raising an error. When the deployment
-        can't be read, the drop is still sent: the current role might own the deployment without
-        being able to read it. It's reported as dropped only when the service accepts the drop.
+        is free, so a second drop by name reports that it wasn't found. A deployment is dropped
+        in any status, including `FAILED` and `TERMINATED`. A `FAILED` or `TERMINATED`
+        EVALUATION deployment that the service can't end, which only an older deployment can
+        be, holds no GPUs, so the call returns `{"dropped": False, "status": ...}` instead of
+        raising an error. It's reported as dropped only when the service accepts the drop.
 
         A `PRODUCTION` deployment can also be named by its name, such as `SUPPORT_BOT`. The
         service then finds it through its MODEL DEPLOYMENT, so a role that owns the MODEL
@@ -5603,41 +5621,46 @@ class CortexTrainingClient:
 
         Returns:
             The drop result.
+
+        Raises:
+            ValueError: If the ID names a job that isn't a model deployment.
+            RuntimeError: If the deployment isn't found, or the current role can't drop it.
         """  # noqa: DOC501 - the decorator turns the HTTPError raised here into the RuntimeError
         job_id = _job_id_from_deployment_id(deployment_id)
         try:
-            record = self._read_deployment_record(deployment_id)
-            if record is not None and record.get("class") == PRODUCTION_DEPLOYMENT_CLASS:
-                return self._delete_deployment(
-                    deployment_id,
-                    not_found="or the current role can't drop it by ID. If the role owns its "
-                    "MODEL DEPLOYMENT, drop the deployment by its name instead",
-                )
-            job = record if record is not None else self._get_model_deployment_job(job_id)
-            if _model_deployment_sub_job(job) is None:
-                raise ValueError("the requested resource is not a model deployment")
+            self._send(
+                "DELETE",
+                f"{self._prefix}/deployments/{deployment_id}",
+                retry_on=_is_transient_unless_job_not_found,
+            )
+            return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: True}
+        except requests.HTTPError as exc:
+            if getattr(exc.response, "status_code", None) != 404:
+                raise
+        # The route answers 404 alike for a deployment that's gone, one the role can't
+        # see or doesn't own, and one created before the service recorded which jobs are
+        # deployments. Only the last is still an EVALUATION job; job cancel ends it.
+        scope = f"{self.database}.{self.schema}"
+        try:
+            job = self._get_model_deployment_job(job_id)
         except requests.HTTPError as exc:
             if not _is_job_not_found_response(exc.response):
                 raise
-            # A role can own a PRODUCTION deployment's MODEL DEPLOYMENT without
-            # seeing its job, so the deployments route is asked to end it anyway.
-            return self._delete_deployment(
-                deployment_id,
-                not_found="or the current role can't see it. If the current role owns its "
-                "MODEL DEPLOYMENT, drop the deployment by its name instead",
-            )
-        status = _model_deployment_status(job)
+            raise RuntimeError(
+                f"model deployment {deployment_id} was not found in {scope}, or the current "
+                "role can't see it. If the current role owns its MODEL DEPLOYMENT, drop the "
+                "deployment by its name instead"
+            ) from exc
         sub_job = _model_deployment_sub_job(job) or {}
         if (sub_job.get(WIRE_INFERENCE_CONFIG) or {}).get(
             WIRE_DEPLOYMENT_CLASS
         ) == PRODUCTION_DEPLOYMENT_CLASS:
-            # Only the deployments route ends a PRODUCTION deployment. Send it
-            # whatever the status: a failed or ended one still blocks its model's drop.
-            return self._delete_deployment(
-                deployment_id,
-                not_found="or the current role does not own it: dropping a PRODUCTION "
-                "deployment needs OWNERSHIP of its MODEL DEPLOYMENT",
+            raise RuntimeError(
+                f"model deployment {deployment_id} was not found in {scope}, or the current "
+                "role does not own it: dropping a PRODUCTION deployment needs OWNERSHIP of its "
+                "MODEL DEPLOYMENT"
             )
+        status = _model_deployment_status(job)
         if status in {DEPLOYMENT_STATUS_FAILED, DEPLOYMENT_STATUS_TERMINATED}:
             return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: False, OUT_STATUS: status}
         if status not in {DEPLOYMENT_STATUS_DROPPING, DEPLOYMENT_STATUS_DROPPED}:

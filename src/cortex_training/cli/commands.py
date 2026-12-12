@@ -383,6 +383,10 @@ For a checkpoint, use:
 For a registered Model Registry version, use:
   "source": {"type": "registry_model", "model": "DB.SCHEMA.MODEL", "version": "V1"}
 
+For weights imported from a stage (EVALUATION only), use:
+  "source": {"type": "external", "model": "Qwen/Qwen3-8B",
+             "stage_path": "@MY_DB.MY_SCHEMA.MODEL_IMPORT/qwen-sft-run7"}
+
 class is EVALUATION or PRODUCTION. A PRODUCTION deployment needs a checkpoint or
 registry_model source and a "name" in "deployment" (letters, digits, _ and $,
 not starting with a digit), and uses gpus_per_replica 1; a checkpoint source is
@@ -996,7 +1000,7 @@ def build_parser(
 
     deployment_create = deployment_commands.add_parser(
         "create",
-        help="Create a deployment from a base model, checkpoint, or registered version.",
+        help="Create a deployment from a base model, checkpoint, registered version, or imported weights.",
         description=(
             "Create an EVALUATION or PRODUCTION deployment. Checkpoint sources must "
             "name a completed Cortex Training weights-only checkpoint."

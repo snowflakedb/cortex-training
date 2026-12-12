@@ -35,6 +35,14 @@ using the LoRA settings of the training job.
 "source": {"type": "checkpoint", "job_id": "TRAINING_JOB_UUID", "checkpoint_id": "CHECKPOINT_ID"}
 ```
 
+To serve weights you trained elsewhere, import them into a stage
+([Start a Job From Your Own Weights](../training/external-weights.md)) and name
+the stage folder and the base model they were trained from:
+
+```json
+"source": {"type": "external", "model": "Qwen/Qwen3-8B", "stage_path": "@MY_DB.MY_SCHEMA.MODEL_IMPORT/qwen-sft-run7"}
+```
+
 `gpus_per_replica` (1, 2, 4, or 8) is each replica's tensor-parallel size, and
 `min_replicas * gpus_per_replica` must be at most 8 or a multiple of 8. Which
 models can be deployed is decided by the server. Check a spec without creating
@@ -182,8 +190,8 @@ say why.
 cortex-training model-deployment drop sf-ct-DEPLOYMENT_UUID
 ```
 
-`drop` by ID is safe to retry. A deployment that already failed or terminated holds
-no GPUs and reports `"dropped": false` with its status.
+`drop` by ID is safe to retry, and also ends a deployment that already failed or
+terminated.
 
 ## Reference
 

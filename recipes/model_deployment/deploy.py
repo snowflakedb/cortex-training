@@ -190,7 +190,7 @@ def _drop(client: Any, deployment_id: str) -> None:
     if dropped.get("dropped"):
         logger.info("Dropped %s", deployment_id)
     else:
-        # FAILED or TERMINATED: it holds no GPUs and cannot be dropped.
+        # A FAILED or TERMINATED deployment the service can't end: it holds no GPUs.
         logger.info("%s is %s and holds no GPUs", deployment_id, dropped.get("status"))
 
 if __name__ == "__main__":

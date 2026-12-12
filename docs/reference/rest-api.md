@@ -4042,13 +4042,13 @@ result = client.poll_request(job_id, request_id)
 
 ## 14. Model deployments
 
-A model deployment is an ephemeral, OpenAI-compatible evaluation endpoint. The
-server has no separate deployment resource: a deployment is an ordinary job
-([section 5](#5-control-plane-endpoints)) with exactly one `sampling` sub-job
-whose `inference_config.deployment_class` is `"EVALUATION"`. The
-`CortexTrainingClient.*_model_deployment*` methods and the `cortex-training
-model-deployment` CLI build on the job endpoints and never show the backing
-job or sub-job IDs.
+A model deployment is an OpenAI-compatible endpoint. It is backed by an
+ordinary job ([section 5](#5-control-plane-endpoints)) with exactly one
+`sampling` sub-job whose `inference_config.deployment_class` is `"EVALUATION"`
+or `"PRODUCTION"`. The `CortexTrainingClient.*_model_deployment*` methods and
+the `cortex-training model-deployment` CLI create, read, and drop it through the
+deployments route, `<prefix>/deployments`, and never show the backing job or
+sub-job IDs.
 
 ### 14.1 Deployment IDs
 
@@ -4088,6 +4088,14 @@ LoRA checkpoint, the server copies the source training sub-job's
 with the trained adapter. The spec has no LoRA settings, and `peft_config`
 cannot be set on a deployment.
 
+An external source,
+`{"type": "external", "model": "Qwen/Qwen3-8B", "stage_path": "@MY_DB.MY_SCHEMA.MODEL_IMPORT/qwen-sft-run7"}`,
+serves weights imported from a stage
+([Start a Job From Your Own Weights](../guides/training/external-weights.md)).
+`model` is the base model the weights were trained from, and the stage folder
+must meet the same rules as a job's `external_stage_path`. It is `EVALUATION`
+only.
+
 Client-side checks (all others are left to the server):
 
 | Field | Rule |
@@ -4095,8 +4103,9 @@ Client-side checks (all others are left to the server):
 | every object | no unknown keys; an error names both unknown and missing keys, so a typo such as `min_replica` is reported as such |
 | `deployment.class` | `"EVALUATION"` or `"PRODUCTION"`; `PRODUCTION` needs a `checkpoint` or `registry_model` source and `gpus_per_replica` 1 |
 | `deployment.name` | required for `PRODUCTION`, refused for `EVALUATION`; an unquoted identifier (a letter or `_`, then letters, digits, `_` or `$`), at most 255 characters. Checked before a checkpoint source is registered |
-| `source.type` | `base_model`, `checkpoint`, or `registry_model`; every source field a non-empty string |
-| `registry_model` source | `model` and `version` required; `gpus_per_replica` must be `1` |
+| `source.type` | `base_model`, `checkpoint`, `registry_model`, or `external`; every source field a non-empty string |
+| `registry_model` source | `model` and `version` required |
+| `external` source | `model` and `stage_path` required |
 | counts | positive integers (`true`/`false` and fractions rejected) |
 | `deployment.gpu_type` | `H200`, `B200`, or `B300`, case-insensitive |
 | `gpus_per_replica` | 1, 2, 4, or 8 |
@@ -4108,25 +4117,48 @@ for ordinary sampling jobs. New models need no client release. `create
 --dry-run` runs only these client-side checks and prints the normalized spec;
 it does not read a checkpoint's source job.
 
-The spec becomes a `POST /` body with `idle_timeout_seconds: 0`, top-level
-`hardware` set to `gpu_type`, and one sampling sub-job with
+The spec becomes a `POST /deployments` body:
+
+```json
+{
+  "deployment": {"class": "EVALUATION", "min_replicas": 3, "gpu_type": "H200"},
+  "source": {"type": "base_model", "model": "Qwen/Qwen3-1.7B"},
+  "inference": {"max_seq_len": 8192,
+                "vllm_config": {"tensor_parallel_size": 2, "max_model_len": 8192}}
+}
+```
+
+`tensor_parallel_size` is `gpus_per_replica`, and the server runs
+`min_replicas * gpus_per_replica` GPUs. The source is sent as the spec gives it,
+except that a checkpoint source becomes
+`{"type": "checkpoint", "model": <the source job's model>, "checkpoint": {"job_id", "checkpoint_id"}}`
+and a `registry_model` source becomes
+`{"type": "registry_model", "registry_model": {"name", "version"}}`. A
+`PRODUCTION` body also has `deployment.name`, and its `inference` is only
+`{"max_seq_len"}`. The response is `{"job_id", "model_id": "sf-ct-<UUID>"}`,
+plus `name` for `PRODUCTION`.
+
+Where the account has no deployments route, `POST /deployments` answers HTTP
+403 with code `517600`. An `EVALUATION` deployment from a `base_model`,
+`checkpoint`, or `external` source is then created with `POST /` instead: a body
+with `idle_timeout_seconds: 0`, top-level `hardware` set to `gpu_type`, and one
+sampling sub-job with
 `inference_config.{deployment_class, num_replicas, n_gpus, max_seq_len}`,
 `inference_config.vllm_config.{tensor_parallel_size, max_model_len}`, and
-`source_checkpoint_info: {source_job_id, checkpoint_id}` for a checkpoint
-source. `n_gpus` is `min_replicas * gpus_per_replica`.
+`source_checkpoint_info`: `{source_job_id, checkpoint_id}` for a checkpoint
+source, or `{external_stage_path}` for an external one. Any other refusal, and
+any refusal of a `registry_model` source or a `PRODUCTION` deployment, is
+raised.
 
 A `registry_model` source, `{"type": "registry_model", "model": "[[db.]schema.]name", "version": "V1"}`,
 serves a registered Model Registry version ([section 16](#16-registered-model-versions)).
 The client sends the model fully qualified: a name without a database or schema gets the
 client's `database` and `schema` (the CLI's `--database` and `--schema`) filled in.
-It is sent to `POST /deployments` instead, as
-`{"deployment": {class, min_replicas, gpu_type}, "source": {"type": "registry_model",
-"registry_model": {"name", "version"}}, "inference": {"max_seq_len"}}`; the server reads the
-version's base model and folders, and chooses the GPUs per replica. Read back, such a
+The server reads the version's base model and folders. Read back, such a
 deployment shows `{"type": "registry_model", "model": <base model>}`: the job keeps the
-version's folders, not its name. A deployment of weights imported from a stage, which
-this client does not create, reads back as `{"type": "external", "model": <base model>}`:
-the job does not echo the stage path back.
+version's folders, not its name. An external source reads back, and `create` returns
+it, as `{"type": "external", "model": <base model>}`: the job does not echo the stage
+path back.
 
 A `PRODUCTION` deployment always goes to `POST /deployments` with a
 `registry_model` source. With a `checkpoint` source the client first checks the
@@ -4302,29 +4334,40 @@ Missing metadata is reported, not guessed:
 
 ### 14.5 Dropping
 
-For an ID, `drop_model_deployment` first reads
-`GET /deployments/sf-ct-<UUID>`. A PRODUCTION response is ended with
-`DELETE /deployments/sf-ct-<UUID>`, with no client-side job read. The DELETE
-still requires access to the backing job as well as ownership of MODEL
-DEPLOYMENT; a role without job access must drop by name. The client keeps the
-requested ID instead of silently deleting by a name that might have been
-reused. PRODUCTION records are deleted even after failure or termination.
+For an ID, `drop_model_deployment` sends `DELETE /deployments/sf-ct-<UUID>`,
+for either class and in any status, with no job read first. The DELETE needs
+access to the backing job, and for `PRODUCTION` also ownership of its MODEL
+DEPLOYMENT; a role without job access must drop a `PRODUCTION` deployment by
+name. The client keeps the requested ID instead of silently deleting by a name
+that might have been reused. The service ends the job and frees its GPUs, and
+for `PRODUCTION` deletes the MODEL DEPLOYMENT record, even after the deployment
+failed or terminated. Dropping by ID is idempotent: the service answers a
+repeated DELETE with success.
 
-For EVALUATION, or when ID reads explicitly report the deployments API
-disabled, the client retains the job-based cancel behavior and refuses a
-job that is not a deployment. If the deployment is `PENDING`, `INITIALIZING`, or
-`READY` (or in a status this client does not know), it calls
-`POST /{job_id}:cancel`, and the status moves through `DROPPING` to `DROPPED`.
-The other statuses are handled without a cancel, as described below.
+The service answers HTTP 404 alike for a deployment that is gone, one the role
+can't see or doesn't own, and an `EVALUATION` deployment created before the
+service tracked deployments. A 404 without the job-not-found code (`517601`)
+is retried as for any request ([section 3.5](#35-retries)). After a 404,
+`drop` reads `GET /{job_id}`:
 
-Dropping by ID is idempotent. When a deployment read, or its legacy job
-fallback, answers not-found (code `517601`), `drop` still sends
-`DELETE /deployments/sf-ct-<UUID>`. If the DELETE succeeds, the deployment is
-reported as dropped. If it also answers 404, `drop` raises "not found, or the
-current role can't see it", and suggests dropping by name: by ID, the service
-also needs the job to be visible. Any other 404 is raised, since the
-deployment may still be running. A `DROPPING` or `DROPPED` EVALUATION
-deployment is reported as dropped without a second cancel.
+- Not found (`517601`): `drop` raises "not found, or the current role can't
+  see it", and suggests dropping by name: by ID, the service also needs the job
+  to be visible.
+- A job that is not a deployment: `drop` raises an error.
+- A `PRODUCTION` deployment: `drop` raises "not found, or the current role does
+  not own it".
+- An `EVALUATION` deployment: `drop` cancels it with `POST /{job_id}:cancel`
+  if it is `PENDING`, `INITIALIZING`, or `READY` (or in a status this client
+  does not know), and the status moves through `DROPPING` to `DROPPED`. A
+  `DROPPING` or `DROPPED` one is reported as dropped without a second cancel.
+  A `FAILED` or `TERMINATED` one holds no GPUs, and the server rejects
+  cancelling it ([section 5.5](#55-cancel-job---post-job_idcancel)), so `drop`
+  returns `dropped: false` with its status. This is not an error, and the CLI
+  still exits `0`:
+
+  ```json
+  {"deployment": "sf-ct-<UUID>", "dropped": false, "status": "FAILED"}
+  ```
 
 `drop` also takes a `PRODUCTION` deployment's name, such as `SUPPORT_BOT`: any
 argument that is an unquoted identifier is a name. For a name, `drop` sends only
@@ -4337,16 +4380,6 @@ role doesn't own its MODEL DEPLOYMENT", and says it might already be dropped.
 Dropping by name isn't idempotent: once the deployment is dropped, its name is
 free, so a second drop by name gets the 404. The result echoes the name:
 `{"deployment": "SUPPORT_BOT", "dropped": true}`.
-
-A `FAILED` or `TERMINATED` EVALUATION deployment holds no GPUs and cannot be
-dropped: the server rejects cancelling a failed or terminated job
-([section 5.5](#55-cancel-job---post-job_idcancel)). `drop` does not call
-cancel for it and returns `dropped: false` with its status. This is not an
-error, and the CLI still exits `0`:
-
-```json
-{"deployment": "sf-ct-<UUID>", "dropped": false, "status": "FAILED"}
-```
 
 Every deployment lookup (`describe`, `wait`, `drop`, and the downloads) treats
 the server's job-not-found error (code `517601`) as final on the first attempt,

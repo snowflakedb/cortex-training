@@ -1189,7 +1189,11 @@ cortex-training model-deployment create \
 customer-supplied stage credentials are not accepted. A checkpoint source
 names only `job_id` and `checkpoint_id`; the model is read from the source
 job. Base-model sources use `{"type": "base_model", "model": "Qwen/Qwen3-1.7B"}`
-instead. The `deployment` object sets `class` (`EVALUATION`, or `PRODUCTION`
+instead, and weights imported from a stage use
+`{"type": "external", "model": "Qwen/Qwen3-8B", "stage_path": "@MY_DB.MY_SCHEMA.MODEL_IMPORT/qwen-sft-run7"}`,
+where `model` is the base model they were trained from (see
+[Start a Job From Your Own Weights](../guides/training/external-weights.md)).
+The `deployment` object sets `class` (`EVALUATION`, or `PRODUCTION`
 for a checkpoint or registered-version source; see
 [Registered Models](#registered-models)), `min_replicas`, `gpus_per_replica` (1, 2, 4, or 8), and `gpu_type`
 (`H200`, `B200`, or `B300`, in any case); `min_replicas * gpus_per_replica`
@@ -1253,7 +1257,7 @@ of `null` means the server did not report the hardware. `spec.source` reads
 back as `base_model`, `checkpoint`, or `registry_model` (with the base model,
 since the server keeps the version's files, not its name). A deployment of
 weights imported from a stage reads back as `{"type": "external", "model": <base
-model>}`; `create` does not take that source. A `PRODUCTION` deployment has no
+model>}`, without its stage path. A `PRODUCTION` deployment has no
 `base_url`: while it can serve, `describe` shows `model` and `note` instead
 (see [Registered Models](#registered-models)).
 
@@ -1279,17 +1283,18 @@ model>}`; `create` does not take that source. A `PRODUCTION` deployment has no
 `download-metrics` write every file directly into `--output-dir` (default: the
 current directory) under its server filename, with mode `0600`, replacing a
 file of that name from an earlier download. `drop` by ID is safe to retry: a
-deployment that is already dropping or dropped counts as dropped. When the
-deployment's job can't be found, `drop` still asks the service to end the
-deployment. It prints `"dropped": true` only when the service accepts; otherwise
-it says the deployment was not found or the current role can't see it. A role
-that owns a `PRODUCTION` deployment's MODEL DEPLOYMENT but can't see its job
-drops it by name. `drop` by name isn't safe to retry: once the deployment is
-dropped, a second `drop` by name says it was not found and exits `1`. An
-EVALUATION deployment that has already failed or terminated holds no GPUs and
-cannot be dropped, so `drop` prints `"dropped": false` with its `status` and
-still exits `0`. A PRODUCTION deployment's record is deleted even after the
-deployment has failed or ended, so its name becomes available again.
+deployment that is already dropping or dropped counts as dropped. `drop` ends a
+deployment in any status, including one that has already failed or terminated,
+and prints `"dropped": true` when the service accepts. Otherwise it says the
+deployment was not found or the current role can't see it. A role that owns a
+`PRODUCTION` deployment's MODEL DEPLOYMENT but can't see its job drops it by
+name. `drop` by name isn't safe to retry: once the deployment is dropped, a
+second `drop` by name says it was not found and exits `1`. A failed or
+terminated EVALUATION deployment created before the service tracked
+deployments holds no GPUs and can't be ended, so `drop` prints
+`"dropped": false` with its `status` and still exits `0`. A PRODUCTION
+deployment's record is deleted even after the deployment has failed or ended,
+so its name becomes available again.
 
 #### Calling A Deployment
 
@@ -1391,8 +1396,8 @@ it is refused. Snowflake also refuses to drop a model's only version or its defa
 version; drop the whole model, or set another default, instead.
 
 `model-deployment create` also takes a registered version as its source,
-`{"type": "registry_model", "model": "[[database.]schema.]name", "version": "V1"}`
-(`gpus_per_replica` must be `1`). The client sends the model fully qualified,
+`{"type": "registry_model", "model": "[[database.]schema.]name", "version": "V1"}`.
+The client sends the model fully qualified,
 filling in `--database` and `--schema`.
 
 A `PRODUCTION` deployment with a checkpoint source registers the checkpoint

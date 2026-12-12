@@ -148,15 +148,19 @@ def test_production_drop_by_id_uses_only_deployment_routes_even_for_ended_record
         "dropped": True,
     }
 
-    assert instance._session.get.call_args.args[0] == f"{PREFIX}/deployments/{DEPLOYMENT_ID}"
+    instance._session.get.assert_not_called()
     assert instance._session.delete.call_args.args[0] == f"{PREFIX}/deployments/{DEPLOYMENT_ID}"
     assert_no_job_access(instance)
 
 
 def test_drop_does_not_replace_an_id_with_a_name_and_explains_the_server_limit():
-    instance = api_client(response(deployment_record()))
+    instance = api_client()
     instance._session.delete.return_value = response(
         {"code": "517601", "message": "Deployment not found or not authorized"}, 404
+    )
+    # The role owns the MODEL DEPLOYMENT but can't see the backing job.
+    instance.get_job.side_effect = requests.exceptions.HTTPError(
+        response=response({"code": "517601", "message": "Training job not found"}, 404)
     )
 
     with pytest.raises(RuntimeError, match="drop the deployment by its name instead"):
@@ -164,7 +168,7 @@ def test_drop_does_not_replace_an_id_with_a_name_and_explains_the_server_limit()
 
     instance._session.delete.assert_called_once()
     assert instance._session.delete.call_args.args[0].endswith(DEPLOYMENT_ID)
-    assert_no_job_access(instance)
+    instance.cancel_job.assert_not_called()
 
 
 def test_drop_by_name_still_needs_only_the_delete():
@@ -358,15 +362,15 @@ def test_enabled_evaluation_reads_keep_the_existing_endpoint_and_source():
     assert_no_job_access(instance)
 
 
-def test_enabled_evaluation_drop_uses_the_record_and_the_existing_cancel():
-    instance = api_client(response(evaluation_record()))
-    instance.cancel_job.side_effect = None
+def test_enabled_evaluation_drop_uses_only_the_delete():
+    instance = api_client()
+    instance._session.delete.return_value = response({})
 
     assert instance.drop_model_deployment(DEPLOYMENT_ID)["dropped"] is True
 
-    instance.cancel_job.assert_called_once_with(JOB_ID)
-    instance.get_job.assert_not_called()
-    instance._session.delete.assert_not_called()
+    assert instance._session.delete.call_args.args[0] == f"{PREFIX}/deployments/{DEPLOYMENT_ID}"
+    instance._session.get.assert_not_called()
+    assert_no_job_access(instance)
 
 
 def test_cli_list_prints_the_production_class_name_and_callable_model():
