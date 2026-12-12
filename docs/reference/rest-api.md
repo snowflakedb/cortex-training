@@ -1565,7 +1565,8 @@ For a prompt with image or video chunks, the polled result also has
 the model's media tokens, as the sampler ran it. Train on these ids to match
 the sampler (see [section 6.1](#61-forwardbackward---post-job_idforward-backward)).
 Prompts without media (strings, token ids, `encoded_text`-only chunks) do not
-get it.
+get it, and neither do image and video results (see [Image output](#image-output)
+and [Video output](#video-output)).
 
 Generate uses the same DSSST1 response options as forward/backward, but unlike
 forward/backward it sends the frame unwrapped when it fits, and only splits it
@@ -1588,11 +1589,218 @@ Typical polled result:
 
 The backend can add fields such as log probabilities or action masks. For a
 request submitted by the same `CortexTrainingClient` instance, `poll_request()`
-converts tensor values under `results` back to Python lists.
+converts tensor values under `results` back to Python lists, except the `data`
+of each `media` item, which stays a 1-D `uint8` tensor (see
+[Image output](#image-output) and [Video output](#video-output)).
 
-The CLI prints the `text` field from each result by default. Use
+The CLI prints the `text` field from each result by default, and for a result
+with `media` writes each item to a file and prints its path. Use
 [`ct generate --raw`](cli.md#run-a-generate-smoke-test) to include the full
-result and request metadata in JSON.
+result and request metadata in JSON, with each media item's `data` as base64
+and `"encoding": "base64"`.
+
+#### Image output
+
+This page is the current wire contract for media output (images here, video in
+[Video output](#video-output)), and supersedes earlier descriptions of this
+wire format.
+
+On a sampling sub-job that generates images, a prompt asks for an image through
+its `sampling_params`, given as one dictionary for every prompt or a list aligned
+with the prompts, as for text:
+
+```json
+{"output_modality": "image", "size": "1024x1024", "num_inference_steps": 50, "guidance_scale": 4.0, "seed": 42}
+```
+
+- `output_modality`: `"image"` asks for an image. Every prompt on such a
+  sub-job must ask for image or video output; it doesn't return text results,
+  so a request that mixes in a text prompt fails.
+- `size`: `"WxH"`, the width and height in pixels.
+- `num_inference_steps`: a positive integer, the number of denoising steps.
+- `guidance_scale`: a number, the classifier-free guidance scale.
+- `seed`: an integer, the random seed.
+
+Any of the last four can be left out; the sampler then uses its own default.
+The prompt is a non-empty string, the text to generate the image from.
+
+The result for such a prompt carries the image in `media`, and the settings the
+sampler used, its defaults included, in `settings`:
+
+```json
+{
+  "text": "",
+  "token_ids": [],
+  "finish_reason": "stop",
+  "media": [{"type": "image", "format": "png", "data": "<1-D uint8 tensor of the PNG file's bytes>"}],
+  "settings": {"size": "1024x1024", "num_inference_steps": 50, "guidance_scale": 4.0, "seed": 42}
+}
+```
+
+`data` travels as a 1-D `uint8` tensor in the DSSST1 frame's tensor section.
+`poll_request()` and `generate(..., wait_seconds=N)` return it as a 1-D
+`torch.uint8` tensor whose bytes are exactly the PNG file; every other field
+comes back as for text results.
+
+```python
+request_id = client.generate(
+    job_id,
+    prompts=["a lighthouse at dusk"],
+    sampling_params={"output_modality": "image", "size": "512x512", "seed": 7},
+)
+result = client.poll_request(job_id, request_id)
+png_bytes = result["results"][0]["media"][0]["data"].numpy().tobytes()
+```
+
+The server checks an image request before the sampler runs. The generate call
+is still accepted and returns its `request_id`; the request then ends `failed`
+with the reason in its `error`, and `poll_request()` (or
+`generate(..., wait_seconds=N)`) raises `RuntimeError` with it. It refuses:
+
+- a prompt whose `sampling_params` don't set `output_modality` to `"image"` or
+  `"video"`;
+- a `sampling_params` key other than those above;
+- a `size` that is not two positive integers joined by `x`; a
+  `num_inference_steps` that is not a positive integer; a `guidance_scale` that
+  is not a number; a `seed` that is not an integer;
+- a prompt that is not a string, or is an empty or blank string.
+
+`generate-stream` does not return images.
+
+#### Video output
+
+On a sampling sub-job that generates video, a prompt asks for a video through
+its `sampling_params`, given as for images. As there, every prompt on such a
+sub-job must ask for image or video output; a request that mixes in a text
+prompt fails:
+
+```json
+{"output_modality": "video", "size": "832x480", "num_frames": 61, "fps": 16, "num_inference_steps": 30, "guidance_scale": 5.0, "flow_shift": 3.0, "seed": 42}
+```
+
+- `output_modality`: `"video"` asks for a video.
+- `size`: `"WxH"`, the width and height in pixels. Both must be even, as the
+  H.264 video the result carries needs.
+- `num_frames`: a positive integer, the number of frames.
+- `fps`: a positive number, the frame rate of the video, in frames per second.
+- `num_inference_steps`: a positive integer, the number of denoising steps.
+- `guidance_scale`: a finite number, the classifier-free guidance scale.
+- `flow_shift`: a finite number, the flow-matching schedule's shift.
+- `seed`: an integer, the random seed.
+
+Any of the keys after `output_modality` can be left out; the sampler then uses
+its own default (for `fps`, 24 when the sampler has none). Without a `seed`,
+and with no default seed in the sampler, the server picks one; `settings`
+reports the seed used either way.
+
+What the video starts from is the prompt:
+
+| Prompt | Request |
+|---|---|
+| A non-empty string | Text-to-video |
+| `{"chunks": [...]}` of `encoded_text` chunks and one `image` chunk (`png` or `jpeg`) | Image-to-video |
+| `{"chunks": [...]}` of `encoded_text` chunks and one `video` chunk (`mp4`) | Video-to-video |
+
+The chunks are those of [Image and video prompts](#image-and-video-prompts).
+In a chunked prompt, the `encoded_text` chunks carry the text prompt as token
+ids from the model's tokenizer; the server joins them in order and decodes them
+back to text, so send the prompt's text alone, without a chat template. The
+image or video is the conditioning the video is generated from. A prompt of
+`encoded_text` chunks only reaches the sampler as token ids, not text, and is
+refused: send text-to-video as a string.
+
+A video-to-video request can add two keys to its `sampling_params`:
+
+- `condition_frame_indexes_vision`: a non-empty list of distinct non-negative
+  integers, the latent frame indexes of the conditioning video the sampler
+  conditions on.
+- `condition_video_keep`: `"first"` or `"last"`, which end of the input video
+  is kept as conditioning frames.
+
+Left out, the sampler uses its own defaults.
+
+The result for such a prompt carries the video in `media`, and the settings the
+sampler was given, its defaults included, in `settings`:
+
+```json
+{
+  "text": "",
+  "token_ids": [],
+  "finish_reason": "stop",
+  "media": [{"type": "video", "format": "mp4", "data": "<1-D uint8 tensor of the MP4 file's bytes>"}],
+  "settings": {"size": "832x480", "num_frames": 61, "fps": 16, "num_inference_steps": 30, "guidance_scale": 5.0, "flow_shift": 3.0, "seed": 42}
+}
+```
+
+- The MP4 holds one H.264 video stream (`yuv420p`) and no audio, at the
+  `size`, `num_frames` and `fps` that `settings` reports.
+- `settings` has `size`, `num_frames`, `fps`, `num_inference_steps`,
+  `guidance_scale`, `flow_shift` and `seed`; a setting the sampler has no value
+  for is `null`. A conditioned request (image- or video-to-video) adds
+  `condition_sha256`: the SHA-256, in hex, of the conditioning file's bytes as
+  sent.
+- `data` travels and comes back as for images: `poll_request()` and
+  `generate(..., wait_seconds=N)` return it as a 1-D `torch.uint8` tensor whose
+  bytes are exactly the MP4 file.
+- A video result has no `prompt_token_ids`, also for a chunked prompt.
+
+```python
+from cortex_training import EncodedTextChunk, ImageChunk, ModelInput, VideoChunk
+
+video = {"output_modality": "video", "size": "832x480", "num_frames": 61, "fps": 16, "seed": 7}
+
+# Text-to-video.
+request_id = client.generate(job_id, prompts=["a lighthouse at dusk"], sampling_params=video)
+result = client.poll_request(job_id, request_id)["results"][0]
+with open("lighthouse.mp4", "wb") as f:
+    f.write(result["media"][0]["data"].numpy().tobytes())
+
+# Image-to-video: the text as token ids from the model's tokenizer
+# (for example transformers.AutoTokenizer), then the image.
+text_ids = tokenizer.encode("the waves roll in", add_special_tokens=False)
+prompt = ModelInput(chunks=[EncodedTextChunk(tokens=text_ids), ImageChunk(data=png_bytes, format="png")])
+request_id = client.generate(job_id, prompts=[prompt], sampling_params=video)
+
+# Video-to-video, conditioned on the first two latent frames of the clip.
+prompt = ModelInput(chunks=[EncodedTextChunk(tokens=text_ids), VideoChunk(data=mp4_bytes, format="mp4")])
+request_id = client.generate(
+    job_id,
+    prompts=[prompt],
+    sampling_params={**video, "condition_frame_indexes_vision": [0, 1], "condition_video_keep": "first"},
+)
+```
+
+The server checks a video request before the sampler runs. The generate call
+is still accepted and returns its `request_id`; the request then ends `failed`
+with the reason in its `error`, and `poll_request()` (or
+`generate(..., wait_seconds=N)`) raises `RuntimeError` with it. It refuses:
+
+- a prompt whose `sampling_params` don't set `output_modality` to `"image"` or
+  `"video"`;
+- a `sampling_params` key other than those above;
+- a `size` that is not two positive integers joined by `x`, or has an odd width
+  or height; a `num_frames` or `num_inference_steps` that is not a positive
+  integer; an `fps` that is not a positive number; a `guidance_scale` or
+  `flow_shift` that is not a finite number; a `seed` that is not an integer;
+- a `condition_frame_indexes_vision` that is not a non-empty list of distinct
+  non-negative integers, or a `condition_video_keep` other than `"first"` and
+  `"last"`;
+- `condition_frame_indexes_vision` or `condition_video_keep` on a request that
+  is not conditioned on a video (text-to-video, or image-to-video);
+- an empty or blank string prompt, a prompt of token ids or of `encoded_text` chunks
+  only, a chunked prompt with more than one image or video, or one whose text
+  is missing or decodes to no text;
+- a conditioning image that cannot be decoded as a PNG or JPEG, or has more
+  than 67,108,864 (2<sup>26</sup>) pixels;
+- a conditioning video that cannot be decoded, has no video stream or no
+  frames, or has more than 1,024 frames or more than 1 GiB of decoded RGB:
+  trim it to the frames to condition on.
+
+The checks of [Image and video prompts](#image-and-video-prompts) come
+first: a chunked prompt they refuse is refused by the client before it sends
+anything, or answered 400 by the generate call itself.
+
+`generate-stream` does not return video.
 
 #### Waiting for the result (`wait_seconds`)
 

@@ -186,7 +186,7 @@ cortex-training fwd-bwd --help
 | `submit` | Return after submission | `--wait` waits until running; `--dry-run` validates without submitting |
 | `wait JOB_ID` | Wait until running, not until training finishes | Use `get JOB_ID --raw` to inspect current status |
 | `fwd-bwd` | Poll the submitted request until completion | Set top-level `"poll": false` in the input JSON |
-| `generate` | Submit, poll, and print generated text | Use `--raw` for the full JSON response. In a JSON request, set top-level `"wait_seconds"` to have the submit wait up to 40 s, or `"poll": false` to print the JSON request handle |
+| `generate` | Submit, poll, and print generated text, or write generated images and video | Use `--raw` for the full JSON response (media as base64); `--media-dir` sets where media files go. In a JSON request, set top-level `"wait_seconds"` to have the submit wait up to 40 s, or `"poll": false` to print the JSON request handle |
 | `step` | Poll until completion; learning rate `1e-4` | Set `--lr`; polling cannot be disabled |
 | `load`, `weight-sync` | Poll the submitted request until completion | `--no-poll` returns without waiting for the result |
 | `capacity` | Query each GPU type the account supports | Select one with `--hardware` |
@@ -962,6 +962,19 @@ ct --job-id JOB_ID generate --prompt "Say hello." --prompt "Say goodbye." --raw
 By default, the CLI waits for completion and prints each result's text in
 response order, with a newline after each result. Use `--raw` for the full
 JSON response, including token IDs and finish reasons when available.
+
+On an image or video job, each result carries `media` instead of text. The CLI
+writes each media item to `--media-dir` (default: the current directory) as
+`REQUEST_ID_I.EXT`, where `I` counts the request's media items from 0 and `EXT`
+is the item's `format` (`png`, `jpeg`, `mp4`), and prints each file's path in
+response order. It never overwrites a file: if a name is taken, it writes
+nothing and exits with an error. With `--raw`, nothing is written; each media
+item's `data` is printed as base64 text with `"encoding": "base64"`.
+
+```bash
+ct --job-id JOB_ID generate --prompt "A lighthouse at dawn." --media-dir out/
+ct --job-id JOB_ID generate --prompt "A lighthouse at dawn." --raw
+```
 
 Pass a JSON file as the positional argument for structured requests. A
 positional `-` reads JSON from standard input.
@@ -2331,7 +2344,8 @@ first), and in tmux it needs `set -s set-clipboard on`.
 ### JSON Output And Help
 
 The CLI pretty-prints JSON responses by default. `generate` prints generated
-text to stdout and accepts `--raw` for JSON. Use the global `--compact` flag
+text to stdout, writes generated media to files and prints their paths, and
+accepts `--raw` for JSON (media `data` as base64). Use the global `--compact` flag
 to compact JSON responses, or pipe them to `jq`.
 
 ```bash
