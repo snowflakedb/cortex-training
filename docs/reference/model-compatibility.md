@@ -33,6 +33,7 @@ for a specific workload.
 | `zai-org/GLM-5.3-Flash-BF16` | MoE | standard, long | standard, long | 262,144 |
 | `nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16` | MoE | standard, long | standard, long | 262,144 |
 | `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` | MoE | standard, long | standard, long | 262,144 |
+| `nvidia/Cosmos3-Nano` | dense | standard | standard | — |
 | `thinkingmachines/Inkling-2-Small-MXFP8` | MoE | standard, long | standard, long | 262,144 |
 
 `standard` and `long` are each model's smaller and larger `max_seq_len` tiers,
@@ -83,6 +84,12 @@ prompts with its own tokenizer.
   with prefix caching off. Router replay is disabled, and there are no
   full-parameter training files.
 
+- **Cosmos3 Nano:** LoRA training and inference only, of the reasoner (the
+  checkpoint's vision-language model). Training takes image and video rows; the
+  adapters sit on the language model's `q_proj`, `k_proj`, `v_proj`, `o_proj`,
+  `gate_proj`, `up_proj` and `down_proj`, and the vision tower stays frozen
+  whatever the targets. The checkpoint's own LoRA defaults name modules of its
+  generation tower, which the reasoner does not load.
 - **Gemma 4 31B:** both training tiers use SDPA. Full-attention layers have head
   dimension 512, which FlashAttention 3 rejects. Gemma 3 and MedGemma keep
   FlashAttention 3; every one of their layers is 256.
