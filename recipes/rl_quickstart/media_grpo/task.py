@@ -157,6 +157,8 @@ class MediaChoiceTask:
     def job_overrides(self, *, lora: bool) -> tuple[Path, ...]:
         """None: the job is the catalog's Cosmos3-Nano files, without Math GRPO's rl/overrides*.json.
 
+        A full-weight run (``lora=false``) therefore trains at the catalog's full-parameter RL rate.
+
         The Cosmos-Reason1 settings this task follows (8 rollouts a question, PPO clip 0.2, no KL
         term) are the entrypoint's defaults, not job settings.
         """
@@ -198,6 +200,17 @@ class MediaChoiceTask:
         prompts = [self.build_prompt(row, renderer) for row, _ in questions]
         return Evaluator(questions, prompts, sampling_params)
 
+    def keep_rollout(self, rollout: tuple[MediaRow, dict, list[int], float]) -> bool:
+        """False for a rollout whose sampled tokens hold an image or video placeholder id.
+
+        Such a row cannot be trained (its media would not match its placeholders), so it is
+        dropped rather than stopping the run.
+        """
+        if self.tokens is None:
+            raise RuntimeError("build_tokenizer must run before keep_rollout")
+        placeholders = set(self.tokens.placeholder_ids.values())
+        return not any(int(token) in placeholders for token in rollout[2])
+
     def collate_rollouts(
         self,
         rollouts: Sequence[tuple[MediaRow, dict, list[int], float]],
@@ -212,6 +225,7 @@ class MediaChoiceTask:
         Each row is the sampler's ``prompt_token_ids`` (its media expanded to
         placeholder tokens) then the sampled tokens, trained on the sampled tokens
         only, with the media bytes and the sampling sub-job's media settings.
+        The runner has already dropped the rollouts ``keep_rollout`` refuses.
         """
         if self.tokens is None:
             raise RuntimeError("build_tokenizer must run before collate_rollouts")

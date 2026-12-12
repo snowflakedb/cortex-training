@@ -177,7 +177,10 @@ Images are PNG and videos MP4; their bytes are sent as they are.
 
 The job is the catalog's Cosmos3-Nano files as they are: `rl/overrides.json`
 and `rl/overrides-full.json` are Math GRPO's, and this task applies no override
-file. The Cosmos-Reason1 settings above are the entrypoint's defaults.
+file. The Cosmos-Reason1 settings above are the entrypoint's defaults. Pass
+`lora=false` for full-parameter RL, at the catalog's full-parameter learning
+rate for Cosmos3-Nano (`1e-6`), since no `overrides-full.json` rate applies.
+`lr=` still overrides it.
 
 Each rollout is its own prompt, so a question's image or video goes out once per
 rollout: one generate request carries each file `group_size` times, and a step's
