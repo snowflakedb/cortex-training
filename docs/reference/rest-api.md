@@ -1193,6 +1193,49 @@ no sampling worker held, so the trainer's own MoE gate routed it.
 
 In the default `"strict"` mode these keys are absent.
 
+#### Media rows as encoded bytes
+
+This page is the current wire contract for media inputs (`image_bytes`,
+`video_bytes`, `media_processing`), and supersedes earlier descriptions of this
+wire format.
+
+A batch for a model with image or video support can carry each image or video
+as its encoded file instead of pixel tensors. These keys go in `kwargs`:
+
+| Key | Value |
+|---|---|
+| `image_bytes` | List with one 1-D `uint8` tensor per image: the PNG or JPEG file |
+| `video_bytes` | List with one 1-D `uint8` tensor per video: the MP4 file |
+| `image_row_ids` | 1-D integer tensor, one entry per `image_bytes` item, non-decreasing: the batch row (index into `input_ids`) the item belongs to |
+| `video_row_ids` | The same for `video_bytes` |
+
+Each row's `input_ids` hold the model's media placeholder tokens for its items,
+as the sampler expands them (the `prompt_token_ids` a media generate request
+returns, see [Image and video prompts](#image-and-video-prompts)), and the batch
+carries `mm_token_type_ids` as usual. A kind comes either as bytes or as pixel
+tensors in one batch, not both. The trainer checks each item's header with the
+same format and size checks as generate, then makes the pixel tensors with the
+model's multimodal processor.
+
+Beside `kwargs`, the frame may set a top-level `media_processing` object: the
+sampling sub-job's media settings, so the trainer decodes and processes the
+items as the sampler does. It takes only `media_io_kwargs`,
+`mm_processor_kwargs`, `hf_overrides`, `video_pruning_rate` and
+`trust_remote_code` (accepted but not used: the trainer keeps its own job's
+setting); any other key, or a value that is not an object, fails the request
+as `invalid_argument`. Without it the processor's defaults apply.
+`forward_backward()` and `forward_backward_step()` in `recipes/utils.py` set it
+with `media_processing=...`.
+
+Support depends on the service: encoded media in training batches needs a
+service version that takes `image_bytes` and `video_bytes`, with media turned
+on for the service (off by default), and a training sub-job whose model takes
+images and video; otherwise any media key answers 400. A batch over the
+service's per-batch media item or patch limit, or the per-item or per-request
+media byte limit, answers 413 naming the limit. An item whose header fails
+generate's format or size checks, or that the processor cannot take, fails the
+request as `invalid_argument`.
+
 ### 6.2 Optimizer step - `POST /{job_id}/step`
 
 ```json
