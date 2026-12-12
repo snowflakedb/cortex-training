@@ -188,10 +188,21 @@ The job is the catalog's Cosmos3-Nano files as they are. It is built like
 every RL job here, then [`media_grpo/overrides.json`](media_grpo/overrides.json)
 undoes `rl/overrides.json`'s Math GRPO tuning: AdamW betas (0.9, 0.999), no
 `max_tokens_per_mb` cap (a video row can pass 10240 tokens), and no ZeRO
-`reduce_scatter`. The Cosmos-Reason1 settings above are the entrypoint's
-defaults. The task builds its prompts in Cosmos3-Nano's chat format itself;
-`renderer_name` defaults to `qwen3`, whose stop token `<|im_end|>` is
+`reduce_scatter`. `lora=false` trains every weight from the catalog's
+full-parameter files, and
+[`media_grpo/overrides-full.json`](media_grpo/overrides-full.json) sets
+Cosmos-Reason1's full-RL rate, `1e-6` (the catalog file carries NVIDIA's
+Cosmos3-Nano full-SFT rate, also `1e-6`).
+The Cosmos-Reason1 settings above are the
+entrypoint's defaults. The task builds its prompts in Cosmos3-Nano's chat format
+itself; `renderer_name` defaults to `qwen3`, whose stop token `<|im_end|>` is
 Cosmos3-Nano's.
+
+A rollout that sampled a placeholder token of its batch's media prompts (an
+image's or a video's, its own kind's or not) cannot be trained on: the batch
+would mark it as media, and the training job refuses a placeholder count the
+items do not expand to. The runner drops such a rollout, for any media task,
+and counts it in `rollouts/dropped`, logged on steps with media prompts.
 
 Each rollout is its own prompt, so a question's image or video goes out once per
 rollout: one generate request carries each file `group_size` times, and a step's

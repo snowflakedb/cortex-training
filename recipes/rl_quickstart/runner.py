@@ -115,7 +115,7 @@ class Task(Protocol):
 def job_body(config: Config) -> dict:
     """The RL job: the catalog's training and inference files, rl/overrides.json,
     rl/overrides-full.json for a full-weight run, the example's own overrides.json
-    (see :func:`_example_overrides`), then ``config``, with router replay filled in
+    and, for a full-weight run, overrides-full.json (see :func:`_example_overrides`), then ``config``, with router replay filled in
     using the fixed default caps for an MoE model. A ``job_config`` file is used as
     is instead, plus ``config``'s settings.
     """
@@ -138,14 +138,16 @@ def job_body(config: Config) -> dict:
 
 
 def _example_overrides(config: Config) -> list[Path]:
-    """The ``overrides.json`` next to the entry point that defines ``config``'s class.
+    """The ``overrides.json`` next to the entry point that defines ``config``'s class, then,
+    for a full-weight run, the ``overrides-full.json`` beside it.
 
-    It applies after ``rl/overrides.json`` and ``rl/overrides-full.json`` to that
+    They apply after ``rl/overrides.json`` and ``rl/overrides-full.json`` to that
     example only, for example ``rl/geometry_grpo/overrides.json``. An example
-    without one gets none.
+    without them gets none.
     """
-    path = Path(inspect.getfile(type(config))).resolve().parent / "overrides.json"
-    return [path] if path.is_file() else []
+    folder = Path(inspect.getfile(type(config))).resolve().parent
+    names = ("overrides.json",) if config.lora else ("overrides.json", "overrides-full.json")
+    return [folder / name for name in names if (folder / name).is_file()]
 
 
 def job_record_path(config: Config) -> Path:
@@ -201,7 +203,27 @@ def rollout_prompt_tokens(prompt: list[int] | MediaPrompt, result: dict) -> list
     return [int(token) for token in expanded]
 
 
-def pad_to_data_parallel(datums, media, sample_ids, spare, dp_size: int) -> int:
+def media_placeholder_ids(prompts: list) -> frozenset[int]:
+    """The placeholder token ids of a batch's media prompts (image and video alike); empty for text prompts."""
+    return frozenset(prompt.token_id for prompt in prompts if isinstance(prompt, MediaPrompt))
+
+
+def samples_media_placeholder(
+    prompt: list[int] | MediaPrompt, sampled_tokens: list[int], placeholder_ids: frozenset[int] | None = None
+) -> bool:
+    """Whether a rollout sampled a media placeholder token of its batch.
+
+    The training batch marks every placeholder token in a row as media, so a row that sampled one (its own kind's
+    or another kind's) no longer matches its items' expansions and the training job refuses the whole step. The
+    runner drops the rollout instead and counts it in ``rollouts/dropped``. ``placeholder_ids`` is the batch's
+    (``media_placeholder_ids``); without it, only a media prompt's own placeholder counts.
+    """
+    if placeholder_ids is None:
+        placeholder_ids = media_placeholder_ids([prompt])
+    return bool(placeholder_ids) and any(token in placeholder_ids for token in sampled_tokens)
+
+
+def pad_to_data_parallel(datums, media, sample_ids, spare, dp_size: int, placeholder_ids=None) -> int:
     """Pad a step with fewer rows than data-parallel ranks from *spare* rollouts that carry no loss.
 
     The trainer gives every rank at least one row. A padding row is a rollout of a group dropped for equal
@@ -214,7 +236,7 @@ def pad_to_data_parallel(datums, media, sample_ids, spare, dp_size: int) -> int:
         if not datums or len(datums) >= dp_size:
             break
         sampled_tokens = [int(token) for token in (result.get("token_ids") or [])]
-        if not sampled_tokens:
+        if not sampled_tokens or samples_media_placeholder(prompt, sampled_tokens, placeholder_ids):
             continue
         padding = sequence_from_rollout(rollout_prompt_tokens(prompt, result), sampled_tokens, advantage=0.0)
         padding.loss_mask = [0.0] * len(padding.loss_mask)
@@ -405,6 +427,7 @@ def train(config: Config, task: Task) -> None:
                     f"asked for {len(prompts_D)} rollouts, got {len(results_D)} results"
                 )
 
+            placeholder_ids = media_placeholder_ids(prompts_P)
             rewards_P: list[float] = []
             task_metrics_P: dict[str, list[float]] = {}
             datums_D: list[TrainSequence] = []
@@ -412,6 +435,7 @@ def train(config: Config, task: Task) -> None:
             trained_sample_ids: list[str] = []
             # Rollouts of groups whose rewards are all equal: no signal, but rows to pad a short step with.
             spare_D: list[tuple] = []
+            dropped_rows = 0
             for problem_idx, (
                 prompt,
                 (_, answer),
@@ -460,6 +484,9 @@ def train(config: Config, task: Task) -> None:
                     ]
                     if not sampled_tokens:
                         continue
+                    if samples_media_placeholder(prompt, sampled_tokens, placeholder_ids):
+                        dropped_rows += 1
+                        continue
                     datums_D.append(
                         sequence_from_rollout(
                             rollout_prompt_tokens(prompt, result),
@@ -471,7 +498,9 @@ def train(config: Config, task: Task) -> None:
                     trained_sample_ids.append(sample_id)
 
             trained_rows = len(datums_D)
-            padding_rows = pad_to_data_parallel(datums_D, media_D, trained_sample_ids, spare_D, dp_size)
+            padding_rows = pad_to_data_parallel(
+                datums_D, media_D, trained_sample_ids, spare_D, dp_size, placeholder_ids
+            )
             train_loss = float("nan")
             if not datums_D:
                 logger.warning(
@@ -556,6 +585,8 @@ def train(config: Config, task: Task) -> None:
                     for name, values in task_metrics_P.items()
                 }
             )
+            if any(isinstance(prompt, MediaPrompt) for prompt in prompts_P):
+                metrics["rollouts/dropped"] = dropped_rows
             ml_logger.log_metrics(metrics, step=batch_idx)
 
         saved = save_example_checkpoints(client, job_id)

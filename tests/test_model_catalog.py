@@ -103,7 +103,7 @@ EXPECTED_FILES = {
         "long/h200-training-lora",
     ],
     "zai-org/GLM-5.3-Flash-BF16": _FULL_STANDARD_LONG,
-    "nvidia/Cosmos3-Nano": ["standard/h200-inference-lora", "standard/h200-training-lora"],
+    "nvidia/Cosmos3-Nano": _TRAINABLE_STANDARD,
 }
 
 
@@ -135,10 +135,10 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 25,
-        "files": 172,
-        "training": 82,
-        "inference": 90,
-        "rl": 79,
+        "files": 174,
+        "training": 83,
+        "inference": 91,
+        "rl": 80,
         "distillation": 1,
     }
 
@@ -481,6 +481,20 @@ def test_cosmos3_nano_lora_targets_the_reasoners_language_model(key):
         "up_proj",
         "down_proj",
     ]
+
+
+def test_cosmos3_nano_full_files_train_every_weight_at_nvidias_full_sft_rate():
+    """The full-parameter files are the LoRA files without an adapter, at 1e-6, the rate of NVIDIA's Cosmos3-Nano
+    reasoner full-parameter SFT config (cosmos-framework's videophy2_sft_nano.toml)."""
+    for kind in ("training", "inference"):
+        full = _body("nvidia/Cosmos3-Nano", f"standard/h200-{kind}-full")
+        lora = _body("nvidia/Cosmos3-Nano", f"standard/h200-{kind}-lora")
+        assert "peft_config" not in _config(full)
+        _config(lora).pop("peft_config")
+        if kind == "training":
+            assert _config(full)["optimizer"].pop("lr") == 1e-6
+            _config(lora)["optimizer"].pop("lr")
+        assert full == lora
 
 
 def test_qwen36_long_training_uses_sequence_parallelism():

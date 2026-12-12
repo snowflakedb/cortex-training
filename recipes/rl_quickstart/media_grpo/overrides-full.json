@@ -1,0 +1,13 @@
+{
+  "_comment": "Full-parameter (lora=false) Cosmos3-Nano media GRPO jobs built from the catalog train at Cosmos-Reason1's full-RL learning rate, 1e-6. Applied after media_grpo/overrides.json, to full-parameter runs only; lr= on the command line still wins. Skipped with job_config=.",
+  "sub_job_configs": [
+    {
+      "job_type": "training",
+      "training_config": {
+        "optimizer": {
+          "lr": 1e-6
+        }
+      }
+    }
+  ]
+}

@@ -119,6 +119,9 @@ overriding the one before:
    that recipe. An SFT or RL task folder can add its own, applied after the
    recipe's: `sft_quickstart/dare/overrides.json` trains DARE on 8 GPUs, and
    `rl_quickstart/geometry_grpo/overrides.json` packs Geometry3K's micro-batches up to 32768 tokens.
+   An RL task folder's `overrides-full.json` applies after it to full-parameter
+   runs only: `rl_quickstart/media_grpo/overrides-full.json` sets Cosmos3-Nano's
+   full-parameter RL rate.
 3. **Command line:** `lr=`, `train_batch_size=`, `max_seq_len=`. When you leave
    them out, the values from the layers below stay.
 

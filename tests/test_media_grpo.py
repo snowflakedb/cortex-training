@@ -247,9 +247,12 @@ class _FakeRenderer:
 
 
 def _assert_catalog_rl_job(body: dict, *, lora: bool) -> None:
-    """``body`` is the catalog's Cosmos3-Nano RL job as it is: media_grpo's override files undo rl/overrides.json."""
+    """``body`` is the catalog's Cosmos3-Nano RL job: media_grpo's override files undo rl/overrides.json, and a full
+    job trains at Cosmos-Reason1's full-RL rate, 1e-6 (media_grpo/overrides-full.json)."""
     utils = pytest.importorskip("recipes.utils")
-    assert body == utils.make_config("nvidia/Cosmos3-Nano", "standard", lora=lora, rl=True, rollout_batch_size=16)
+    rate = [] if lora else [{"sub_job_configs": [{"job_type": "training", "training_config": {"optimizer": {"lr": 1e-6}}}]}]
+    expected = utils.make_config("nvidia/Cosmos3-Nano", "standard", lora=lora, rl=True, rollout_batch_size=16, overrides=rate)
+    assert body == expected
     training = next(sub for sub in body["sub_job_configs"] if sub["job_type"] == "training")["training_config"]
     assert training["optimizer"]["betas"] == [0.9, 0.999]
     assert "mb_spec" not in training
@@ -270,7 +273,8 @@ def _assert_each_file_is_sent_once_per_rollout(prompts: list) -> None:
     assert len(frame) > 8 * (len(PNG) + len(MP4))
 
 
-def test_entrypoint_runs_a_lora_grpo_step_on_an_image_and_a_video_question(tmp_path, monkeypatch):
+def _run_entrypoint(tmp_path, monkeypatch, service, **overrides) -> tuple[list[dict], list]:
+    """One media GRPO step through the entrypoint against *service*; returns the logged metrics and renderer names."""
     pytest.importorskip("chz")
     transformers = pytest.importorskip("transformers")
     huggingface_hub = pytest.importorskip("huggingface_hub")
@@ -289,7 +293,6 @@ def test_entrypoint_runs_a_lora_grpo_step_on_an_image_and_a_video_question(tmp_p
     config_json = tmp_path / "config.json"
     config_json.write_text(json.dumps({"image_token_id": IMAGE_ID, "video_token_id": VIDEO_ID}))
 
-    service = _FakeService()
     logged: list[dict] = []
     ml_logger = type(
         "Logger", (), {"log_metrics": lambda self, metrics, step=0: logged.append(metrics), "close": lambda self: None}
@@ -325,12 +328,18 @@ def test_entrypoint_runs_a_lora_grpo_step_on_an_image_and_a_video_question(tmp_p
         max_tokens=64,
         eval_every=0,
         log_path=str(tmp_path / "logs"),
-        cache_dir=str(tmp_path / "hf"),
+        **overrides,
     )
-    assert (config.model, config.group_size, config.eps_clip, config.lora) == ("nvidia/Cosmos3-Nano", 8, 0.2, True)
+    assert (config.model, config.group_size, config.eps_clip) == ("nvidia/Cosmos3-Nano", 8, 0.2)
     entry.main(config)
-    # The task's tokenizer and model config come from cache_dir=.
-    assert caches == [("tokenizer", str(tmp_path / "hf")), ("config.json", str(tmp_path / "hf"))]
+    # The task's tokenizer and model config come from cache_dir= when it is set.
+    assert caches == [("tokenizer", config.cache_dir), ("config.json", config.cache_dir)]
+    return logged, renderers
+
+
+def test_entrypoint_runs_a_lora_grpo_step_on_an_image_and_a_video_question(tmp_path, monkeypatch):
+    service = _FakeService()
+    logged, renderers = _run_entrypoint(tmp_path, monkeypatch, service, cache_dir=str(tmp_path / "hf"))
 
     (body,) = service.bodies
     assert {sub.get("model_name") for sub in body["sub_job_configs"]} == {"nvidia/Cosmos3-Nano"}
@@ -368,6 +377,60 @@ def test_entrypoint_runs_a_lora_grpo_step_on_an_image_and_a_video_question(tmp_p
     (sync,) = service.syncs
     assert sync["weight_format"] == "lora"
     assert logged and logged[0]["rollouts/trained"] == 16
+    assert logged[0]["rollouts/dropped"] == 0
+
+
+class _PlaceholderService(_FakeService):
+    """Samples the video placeholder token in the first video rollout, as a model can."""
+
+    def generate(self, job_id: str, prompts, sampling_params=None, **kwargs) -> str:
+        request_id = super().generate(job_id, prompts, sampling_params, **kwargs)
+        results = self._results[request_id]["results"]
+        results[8]["token_ids"] = [VIDEO_ID] + results[8]["token_ids"]
+        return request_id
+
+
+def test_full_run_trains_every_weight_and_drops_a_rollout_that_sampled_a_placeholder(tmp_path, monkeypatch):
+    service = _PlaceholderService()
+    logged, _ = _run_entrypoint(tmp_path, monkeypatch, service, lora=False)
+
+    (body,) = service.bodies
+    _assert_catalog_rl_job(body, lora=False)
+    # Cosmos-Reason1's full-RL 1e-6 (media_grpo/overrides-full.json).
+    assert training_lr(body) == 1e-6
+    assert service.events == ["generate", "fwd-bwd", "step", "sync", "cancel"]
+    (frame,) = service.frames
+    kwargs = frame["kwargs"]
+    assert kwargs["input_ids"].shape[0] == 15
+    assert [bytes(item.numpy()) for item in kwargs["video_bytes"]] == [MP4] * 7
+    assert kwargs["video_row_ids"].tolist() == list(range(8, 15))
+    assert not (kwargs["input_ids"][8:] == VIDEO_ID).sum(dim=1).ne(EXPANDED["video"]).any()
+    (sync,) = service.syncs
+    assert sync["weight_format"] != "lora"
+    assert (logged[0]["rollouts/trained"], logged[0]["rollouts/dropped"]) == (15, 1)
+
+
+class _CrossKindPlaceholderService(_FakeService):
+    """Samples the image placeholder token in the first video rollout: another kind's placeholder."""
+
+    def generate(self, job_id: str, prompts, sampling_params=None, **kwargs) -> str:
+        request_id = super().generate(job_id, prompts, sampling_params, **kwargs)
+        results = self._results[request_id]["results"]
+        results[8]["token_ids"] = [IMAGE_ID] + results[8]["token_ids"]
+        return request_id
+
+
+def test_a_video_rollout_that_sampled_the_image_placeholder_is_dropped_and_counted(tmp_path, monkeypatch):
+    service = _CrossKindPlaceholderService()
+    logged, _ = _run_entrypoint(tmp_path, monkeypatch, service)
+
+    (frame,) = service.frames
+    kwargs = frame["kwargs"]
+    assert kwargs["input_ids"].shape[0] == 15
+    assert [bytes(item.numpy()) for item in kwargs["image_bytes"]] == [PNG] * 8
+    assert [bytes(item.numpy()) for item in kwargs["video_bytes"]] == [MP4] * 7
+    assert not (kwargs["input_ids"][8:] == IMAGE_ID).any()
+    assert (logged[0]["rollouts/trained"], logged[0]["rollouts/dropped"]) == (15, 1)
 
 
 def test_evaluator_refuses_a_result_count_that_does_not_match_the_questions():
@@ -388,3 +451,16 @@ def test_evaluator_refuses_a_result_count_that_does_not_match_the_questions():
 
 def training_lr(body: dict) -> float:
     return next(sub for sub in body["sub_job_configs"] if sub["job_type"] == "training")["training_config"]["optimizer"]["lr"]
+
+
+def test_an_example_overrides_full_file_applies_to_full_runs_only(tmp_path):
+    """The runner's per-example hook reads overrides-full.json beside the entry point for lora=false only."""
+    runner = pytest.importorskip("recipes.rl_quickstart.runner")
+    entry = pytest.importorskip("recipes.rl_quickstart.media_grpo.train")
+    folder = Path(entry.__file__).resolve().parent
+    names = lambda lora: [path.name for path in runner._example_overrides(entry.Config(train_data="x", lora=lora))]
+    assert names(True) == ["overrides.json"]
+    assert names(False) == ["overrides.json", "overrides-full.json"]
+    assert all((folder / name).is_file() for name in names(False))
+    geometry = pytest.importorskip("recipes.rl_quickstart.geometry_grpo.train")
+    assert [path.name for path in runner._example_overrides(geometry.Config(lora=False))] == ["overrides.json"]

@@ -212,6 +212,36 @@ class TestRunnerMediaPrompts:
         full = [sequence_from_rollout([1], [2], advantage=1.0)] * 2
         assert runner.pad_to_data_parallel(list(full), [None] * 2, ["a", "b"], spare, dp_size=2) == 0
 
+    def test_a_spare_rollout_that_sampled_the_placeholder_does_not_pad(self, runner):
+        prompt = _video_prompt()
+        datums = [sequence_from_rollout([1, PLACEHOLDER], [7], advantage=0.5)]
+        media, sample_ids = [prompt], ["kept"]
+        spare = [
+            (prompt, {"prompt_token_ids": [1, PLACEHOLDER], "token_ids": [9, PLACEHOLDER]}, "spare-placeholder"),
+            (prompt, {"prompt_token_ids": [1, PLACEHOLDER], "token_ids": [9]}, "spare-clean"),
+        ]
+
+        assert runner.pad_to_data_parallel(datums, media, sample_ids, spare, dp_size=3) == 1
+
+        assert sample_ids == ["kept", "spare-clean"]
+        assert all(PLACEHOLDER not in d.input_ids[2:] for d in datums)
+
+    def test_a_spare_rollout_that_sampled_another_kinds_placeholder_does_not_pad(self, runner):
+        prompt = _video_prompt()
+        other = PLACEHOLDER + 1
+        datums = [sequence_from_rollout([1, PLACEHOLDER], [7], advantage=0.5)]
+        media, sample_ids = [prompt], ["kept"]
+        spare = [
+            (prompt, {"prompt_token_ids": [1, PLACEHOLDER], "token_ids": [9, other]}, "spare-other"),
+            (prompt, {"prompt_token_ids": [1, PLACEHOLDER], "token_ids": [9]}, "spare-clean"),
+        ]
+        ids = frozenset({PLACEHOLDER, other})
+
+        assert runner.pad_to_data_parallel(datums, media, sample_ids, spare, dp_size=3, placeholder_ids=ids) == 1
+        assert sample_ids == ["kept", "spare-clean"]
+        assert runner.samples_media_placeholder([1, 2], [other], ids)
+        assert not runner.samples_media_placeholder([1, 2], [other], frozenset())
+
     def test_token_prompts_pass_through(self, runner):
         assert runner.generate_prompt([1, 2]) == [1, 2]
         assert runner.rollout_prompt_tokens([1, 2], {"prompt_token_ids": [9]}) == [1, 2]
