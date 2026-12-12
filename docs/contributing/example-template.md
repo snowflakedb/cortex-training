@@ -6,7 +6,7 @@ task, for example, goes in `recipes/rl_quickstart/<task>/` and reuses `recipes/r
 ```text
 recipes/rl_quickstart/
 ├── runner.py               # shared loop
-├── overrides.json          # config changes for every RL run
+├── overrides.json          # Math GRPO's config changes (a task picks its files)
 └── <task>/
     ├── __init__.py
     ├── train.py            # entry point: the chz Config and main()
@@ -28,6 +28,13 @@ recipes/rl_quickstart/
   student and a teacher model). A job-field override such as `lr=` defaults to
   `None`, which keeps the job's value, unless the example needs its own
   default, as `recipes/sft_quickstart/dare/train.py` does.
+- An RL task implements the `Task` protocol in `recipes/rl_quickstart/runner.py`:
+  `name`, `evaluation_name`, `load`, `job_overrides`, `build_prompt`,
+  `score_response` and `make_evaluator`. `job_overrides(lora=...)` returns the
+  override files applied, in order, to the catalog job: Math GRPO returns
+  `default_job_overrides(lora)` (`overrides.json`, plus `overrides-full.json`
+  when full-parameter), and media GRPO returns none. A task on image or video
+  rows also implements `MediaTask` (`build_tokenizer`, `collate_rollouts`).
 - Keep task code in `task.py`. Import shared helpers from `runner.py` and
   `recipes/utils.py`. A helper that another module uses is public (no leading
   underscore).

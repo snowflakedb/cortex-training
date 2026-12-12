@@ -17,7 +17,15 @@
 
 from __future__ import annotations
 
+import json
+import logging
+from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
+
+# The modules setup_logging imports; only their absence falls back to JsonlLogger.
+_TINKER_COOKBOOK_MODULES = ("tinker_cookbook", "tinker_cookbook.utils", "tinker_cookbook.utils.ml_log")
 
 
 class SnowflakeExperimentLogger:
@@ -47,6 +55,22 @@ class SnowflakeExperimentLogger:
         pass
 
 
+class JsonlLogger:
+    """Appends each ``log_metrics`` call as one JSON line to ``<log_dir>/metrics.jsonl``."""
+
+    def __init__(self, log_dir: str) -> None:
+        path = Path(log_dir)
+        path.mkdir(parents=True, exist_ok=True)
+        self._file = (path / "metrics.jsonl").open("a", encoding="utf-8")
+
+    def log_metrics(self, metrics: dict[str, float], step: int = 0, **kwargs: Any) -> None:
+        self._file.write(json.dumps({"step": step, **metrics}, default=float) + "\n")
+        self._file.flush()
+
+    def close(self) -> None:
+        self._file.close()
+
+
 class _CompositeLogger:
     """Fans out ``log_metrics`` / ``close`` to multiple loggers."""
 
@@ -68,16 +92,35 @@ def setup_logging(
     client: Any | None = None,
     job_id: str | None = None,
 ) -> Any:
-    """Create a training-metrics logger, optionally with Snowflake experiment tracking."""
-    from tinker_cookbook.utils import ml_log
+    """Create a training-metrics logger, optionally with Snowflake experiment tracking.
 
-    ml_logger = ml_log.setup_logging(
-        log_dir=config.log_path,
-        wandb_project=config.wandb_project,
-        wandb_name=config.wandb_name,
-        config=config,
-        do_configure_logging_module=True,
-    )
+    Metrics are logged through ``tinker_cookbook``. When it is not installed and
+    no ``wandb_project`` is set, they go to ``<log_path>/metrics.jsonl`` only.
+    A ``wandb_project`` without ``tinker_cookbook`` raises, as does a
+    ``tinker_cookbook`` that is installed but fails to import.
+    """
+    try:
+        from tinker_cookbook.utils import ml_log
+    except ModuleNotFoundError as exc:
+        if exc.name not in _TINKER_COOKBOOK_MODULES:
+            raise
+        wandb_project = getattr(config, "wandb_project", None)
+        if wandb_project:
+            raise ModuleNotFoundError(
+                f"wandb_project={wandb_project!r} logs to W&B through tinker_cookbook, which is not installed; "
+                "install it (see recipes/README.md) or unset wandb_project to log to metrics.jsonl only",
+                name=exc.name,
+            ) from exc
+        logger.info("tinker_cookbook is not installed, so metrics go to %s/metrics.jsonl only", config.log_path)
+        ml_logger: Any = JsonlLogger(config.log_path)
+    else:
+        ml_logger = ml_log.setup_logging(
+            log_dir=config.log_path,
+            wandb_project=config.wandb_project,
+            wandb_name=config.wandb_name,
+            config=config,
+            do_configure_logging_module=True,
+        )
     if not getattr(config, "sf_tracking", False) or client is None or job_id is None:
         return ml_logger
     run_info = client.get_experiment_run(job_id)

@@ -114,6 +114,9 @@ overriding the one before:
 2. **The recipe's `overrides.json`:** applies to every catalog-built run of
    that recipe. An SFT task folder can add its own, applied after
    `sft_quickstart/overrides.json`: `sft_quickstart/dare/overrides.json` trains DARE on 8 GPUs.
+   An RL task declares its own override files through `Task.job_overrides` in
+   `rl_quickstart/runner.py`: Math GRPO applies `rl_quickstart/overrides.json`
+   (and `overrides-full.json` for a full-parameter run), and media GRPO applies none.
 3. **Command line:** `lr=`, `train_batch_size=`, `max_seq_len=`. When you leave
    them out, the values from the layers below stay.
 

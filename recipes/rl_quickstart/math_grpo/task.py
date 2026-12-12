@@ -5,7 +5,10 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from dataclasses import field
+from pathlib import Path
 from typing import Any
+
+from recipes.rl_quickstart.runner import default_job_overrides
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +170,10 @@ class MathTask:
 
     def load(self, *, seed: int) -> MathProblems:
         return load_math(seed=seed)
+
+    def job_overrides(self, *, lora: bool) -> tuple[Path, ...]:
+        """rl/overrides.json (the RL tuning), then rl/overrides-full.json (the GRPO rate) for a full-weight run."""
+        return default_job_overrides(lora)
 
     def build_prompt(self, problem: str, renderer) -> list[int]:
         return build_prompt(problem, renderer)

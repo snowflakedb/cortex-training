@@ -9,9 +9,11 @@ import json
 import logging
 import statistics
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 from typing import Protocol
+from typing import runtime_checkable
 
 from recipes.logging import setup_logging
 from recipes.utils import TrainSequence
@@ -42,6 +44,15 @@ logging.getLogger("tinker_cookbook.renderers.base").setLevel(logging.ERROR)
 _EXAMPLE_DIR = Path(__file__).resolve().parent
 # Each run writes the job it built here (the folder is not committed).
 CONFIGS_DIR = _EXAMPLE_DIR / "configs"
+# The override files in this folder: the RL tuning, then the full-weight
+# learning rate. Math GRPO's task names them (see Task.job_overrides).
+RL_OVERRIDES = _EXAMPLE_DIR / "overrides.json"
+RL_FULL_WEIGHT_OVERRIDES = _EXAMPLE_DIR / "overrides-full.json"
+
+
+def default_job_overrides(lora: bool) -> tuple[Path, ...]:
+    """rl/overrides.json, then rl/overrides-full.json for a full-weight run."""
+    return (RL_OVERRIDES,) if lora else (RL_OVERRIDES, RL_FULL_WEIGHT_OVERRIDES)
 
 
 class Config(Protocol):
@@ -84,7 +95,13 @@ class Task(Protocol):
 
     def load(self, *, seed: int): ...
 
-    def build_prompt(self, problem: Any, renderer) -> list[int]: ...
+    def job_overrides(self, *, lora: bool) -> Sequence[Path]:
+        """The override files applied, in order, to a job built from the catalog."""
+        ...
+
+    def build_prompt(self, problem: Any, renderer) -> list[int] | dict[str, Any]:
+        """Token ids, or a ``{"chunks": [...]}`` prompt for a task with media (see MediaTask)."""
+        ...
 
     def score_response(
         self,
@@ -105,12 +122,43 @@ class Task(Protocol):
     ): ...
 
 
-def job_body(config: Config) -> dict:
-    """The RL job: the catalog's training and inference files, rl/overrides.json,
-    rl/overrides-full.json for a full-weight run, then ``config``, with router
-    replay filled in using the fixed default caps for an MoE model. A
-    ``job_config`` file is used as is instead, plus ``config``'s settings.
+@runtime_checkable
+class MediaTask(Task, Protocol):
+    """A task whose prompts carry images or video.
+
+    It brings its own tokenizer, prompt builder (passed to its ``build_prompt``
+    as ``renderer``) and stop sequences instead of a tinker renderer, and it
+    collates its own rollouts: each row needs the sampler's expanded prompt and
+    the media bytes, which ``collate`` does not carry.
     """
+
+    def build_tokenizer(self, model_name: str) -> tuple[Any, Any, list]:
+        """``(tokenizer, renderer, stop sequences)`` for ``model_name``."""
+        ...
+
+    def collate_rollouts(
+        self,
+        rollouts: Sequence[tuple[Any, dict, list[int], float]],
+        *,
+        job: dict,
+        pad_token_id: int,
+        max_seq_len: int,
+        temperature: float | None = None,
+    ) -> tuple[dict, dict, dict]:
+        """The /fwd-bwd ``kwargs``, ``context`` and extra frame fields for
+        ``(problem, result, sampled tokens, advantage)`` rollouts."""
+        ...
+
+
+def job_body(config: Config, *, overrides: Sequence[Path] | None = None) -> dict:
+    """The RL job: the catalog's training and inference files, ``overrides``
+    (a task's ``job_overrides``; ``None`` is :func:`default_job_overrides`),
+    then ``config``, with router replay filled in using the fixed default caps
+    for an MoE model. A ``job_config`` file is used as is instead, plus
+    ``config``'s settings.
+    """
+    if overrides is None:
+        overrides = default_job_overrides(config.lora)
     return build_job(
         "rl",
         model=config.model,
@@ -118,9 +166,8 @@ def job_body(config: Config) -> dict:
         hardware=config.hardware,
         lora=config.lora,
         job_config=config.job_config,
-        example_dir=_EXAMPLE_DIR,
         search_dirs=(_EXAMPLE_DIR, CONFIGS_DIR),
-        overrides=() if config.lora else (_EXAMPLE_DIR / "overrides-full.json",),
+        overrides=tuple(overrides),
         lr=config.lr,
         train_batch_size=config.train_batch_size,
         max_seq_len=config.max_seq_len,
@@ -172,7 +219,7 @@ def should_eval(step: int, total_steps: int, eval_every: int) -> bool:
 
 
 def train(config: Config, task: Task) -> None:
-    body = job_body(config)
+    body = job_body(config, overrides=task.job_overrides(lora=config.lora))
     # Record the body this run generated, before submitting it. A job_config run
     # uses its file as is, and an attach submits nothing, so neither writes.
     if config.job_config is None and config.job_id is None:
@@ -208,9 +255,15 @@ def train(config: Config, task: Task) -> None:
     seed = training_sub.get("seed", sampling_sub.get("seed", 42))
     seed = 42 if seed is None else int(seed)
 
-    tokenizer, renderer, renderer_name = build_renderer(model_name, config.renderer_name)
+    # A task with media brings its own tokenizer and collates its own rollouts.
+    media_task = isinstance(task, MediaTask)
+    if media_task:
+        tokenizer, renderer, stop_sequences = task.build_tokenizer(model_name)
+    else:
+        tokenizer, renderer, renderer_name = build_renderer(model_name, config.renderer_name)
+        stop_sequences = renderer.get_stop_sequences()
+        logger.info("Using renderer: %s", renderer_name)
     pad_token_id = tokenizer.pad_token_id or tokenizer.eos_token_id
-    logger.info("Using renderer: %s", renderer_name)
 
     logger.info("Loading %s dataset...", task.name)
     task_dataset = task.load(seed=seed)
@@ -231,9 +284,9 @@ def train(config: Config, task: Task) -> None:
     )
 
     stop_params = (
-        router_replay_stop_params(renderer.get_stop_sequences(), tokenizer)
+        router_replay_stop_params(stop_sequences, tokenizer)
         if router_replay
-        else stop_params_for(renderer.get_stop_sequences())
+        else stop_params_for(stop_sequences)
     )
     sampling_params = {
         "max_tokens": config.max_tokens,
@@ -315,8 +368,9 @@ def train(config: Config, task: Task) -> None:
                 batch_start : batch_start + config.problems_per_batch
             ]
 
-            prompts_D: list[list[int]] = []
-            prompt_tokens_P: list[list[int]] = []
+            # One prompt per rollout: a media prompt's bytes go out group_size times.
+            prompts_D: list[list[int] | dict[str, Any]] = []
+            prompt_tokens_P: list[list[int] | dict[str, Any]] = []
             for problem, _ in batch:
                 prompt_tokens = task.build_prompt(problem, renderer)
                 prompt_tokens_P.append(prompt_tokens)
@@ -346,10 +400,13 @@ def train(config: Config, task: Task) -> None:
             rewards_P: list[float] = []
             task_metrics_P: dict[str, list[float]] = {}
             datums_D: list[TrainSequence] = []
+            # (problem, result, sampled tokens, advantage) per trained rollout,
+            # for a MediaTask, which collates its own rows.
+            rollouts_D: list[tuple[Any, dict, list[int], float]] = []
             trained_sample_ids: list[str] = []
             for problem_idx, (
                 prompt_tokens,
-                (_, answer),
+                (problem, answer),
             ) in enumerate(zip(prompt_tokens_P, batch)):
                 group_slice = slice(
                     problem_idx * config.group_size,
@@ -394,28 +451,42 @@ def train(config: Config, task: Task) -> None:
                     ]
                     if not sampled_tokens:
                         continue
-                    datums_D.append(
-                        sequence_from_rollout(
-                            prompt_tokens,
-                            sampled_tokens,
-                            advantage=advantage,
+                    if media_task:
+                        rollouts_D.append((problem, result, sampled_tokens, advantage))
+                    else:
+                        datums_D.append(
+                            sequence_from_rollout(
+                                prompt_tokens,
+                                sampled_tokens,
+                                advantage=advantage,
+                            )
                         )
-                    )
                     trained_sample_ids.append(sample_id)
 
+            n_trained = len(rollouts_D) if media_task else len(datums_D)
             train_loss = float("nan")
-            if not datums_D:
+            if n_trained == 0:
                 logger.warning(
                     "Batch %d: no rollouts to train on, skipping the optimizer step",
                     batch_idx,
                 )
             else:
-                kwargs, context = collate(
-                    datums_D,
-                    pad_token_id=pad_token_id,
-                    max_seq_len=max_seq_len,
-                    temperature=config.temperature,
-                )
+                fwd_bwd_extra: dict[str, Any] = {}
+                if media_task:
+                    kwargs, context, fwd_bwd_extra = task.collate_rollouts(
+                        rollouts_D,
+                        job=body,
+                        pad_token_id=pad_token_id,
+                        max_seq_len=max_seq_len,
+                        temperature=config.temperature,
+                    )
+                else:
+                    kwargs, context = collate(
+                        datums_D,
+                        pad_token_id=pad_token_id,
+                        max_seq_len=max_seq_len,
+                        temperature=config.temperature,
+                    )
                 fwd_bwd_result, step_result = forward_backward_step(
                     client,
                     job_id,
@@ -424,10 +495,11 @@ def train(config: Config, task: Task) -> None:
                     learning_rate=learning_rate,
                     processing=processing_block(
                         config,
-                        global_batch_size=len(datums_D),
+                        global_batch_size=n_trained,
                     ),
                     rr_sample_ids=(trained_sample_ids if router_replay else None),
                     router_replay_sampling_job_id=sampling_job_id,
+                    **fwd_bwd_extra,
                 )
                 train_loss = float(fwd_bwd_result["avg_loss"])
                 metrics.update(fwd_bwd_result.get("metrics") or {})
@@ -460,7 +532,7 @@ def train(config: Config, task: Task) -> None:
                         statistics.pstdev(rewards_P) if len(rewards_P) > 1 else 0.0
                     ),
                     "rollouts/total": len(results_D),
-                    "rollouts/trained": len(datums_D),
+                    "rollouts/trained": n_trained,
                     "train/avg_loss": train_loss,
                     "time/total": time.time() - t_start,
                 }
