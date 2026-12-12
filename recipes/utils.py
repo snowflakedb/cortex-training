@@ -630,12 +630,16 @@ def _forward_backward_payload(
     rr_sample_ids: Sequence[str] | None = None,
     rr_discard: bool = True,
     router_replay_sampling_job_id: str | None = None,
+    media_processing: Mapping[str, Any] | None = None,
 ) -> bytes:
     frame: dict[str, Any] = {"args": (), "kwargs": kwargs}
     if context:
         frame["context"] = context
     if processing:
         frame["processing"] = processing
+    if media_processing is not None:
+        # The sampling sub-job's media settings, so encoded media in kwargs is processed as the sampler does.
+        frame["media_processing"] = dict(media_processing)
     if rr_sample_ids is not None:
         frame["rr_sample_ids"] = list(rr_sample_ids)
         frame["rr_discard"] = bool(rr_discard)
@@ -661,6 +665,7 @@ def forward_backward(
     rr_sample_ids: Sequence[str] | None = None,
     rr_discard: bool = True,
     router_replay_sampling_job_id: str | None = None,
+    media_processing: Mapping[str, Any] | None = None,
 ) -> dict:
     payload = _forward_backward_payload(
         kwargs,
@@ -669,6 +674,7 @@ def forward_backward(
         rr_sample_ids=rr_sample_ids,
         rr_discard=rr_discard,
         router_replay_sampling_job_id=router_replay_sampling_job_id,
+        media_processing=media_processing,
     )
     request_id = client.forward_backward(job_id, payload)
     return client.poll_request(job_id, request_id)
@@ -707,6 +713,7 @@ def forward_backward_step(
     rr_sample_ids: Sequence[str] | None = None,
     rr_discard: bool = True,
     router_replay_sampling_job_id: str | None = None,
+    media_processing: Mapping[str, Any] | None = None,
 ) -> tuple[dict, dict]:
     fwd_bwd_result = forward_backward(
         client,
@@ -717,6 +724,7 @@ def forward_backward_step(
         rr_sample_ids=rr_sample_ids,
         rr_discard=rr_discard,
         router_replay_sampling_job_id=router_replay_sampling_job_id,
+        media_processing=media_processing,
     )
     step_result = optimizer_step(client, job_id, learning_rate=learning_rate)
     return fwd_bwd_result, step_result

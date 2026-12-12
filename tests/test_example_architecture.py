@@ -32,6 +32,7 @@ EXAMPLE_FOLDERS = (
     "dflash2",
     "skyrl/gsm8k_grpo",
     "trl/gsm8k_grpo",
+    "cosmos3_lora",
 )
 
 
