@@ -1,9 +1,10 @@
 id: cosmos3-lora
-title: Cosmos3-Nano LoRA on image and video
+title: Cosmos3-Nano LoRA and full fine-tuning on image and video
 status: runnable
 task: sft
 methods:
   - lora
+  - full-parameter
 datasets:
   - nvidia/Cosmos-Reason1-RL-Dataset (robovqa)
 precision:

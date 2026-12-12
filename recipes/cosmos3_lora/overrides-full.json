@@ -1,0 +1,13 @@
+{
+  "_comment": "SFT learning rate for full-parameter (lora=false) Cosmos3-Nano runs built from the catalog. The catalog's Cosmos3-Nano full-parameter training file carries the RL rate (1e-6) the media GRPO example trains at; this recipe is SFT, so it trains at the SFT rate most of the catalog's full-parameter training files carry (2e-5). Skipped for LoRA runs; lr= on the command line still wins.",
+  "sub_job_configs": [
+    {
+      "job_type": "training",
+      "training_config": {
+        "optimizer": {
+          "lr": 2e-5
+        }
+      }
+    }
+  ]
+}

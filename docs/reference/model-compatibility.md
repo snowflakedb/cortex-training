@@ -88,8 +88,11 @@ prompts with its own tokenizer.
   checkpoint's vision-language model). Training takes image and video rows; the
   adapters sit on the language model's `q_proj`, `k_proj`, `v_proj`, `o_proj`,
   `gate_proj`, `up_proj` and `down_proj`, and the vision tower stays frozen
-  whatever the targets. The checkpoint's own LoRA defaults name modules of its
-  generation tower, which the reasoner does not load.
+  whatever the targets. A full-parameter job trains every language-model weight
+  and keeps the vision tower frozen too (the model runs it only on rows with
+  media); its checkpoints and weight syncs still carry every weight. The
+  checkpoint's own LoRA defaults name modules of its generation tower, which the
+  reasoner does not load.
 - **Gemma 4 31B:** both training tiers use SDPA. Full-attention layers have head
   dimension 512, which FlashAttention 3 rejects. Gemma 3 and MedGemma keep
   FlashAttention 3; every one of their layers is 256.

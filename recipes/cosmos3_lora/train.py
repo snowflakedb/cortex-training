@@ -1,4 +1,9 @@
-"""Fine-tune Cosmos3-Nano's reasoner with LoRA on RoboVQA image and video rows, then sample with the adapter."""
+"""Fine-tune Cosmos3-Nano's reasoner on RoboVQA image and video rows, then sample with the trained weights.
+
+``lora=true`` (the default) trains a LoRA adapter and syncs only the adapter; ``lora=false`` trains every weight of
+the language model (the vision tower stays frozen, as in LoRA), syncs the full weights, and serves the full
+checkpoint. Each mode builds its jobs from the catalog's files of that kind.
+"""
 
 from __future__ import annotations
 
@@ -22,6 +27,8 @@ from recipes.utils import (
 logger = logging.getLogger(__name__)
 
 EXAMPLE_DIR = Path(__file__).resolve().parent
+# A full-parameter run's SFT learning rate, over the catalog file's RL rate.
+FULL_SFT_OVERRIDES = EXAMPLE_DIR / "overrides-full.json"
 MODEL = "nvidia/Cosmos3-Nano"
 
 
@@ -47,6 +54,10 @@ class Config:
     cache_dir: str = "/tmp/cortex-training-recipes/cosmos3-lora/data"
 
     debug_image_tag: str | None = None
+
+    # True trains a LoRA adapter (the catalog's LoRA files); False fine-tunes every language-model weight (the
+    # catalog's full-parameter files), syncs the full weights to the sampler and serves the full checkpoint.
+    lora: bool = True
 
     # metrics.jsonl (one line a step) and summary.json are written here.
     log_path: str = "/tmp/cortex-training-recipes/cosmos3-lora"
@@ -85,8 +96,9 @@ def main(config: Config) -> dict[str, Any]:
         model=MODEL,
         context=config.context,
         hardware=config.hardware,
-        lora=True,
+        lora=config.lora,
         example_dir=EXAMPLE_DIR,
+        overrides=() if config.lora else (FULL_SFT_OVERRIDES,),
         lr=config.lr,
         max_seq_len=config.max_seq_len,
         debug_image_tag=config.debug_image_tag,
@@ -118,7 +130,8 @@ def main(config: Config) -> dict[str, Any]:
         logger.info("train_nll first=%.4f last=%.4f", losses[0], losses[-1])
         saved = save_example_checkpoints(client, job_id)
         checkpoint_id = saved["weights-only"].get("checkpoint_id")
-        sync_weights(client, job_id, weight_format="lora")
+        # LoRA syncs the adapter only; a full job syncs every weight in the client's default full-weight format.
+        sync_weights(client, job_id, weight_format="lora" if config.lora else None)
         after_sync = sample(client, job_id, held_back, tokens, max_tokens=config.max_tokens)
         training_job_id = job_id
 
@@ -127,7 +140,7 @@ def main(config: Config) -> dict[str, Any]:
         model=MODEL,
         context=config.context,
         hardware=config.hardware,
-        lora=True,
+        lora=config.lora,
         source_checkpoint=source_checkpoint_info(training_job_id, checkpoint_id),
         debug_image_tag=config.debug_image_tag,
     )
@@ -142,9 +155,11 @@ def main(config: Config) -> dict[str, Any]:
         "question": held_back.question,
         "reference": held_back.answer,
         "base_answer": before,
-        "synced_adapter_answer": after_sync,
-        "checkpoint_adapter_answer": from_checkpoint,
     }
+    if config.lora:
+        summary.update(synced_adapter_answer=after_sync, checkpoint_adapter_answer=from_checkpoint)
+    else:
+        summary.update(synced_weights_answer=after_sync, checkpoint_answer=from_checkpoint)
     (log_dir / "summary.json").write_text(json.dumps(summary, indent=2))
     logger.info("Summary (also in %s):\n%s", log_dir / "summary.json", json.dumps(summary, indent=2))
     return summary

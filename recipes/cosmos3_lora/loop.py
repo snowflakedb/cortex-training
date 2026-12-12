@@ -1,10 +1,11 @@
-"""The Cosmos3-Nano LoRA loop on image and video rows: expand, train, save, and sample with the adapter.
+"""The Cosmos3-Nano loop on image and video rows: expand, train, save, and sample with the trained weights.
 
-One job holds a training and a sampling sub-job (the catalog's training-LoRA and inference-LoRA files). For each
-row the sampling sub-job expands the prompt's image or video into the model's media tokens, the training sub-job
-trains on those tokens and the same encoded bytes, processed with the sampling sub-job's media settings, and the
-answer's loss is logged. The adapter is then saved as a checkpoint, synced to the sampling sub-job, and a
-LoRA inference job started from the checkpoint answers a held-back row.
+One job holds a training and a sampling sub-job (the catalog's training-LoRA and inference-LoRA files, or its
+full-parameter files for a full run, whose steps are the same). For each row the sampling sub-job expands the
+prompt's image or video into the model's media tokens, the training sub-job trains on those tokens and the same
+encoded bytes, processed with the sampling sub-job's media settings, and the answer's loss is logged. The adapter
+(or the full model) is then saved as a checkpoint, synced to the sampling sub-job, and an inference job started
+from the checkpoint answers a held-back row.
 """
 
 from __future__ import annotations
@@ -78,7 +79,7 @@ def train_steps(
     learning_rate: float | None = None,
     log: Callable[[dict[str, Any], int], None] | None = None,
 ) -> list[float]:
-    """``steps`` LoRA steps over ``rows``, ``batch_size`` rows a step (cycling); returns each step's loss."""
+    """``steps`` training steps over ``rows``, ``batch_size`` rows a step (cycling); returns each step's loss."""
     from recipes.utils import forward_backward_step
 
     if not rows:
