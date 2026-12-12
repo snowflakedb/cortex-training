@@ -8550,12 +8550,23 @@ class CortexTrainingClient:
 
     @staticmethod
     def _restore_generate_result_lists(value: Any, torch_module: Any | None = None) -> Any:
+        """Tensors in a generate result back to Python lists, except media bytes.
+
+        A generated file (``media[i]["data"]``) stays a 1-D ``uint8`` tensor of its bytes.
+
+        Returns:
+            The value with its tensors restored.
+        """
         torch_module = _load_torch() if torch_module is None else torch_module
         if torch_module.is_tensor(value):
             return value.cpu().tolist()
         if isinstance(value, dict):
             return {
-                key: CortexTrainingClient._restore_generate_result_lists(item, torch_module)
+                key: (
+                    CortexTrainingClient._restore_generate_media(item, torch_module)
+                    if key == "media"
+                    else CortexTrainingClient._restore_generate_result_lists(item, torch_module)
+                )
                 for key, item in value.items()
             }
         if isinstance(value, list):
@@ -8563,6 +8574,37 @@ class CortexTrainingClient:
         if isinstance(value, tuple):
             return tuple(CortexTrainingClient._restore_generate_result_lists(item, torch_module) for item in value)
         return value
+
+    @staticmethod
+    def _restore_generate_media(value: Any, torch_module: Any) -> Any:
+        """A result's ``media`` list, each item's ``data`` kept as a 1-D ``uint8`` tensor."""
+        if not isinstance(value, list):
+            return CortexTrainingClient._restore_generate_result_lists(value, torch_module)
+        restored = []
+        for item in value:
+            if not isinstance(item, dict):
+                restored.append(CortexTrainingClient._restore_generate_result_lists(item, torch_module))
+                continue
+            restored.append({
+                key: (
+                    CortexTrainingClient._media_bytes_tensor(field, torch_module)
+                    if key == "data"
+                    else CortexTrainingClient._restore_generate_result_lists(field, torch_module)
+                )
+                for key, field in item.items()
+            })
+        return restored
+
+    @staticmethod
+    def _media_bytes_tensor(data: Any, torch_module: Any) -> Any:
+        if torch_module.is_tensor(data) and data.dtype == torch_module.uint8:
+            return data.cpu().reshape(-1)
+        if isinstance(data, (bytes, bytearray, memoryview)):
+            raw = bytearray(data)
+            if not raw:
+                return torch_module.empty(0, dtype=torch_module.uint8)
+            return torch_module.frombuffer(raw, dtype=torch_module.uint8)
+        return CortexTrainingClient._restore_generate_result_lists(data, torch_module)
 
     def _normalize_generate_result_if_needed(self, request_id: str, result: dict) -> dict:
         if request_id not in self._generate_request_ids:

@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import itertools
 import json
@@ -697,7 +698,7 @@ def build_parser(
 
     generate = subparsers.add_parser(
         "generate",
-        help="Generate text from prompts on a running sampling job.",
+        help="Generate text, images, or video from prompts on a running sampling job.",
     )
     generate_input = generate.add_mutually_exclusive_group(required=True)
     generate_input.add_argument(
@@ -716,7 +717,17 @@ def build_parser(
     generate.add_argument(
         "--raw",
         action="store_true",
-        help="Print the full JSON response, including token IDs when available.",
+        help=(
+            "Print the full JSON response, including token IDs when available. "
+            "Generated images and videos are printed as base64."
+        ),
+    )
+    generate.add_argument(
+        "--media-dir",
+        help=(
+            "Folder to write generated images and videos to, as REQUEST_ID_I.EXT; "
+            "their paths are printed. Defaults to the current directory."
+        ),
     )
 
     weight_sync = subparsers.add_parser(
@@ -1422,6 +1433,8 @@ def parse_args(
             parser.error("generate accepts --prompt - only once")
         if args.top_p is not None and not 0 < args.top_p <= 1:
             parser.error("--top-p must be greater than 0 and at most 1")
+        if args.raw and args.media_dir is not None:
+            parser.error("--media-dir writes files without --raw; --raw prints media as base64")
     if args.command == "list":
         if args.since is not None and args.until is not None and args.since > args.until:
             parser.error("--since must not be later than --until")
@@ -2118,22 +2131,98 @@ def _cmd_generate(
         if result is None:
             result = client.poll_request(args.job, request_id)
         if not args.raw:
-            texts = []
+            lines = []
+            files: list[tuple[Path, bytes]] = []
+            media_dir = Path(args.media_dir if args.media_dir is not None else ".")
             results = result.get("results") if isinstance(result, dict) else None
             if not isinstance(results, list) or not results:
                 raise RuntimeError("generate returned no results to print as text. Use --raw for the full response.")
+            # Check every result before writing a file or a line, so a bad one leaves nothing behind.
             for index, item in enumerate(results, start=1):
+                media = item.get("media") if isinstance(item, dict) else None
+                if isinstance(media, list) and media:
+                    for data, extension in _generated_media(media, index):
+                        path = media_dir / f"{_media_file_stem(request_id)}_{len(files)}.{extension}"
+                        files.append((path, data))
+                        lines.append(str(path))
+                    continue
                 if not isinstance(item, dict) or not isinstance(item.get("text"), str):
                     raise RuntimeError(
                         f"generate result {index} did not contain text. Use --raw for the full response."
                     )
-                texts.append(item["text"])
-            stdout.write("\n".join(texts) + "\n")
+                lines.append(item["text"])
+            taken = [str(path) for path, _ in files if path.exists()]
+            if taken:
+                raise RuntimeError(f"generate would overwrite {', '.join(taken)}. Pass another --media-dir.")
+            if files:
+                media_dir.mkdir(parents=True, exist_ok=True)
+            for path, data in files:
+                # Never overwrite: a file of that name is another request's output.
+                with path.open("xb") as handle:
+                    handle.write(data)
+            stdout.write("\n".join(lines) + "\n")
             return 0
-        response["result"] = result
+        response["result"] = _with_base64_media(result)
 
     _print_json(response, stdout, compact=args.compact)
     return 0
+
+
+# A generated item's ``format`` (``png``, ``jpeg``, ``mp4``) is its file extension.
+_MEDIA_FORMAT = re.compile(r"[a-z0-9]{1,8}")
+
+
+def _media_file_stem(request_id: str) -> str:
+    """``request_id`` for a file name; one that could leave the media folder is refused."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", str(request_id)):
+        raise RuntimeError(
+            f"generate request id {request_id!r} cannot name a media file. Use --raw for the full response."
+        )
+    return str(request_id)
+
+
+def _media_data_bytes(data: Any) -> bytes | None:
+    """A media item's ``data`` (a 1-D ``uint8`` tensor, or bytes) as bytes; ``None`` for anything else."""
+    if isinstance(data, (bytes, bytearray, memoryview)):
+        return bytes(data)
+    if hasattr(data, "numpy") and str(getattr(data, "dtype", "")) == "torch.uint8" and data.dim() == 1:
+        return data.detach().cpu().contiguous().numpy().tobytes()
+    return None
+
+
+def _generated_media(media: list, index: int) -> list[tuple[bytes, str]]:
+    """``(bytes, extension)`` for each item of result ``index``'s ``media`` list."""
+    items = []
+    for number, item in enumerate(media, start=1):
+        fmt = item.get("format") if isinstance(item, dict) else None
+        data = _media_data_bytes(item.get("data")) if isinstance(item, dict) else None
+        if not isinstance(fmt, str) or not _MEDIA_FORMAT.fullmatch(fmt) or data is None:
+            raise RuntimeError(
+                f"generate result {index} media item {number} has no file to write. "
+                "Use --raw for the full response."
+            )
+        items.append((data, fmt))
+    return items
+
+
+def _with_base64_media(result: Any) -> Any:
+    """``result`` with each media item's ``data`` as base64 text and ``"encoding": "base64"``."""
+    results = result.get("results") if isinstance(result, dict) else None
+    if not isinstance(results, list):
+        return result
+    converted = []
+    for item in results:
+        media = item.get("media") if isinstance(item, dict) else None
+        if isinstance(media, list):
+            encoded = []
+            for entry in media:
+                data = _media_data_bytes(entry.get("data")) if isinstance(entry, dict) else None
+                if data is not None:
+                    entry = {**entry, "data": base64.b64encode(data).decode("ascii"), "encoding": "base64"}
+                encoded.append(entry)
+            item = {**item, "media": encoded}
+        converted.append(item)
+    return {**result, "results": converted}
 
 
 def _cmd_weight_sync(args: argparse.Namespace, client, stdout: TextIO) -> int:

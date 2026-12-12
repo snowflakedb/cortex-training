@@ -2666,6 +2666,117 @@ def test_generate_reports_missing_text_without_partial_stdout():
     assert "generate result 2 did not contain text. Use --raw" in stderr.getvalue()
 
 
+_PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(8))
+_MP4 = b"\x00\x00\x00\x18ftypmp42" + bytes(range(4))
+
+
+class MediaResultClient(FakeClient):
+    """A sampling job that returns an image for the first prompt and a video for the second."""
+
+    def poll_request(self, job_id, request_id):
+        import torch
+
+        self.polled_request = (job_id, request_id)
+        return {
+            "results": [
+                {
+                    "text": "",
+                    "media": [
+                        {"type": "image", "format": "png", "data": torch.frombuffer(bytearray(_PNG), dtype=torch.uint8)}
+                    ],
+                },
+                {
+                    "text": "",
+                    "media": [
+                        {"type": "video", "format": "mp4", "data": torch.frombuffer(bytearray(_MP4), dtype=torch.uint8)}
+                    ],
+                },
+            ],
+        }
+
+
+def _generate_media(extra, stdout, stderr=None):
+    return cli.main(
+        _base_args() + ["--job-id", "job-1", "generate", "--prompt", "a lighthouse", "--prompt", "waves"] + extra,
+        client_factory=lambda args: MediaResultClient(),
+        stdout=stdout,
+        stderr=stderr if stderr is not None else io.StringIO(),
+    )
+
+
+def test_generate_writes_each_media_item_to_the_media_dir_and_prints_its_path(tmp_path):
+    stdout = io.StringIO()
+    media_dir = tmp_path / "out"
+
+    rc = _generate_media(["--media-dir", str(media_dir)], stdout)
+
+    assert rc == 0
+    image, video = media_dir / "req-generate-1_0.png", media_dir / "req-generate-1_1.mp4"
+    assert image.read_bytes() == _PNG
+    assert video.read_bytes() == _MP4
+    assert stdout.getvalue() == f"{image}\n{video}\n"
+
+
+def test_generate_writes_media_to_the_current_directory_by_default(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    stdout = io.StringIO()
+
+    rc = _generate_media([], stdout)
+
+    assert rc == 0
+    assert (tmp_path / "req-generate-1_0.png").read_bytes() == _PNG
+    assert (tmp_path / "req-generate-1_1.mp4").read_bytes() == _MP4
+    assert stdout.getvalue() == "req-generate-1_0.png\nreq-generate-1_1.mp4\n"
+
+
+def test_generate_never_overwrites_a_media_file(tmp_path):
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    (tmp_path / "req-generate-1_1.mp4").write_bytes(b"earlier")
+
+    rc = _generate_media(["--media-dir", str(tmp_path)], stdout, stderr)
+
+    assert rc == 1
+    assert stdout.getvalue() == ""
+    assert not (tmp_path / "req-generate-1_0.png").exists()
+    assert (tmp_path / "req-generate-1_1.mp4").read_bytes() == b"earlier"
+    assert "would overwrite" in stderr.getvalue()
+
+
+def test_generate_raw_prints_media_as_base64(tmp_path, monkeypatch):
+    import base64
+
+    monkeypatch.chdir(tmp_path)
+    stdout = io.StringIO()
+
+    rc = _generate_media(["--raw"], stdout)
+
+    assert rc == 0
+    assert not list(tmp_path.glob("req-generate-1_*"))
+    results = json.loads(stdout.getvalue())["result"]["results"]
+    assert results == [
+        {
+            "text": "",
+            "media": [
+                {"type": "image", "format": "png", "data": base64.b64encode(_PNG).decode(), "encoding": "base64"}
+            ],
+        },
+        {
+            "text": "",
+            "media": [
+                {"type": "video", "format": "mp4", "data": base64.b64encode(_MP4).decode(), "encoding": "base64"}
+            ],
+        },
+    ]
+
+
+def test_generate_refuses_media_dir_with_raw(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        _generate_media(["--raw", "--media-dir", str(tmp_path)], io.StringIO())
+
+    assert "--media-dir writes files without --raw" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("wait_seconds", [0, None])
 def test_generate_accepts_no_wait_without_poll(tmp_path, wait_seconds):
     instances = []
