@@ -19,6 +19,7 @@ SFT_OVERRIDES = EXAMPLES / "sft_quickstart" / "overrides.json"
 DARE_OVERRIDES = EXAMPLES / "sft_quickstart" / "dare" / "overrides.json"
 CAPTAIN_OVERRIDES = EXAMPLES / "sft_quickstart" / "captain" / "overrides.json"
 GEOMETRY_OVERRIDES = EXAMPLES / "rl_quickstart" / "geometry_grpo" / "overrides.json"
+MEDIA_GRPO_OVERRIDES = EXAMPLES / "rl_quickstart" / "media_grpo" / "overrides.json"
 
 # Each runnable recipe and the folder that holds its entry point, task,
 # metadata and data.
@@ -31,6 +32,7 @@ EXAMPLE_FOLDERS = (
     "sft_quickstart/cosmos3",
     "rl_quickstart/math_grpo",
     "rl_quickstart/geometry_grpo",
+    "rl_quickstart/media_grpo",
     "inference",
     "model_deployment",
     "distillation",
@@ -73,6 +75,12 @@ def _import_example(module_name: str):
             "GeometryTask",
             "recipes.rl_quickstart.geometry_grpo.task",
         ),
+        (
+            "recipes.rl_quickstart.runner",
+            "recipes.rl_quickstart.media_grpo.train",
+            "MediaChoiceTask",
+            "recipes.rl_quickstart.media_grpo.task",
+        ),
     ],
 )
 def test_task_entrypoints_call_shared_runner(runner_name, task_name, task_type, task_module):
@@ -90,6 +98,7 @@ def test_task_entrypoints_call_shared_runner(runner_name, task_name, task_type, 
         "recipes.sft_quickstart.conversational.train",
         "recipes.rl_quickstart.math_grpo.train",
         "recipes.rl_quickstart.geometry_grpo.train",
+        "recipes.rl_quickstart.media_grpo.train",
     ],
 )
 def test_entrypoints_do_not_re_export_helpers(module_name):
@@ -469,6 +478,7 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
         DARE_OVERRIDES,
         CAPTAIN_OVERRIDES,
         GEOMETRY_OVERRIDES,
+        MEDIA_GRPO_OVERRIDES,
         dflash2_overrides,
     }
 
@@ -482,6 +492,7 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
         DARE_OVERRIDES,
         CAPTAIN_OVERRIDES,
         GEOMETRY_OVERRIDES,
+        MEDIA_GRPO_OVERRIDES,
         dflash2_overrides,
     ):
         assert isinstance(json.loads(path.read_text()).get("_comment"), str)
@@ -1201,6 +1212,7 @@ def test_task_modules_are_entrypoints(relative_path):
         ("recipes/sft_quickstart/runner.py", "recipes.sft_quickstart.cosmos3"),
         ("recipes/rl_quickstart/runner.py", "recipes.rl_quickstart.math_grpo"),
         ("recipes/rl_quickstart/runner.py", "recipes.rl_quickstart.geometry_grpo"),
+        ("recipes/rl_quickstart/runner.py", "recipes.rl_quickstart.media_grpo"),
         ("recipes/distillation/runner.py", ".tasks."),
     ],
 )

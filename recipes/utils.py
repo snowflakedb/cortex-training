@@ -833,14 +833,15 @@ class MediaTokens:
     pad_token_id: int
 
 
-def load_media_tokens(model: str) -> MediaTokens:
+def load_media_tokens(model: str, *, cache_dir: str | None = None) -> MediaTokens:
     """``model``'s text encoder, its placeholder ids (``image_token_id`` and ``video_token_id`` in its
-    ``config.json``), and its pad id (its eos id when it has none)."""
+    ``config.json``), and its pad id (its eos id when it has none). ``cache_dir`` is the Hugging Face
+    download cache for both files; None keeps the default."""
     from huggingface_hub import hf_hub_download
     from transformers import AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(model)
-    model_config = json.loads(Path(hf_hub_download(model, "config.json")).read_text())
+    tokenizer = AutoTokenizer.from_pretrained(model, cache_dir=cache_dir)
+    model_config = json.loads(Path(hf_hub_download(model, "config.json", cache_dir=cache_dir)).read_text())
     pad_token_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
     return MediaTokens(
         encode=lambda text: tokenizer.encode(text, add_special_tokens=False),

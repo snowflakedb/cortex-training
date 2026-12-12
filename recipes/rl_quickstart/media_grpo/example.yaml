@@ -1,0 +1,14 @@
+id: media-grpo
+title: Image and video multiple-choice GRPO
+status: runnable
+task: rl
+methods:
+  - lora
+datasets:
+  - nvidia/Cosmos-Reason1-RL-Dataset (robovqa)
+precision:
+  - bfloat16
+provenance:
+  project: Cosmos-Reason1
+  recipe: rl.toml
+last_validated: null

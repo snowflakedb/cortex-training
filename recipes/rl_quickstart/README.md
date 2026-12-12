@@ -152,3 +152,52 @@ python -m recipes.inference.evaluate \
   source_job_id=TRAINING_JOB_ID checkpoint_id=CHECKPOINT_ID \
   temperature=1.0 max_tokens=MAX_TOKENS
 ```
+
+## Image and video questions (Cosmos3-Nano)
+
+`media_grpo/` runs NVIDIA's Cosmos-Reason1 RL recipe (its `rl.toml`) on the
+same loop: Cosmos3-Nano with a LoRA adapter, 8 rollouts a question, PPO clip
+0.2, no KL term, and the `single_choice` plus `format` reward from cosmos-rl's
+`reward.py`. It takes the runner's media path, as the
+[Geometry3K example](geometry_grpo/README.md) does: each prompt is a
+`ModelInput` of the user turn around one image or video, each training row is
+the prompt as the sampler expanded it then the sampled tokens, and the batch
+carries the item's encoded bytes with the sampling sub-job's media settings.
+
+From the repository root, after the [examples prerequisites](../README.md#prerequisites):
+
+```bash
+uv pip install chz av pillow huggingface_hub transformers
+python -m recipes.rl_quickstart.media_grpo.prepare_data out_dir=data
+python -m recipes.rl_quickstart.media_grpo.train \
+  train_data=data/train.jsonl eval_data=data/test.jsonl eval_every=5
+```
+
+`prepare_data` writes 64 training and 16 test questions from the RoboVQA
+training split of [NVIDIA's Cosmos-Reason1 RL dataset](https://huggingface.co/datasets/nvidia/Cosmos-Reason1-RL-Dataset)
+(CC-BY-4.0, read at the revision pinned in `recipes/robovqa.py`): even pairs as
+video questions (the clip at 4 fps, MP4), odd ones as image questions (its
+middle frame, PNG). `num_train=` and `num_test=` change the counts. Each JSONL
+line is one question:
+`{"media": "image" or "video", "path": "<file, relative to the JSONL's folder>", "question": "...", "options": {"A": "...", "B": "..."}, "answer": "A"}`,
+so other data in that format works too. Images are PNG and videos MP4; their
+bytes are sent as they are. `cache_dir=` on the train command is the Hugging
+Face cache for the tokenizer and model config.
+
+The job is the catalog's Cosmos3-Nano files as they are. It is built like
+every RL job here, then [`media_grpo/overrides.json`](media_grpo/overrides.json)
+undoes `rl/overrides.json`'s Math GRPO tuning: AdamW betas (0.9, 0.999), no
+`max_tokens_per_mb` cap (a video row can pass 10240 tokens), and no ZeRO
+`reduce_scatter`. The Cosmos-Reason1 settings above are the entrypoint's
+defaults. The task builds its prompts in Cosmos3-Nano's chat format itself;
+`renderer_name` defaults to `qwen3`, whose stop token `<|im_end|>` is
+Cosmos3-Nano's.
+
+Each rollout is its own prompt, so a question's image or video goes out once per
+rollout: one generate request carries each file `group_size` times, and a step's
+request `problems_per_batch` × `group_size` files (64 at the defaults).
+`generate()` splits a request over 60 MiB into chunks, so the limit that applies
+is the service's encoded-media limit per request (512 MiB by default; see the 413
+list under [generate](../../docs/reference/rest-api.md#chunked-modelinput-prompts)):
+keep each file under that limit divided by `problems_per_batch` × `group_size`
+(8 MiB at the defaults), or lower `problems_per_batch`.

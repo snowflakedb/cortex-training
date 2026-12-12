@@ -14,6 +14,7 @@ type on the command line instead of writing a job file.
 | [CaPtain robot-agent SFT](sft_quickstart/captain/README.md) (experimental) | Full-parameter multimodal SFT, many images per row | CaPtain-SFT-Data (LIBERO agent trajectories, visual QA) |
 | [Math GRPO](rl_quickstart/README.md) | Reinforcement learning | Hendrycks MATH, MATH-500 |
 | [Geometry3K GRPO](rl_quickstart/geometry_grpo/README.md) | Reinforcement learning on image prompts (experimental) | Geometry3K diagram problems |
+| [Image and video GRPO](rl_quickstart/README.md#image-and-video-questions-cosmos3-nano) | Reinforcement learning on image and video prompts, Cosmos-Reason1's recipe on Cosmos3-Nano | Cosmos-Reason1 RoboVQA |
 | [On-policy distillation](distillation/README.md) | Multi-turn tool-use distillation from a frozen teacher | Wiki-search trivia |
 | [Inference endpoint](inference/README.md) | Serve, generate, evaluate open weights or a checkpoint | MATH-500, GSM8K, identity |
 | [Model deployment streaming](model_deployment/README.md) | OpenAI-compatible model deployment, streamed chat | Open weights, checkpoints |
@@ -32,7 +33,7 @@ recipes/
 ├── robovqa.py               # RoboVQA image and video rows (Cosmos-Reason1 RL dataset)
 ├── logging.py               # metrics logging
 ├── sft_quickstart/          # runner.py (shared loop), overrides.json, conversational/, dare/, captain/, cosmos3/
-├── rl_quickstart/           # runner.py (shared loop), overrides.json, math_grpo/, geometry_grpo/, configs/ (generated)
+├── rl_quickstart/           # runner.py (shared loop), overrides.json, math_grpo/, geometry_grpo/, media_grpo/, configs/ (generated)
 ├── distillation/            # runner.py (shared loop), episodes.py, overrides.json, on_policy/, tasks/, configs/ (generated)
 ├── inference/               # serve.py, generate.py, evaluate.py, overrides.json
 ├── dflash2/                 # generate_data.py, train.py, evaluate.py, overrides.json, drafts/<model>.json
