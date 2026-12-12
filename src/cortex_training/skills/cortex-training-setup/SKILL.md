@@ -38,6 +38,12 @@ user see what it uses, confirm it works, and fix what doesn't.
 - For a smoke test on a running sampling job, show
   `cortex-training --job JOB_ID generate --prompt "Say hello." --max-tokens 64`.
   It prints generated text by default. Add `--raw` for the full JSON response.
+  On an image or video job, `--prompt` cannot ask for media: show a JSON
+  request on standard input, e.g. `cortex-training --job JOB_ID generate -
+  --media-dir out/` with `{"prompts": ["A lighthouse at dawn."],
+  "sampling_params": {"output_modality": "image"}}`. It writes each image or
+  video to `--media-dir` (default: the current directory) and prints the file
+  paths; `--raw` prints them as base64 instead.
 - **Don't edit `connections.toml` or `config.json`** unless the user explicitly
   asks; show the change instead.
 - **Don't create databases or grant privileges.** Show the SQL for an account
