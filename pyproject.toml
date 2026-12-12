@@ -23,6 +23,9 @@ dependencies = [
     # the ranges stay within snowflake-connector-python's own requirements.
     "filelock>=3.10.0,<4",
     "platformdirs>=2.6.0,<5.0.0",
+    # Used directly to read a profile's key and check a key-pair JWT (see credentials.py).
+    "cryptography>=46.0.5",
+    "PyJWT>=2.10.1,<3",
     "tomlkit>=0.11.0",
     "torch",
     # cortex_training.wire uses safetensors.torch, which imports numpy, and
