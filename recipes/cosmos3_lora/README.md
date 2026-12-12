@@ -1,7 +1,8 @@
-# Cosmos3-Nano LoRA on image and video
+# Cosmos3-Nano LoRA and full fine-tuning on image and video
 
-Fine-tune the reasoner of [NVIDIA Cosmos3-Nano](https://huggingface.co/nvidia/Cosmos3-Nano) with LoRA on robot
-video question answering, with image and video rows, then sample with the trained adapter. The job is built from
+Fine-tune the reasoner of [NVIDIA Cosmos3-Nano](https://huggingface.co/nvidia/Cosmos3-Nano) with LoRA, or every
+weight of its language model (`lora=false`, see [Full-parameter fine-tuning](#full-parameter-fine-tuning)), on robot
+video question answering, with image and video rows, then sample with the trained weights. The job is built from
 the model catalog (`model-catalog/models/cosmos3-nano/`): the training-LoRA file trains, and the inference-LoRA
 file samples. The example is in this folder: `train.py` is the entry point, `data.py` downloads and builds the rows,
 `media.py` encodes the media and builds the prompts and training batches, and `loop.py` runs the steps.
@@ -38,6 +39,23 @@ Other settings:
 python -m recipes.cosmos3_lora.train num_rows=17 batch_size=8 max_steps=16 lr=5e-5
 ```
 
+## Full-parameter fine-tuning
+
+```bash
+python -m recipes.cosmos3_lora.train lora=false
+```
+
+runs the same steps without an adapter. The job is built from the catalog's full-parameter files
+(`h200-training-full.json` trains, `h200-inference-full.json` samples), so it carries no `peft_config`. It trains
+at an SFT rate of 2e-5, set by [`overrides-full.json`](overrides-full.json) over the training file's 1e-6, which is
+the rate the media GRPO example trains at; `lr=` still overrides it. Every weight of the language model trains. The
+vision tower stays frozen, as with LoRA: the trainer freezes it for this model when it builds the job, because the
+model runs its vision tower only on rows with an image or a video, and a trainable tower would get gradients on
+some GPUs and not others. Step 5 then saves the whole model as a weights-only checkpoint, syncs every weight
+(frozen ones included) to the sampling sub-job in the client's default full-weight format, and samples the
+held-back row there, then starts an inference job from the checkpoint and samples the same row from it. The
+summary names the two answers `synced_weights_answer` and `checkpoint_answer`.
+
 ## Service requirements
 
 The recipe uses the service's media wire shapes ([REST API](../../docs/reference/rest-api.md), sections 6.1 and
@@ -50,12 +68,15 @@ The recipe uses the service's media wire shapes ([REST API](../../docs/reference
 - Forward/backward takes media as encoded bytes (`image_bytes`, `video_bytes` with `image_row_ids`,
   `video_row_ids`) and the frame's `media_processing`, with media turned on for the service, on a training sub-job
   whose model takes images and videos. Without them the first training step answers 400.
-- Weight sync takes `weight_format="lora"`, so only the adapter is synced to the sampling sub-job.
+- A full run (`lora=false`) needs a trainer that freezes Cosmos3-Nano's vision tower in a full-parameter job.
+- Weight sync takes `weight_format="lora"`, so only the adapter is synced to the sampling sub-job. A full run
+  (`lora=false`) sends no `weight_format`, so every weight is synced in the service's default full-weight format.
 
 ## Options
 
 | Argument | Default | Meaning |
 |---|---|---|
+| `lora=` | `true` | `true` trains a LoRA adapter; `false` fine-tunes every language-model weight |
 | `context=`, `hardware=` | `standard`, `h200` | Which catalog files to use |
 | `lr=`, `max_seq_len=` | from the job | Override the job for this run |
 | `num_rows=` | 9 | Rows from the start of the training split; the last is held back |

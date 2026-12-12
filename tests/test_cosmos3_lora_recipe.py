@@ -297,10 +297,21 @@ def _run_train(tmp_path, monkeypatch, **settings):
             super().__init__()
             self.created, self.cancelled, self.synced = [], [], []
             self.generate_calls = []
+            # Every service call in order: (call, job_id).
+            self.events = []
 
         def generate(self, job_id, prompts, sampling_params=None, sub_job_id=None):
             self.generate_calls.append((job_id, sub_job_id))
+            self.events.append(("generate", sub_job_id))
             return super().generate(job_id, prompts, sampling_params, sub_job_id)
+
+        def forward_backward(self, job_id, payload):
+            self.events.append(("forward_backward", job_id))
+            return super().forward_backward(job_id, payload)
+
+        def step(self, job_id, learning_rate=None):
+            self.events.append(("step", job_id))
+            return super().step(job_id, learning_rate)
 
         def create_job_from_body(self, body):
             self.created.append(body)
@@ -310,10 +321,12 @@ def _run_train(tmp_path, monkeypatch, **settings):
             self.cancelled.append(job_id)
 
         def save(self, job_id, checkpoint_type=None):
+            self.events.append(("save", job_id))
             return "save"
 
         def weight_sync(self, job_id, **kwargs):
             self.synced.append(kwargs)
+            self.events.append(("weight_sync", job_id))
             return "sync"
 
         def poll_request(self, job_id, request_id):
@@ -381,3 +394,88 @@ def test_train_puts_the_debug_image_tag_on_every_job_it_creates(tmp_path, monkey
         assert body["debug"] == {"job": {"image_tag": "dev-tag"}}
     # The tag adds the debug block and changes nothing else in any body.
     assert [{k: v for k, v in body.items() if k != "debug"} for body in tagged.created] == plain.created
+
+
+def _catalog(name: str) -> dict:
+    return json.loads((Path(__file__).parents[1] / "model-catalog/models/cosmos3-nano/standard" / name).read_text())
+
+
+def _sub_job(body: dict, job_type: str) -> dict:
+    (sub,) = [sub for sub in body["sub_job_configs"] if sub["job_type"] == job_type]
+    return sub
+
+
+def _has_key(value, key: str) -> bool:
+    if isinstance(value, dict):
+        return key in value or any(_has_key(item, key) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_key(item, key) for item in value)
+    return False
+
+
+def test_full_run_builds_the_full_catalog_jobs_syncs_every_weight_and_serves_the_checkpoint(tmp_path, monkeypatch):
+    client, summary = _run_train(tmp_path, monkeypatch, lora=False)
+
+    training_job, inference_job = client.created
+    # No job carries an adapter: the training and sampling sub-jobs are the catalog's full-parameter files.
+    assert not any(_has_key(body, "peft_config") for body in client.created)
+    training, inference = _catalog("h200-training-full.json"), _catalog("h200-inference-full.json")
+    # The SFT rate (overrides-full.json), not the catalog file's RL rate; nothing else changes.
+    assert training["sub_job_configs"][0]["training_config"]["optimizer"]["lr"] == 1e-06
+    assert _sub_job(training_job, "training")["training_config"]["optimizer"]["lr"] == 2e-05
+    training["sub_job_configs"][0]["training_config"]["optimizer"]["lr"] = 2e-05
+    assert training_job == {
+        "hardware": training["hardware"],
+        "sub_job_configs": training["sub_job_configs"] + inference["sub_job_configs"],
+    }
+    served = dict(inference["sub_job_configs"][0])
+    served["source_checkpoint_info"] = {"checkpoint_id": "cp_1", "source_job_id": "JOB1"}
+    assert inference_job == {"hardware": inference["hardware"], "sub_job_configs": [served]}
+
+    # 8 steps over the 8 training rows, image and video in every step, with the recipe's media loss.
+    assert len(client.trained) == 8
+    for frame in client.trained:
+        assert frame["processing"] == loop.SFT_PROCESSING
+        assert len(frame["kwargs"]["video_bytes"]) == 4 and len(frame["kwargs"]["image_bytes"]) == 4
+        assert frame["media_processing"] == media.media_processing(training_job)
+
+    # Every weight, not an adapter, is synced from the training to the sampling sub-job, after the last step and
+    # the save, and the synced sampler then answers the held-back row.
+    assert client.synced == [
+        {
+            "source_sub_job_id": "JOB1:training:0",
+            "target_sub_job_ids": ["JOB1:sampling:0"],
+            "weight_format": None,
+            "bucket_size": None,
+        }
+    ]
+    calls = [call for call, _ in client.events]
+    sync = calls.index("weight_sync")
+    assert sync > max(index for index, call in enumerate(calls) if call == "step")
+    assert calls.index("save") < sync
+    assert client.events[sync + 1 :] == [("generate", "JOB1:sampling:0"), ("generate", "JOB2:sampling:0")]
+    assert client.cancelled == ["JOB1", "JOB2"]
+
+    assert summary["checkpoint_id"] == "cp_1" and summary["inference_job_id"] == "JOB2"
+    assert summary["synced_weights_answer"] == summary["checkpoint_answer"] == "answer"
+    assert "synced_adapter_answer" not in summary
+    assert summary["train_nll"] == sorted(summary["train_nll"], reverse=True)
+
+
+def test_the_default_run_is_the_lora_run(tmp_path, monkeypatch):
+    default, default_summary = _run_train(tmp_path / "default", monkeypatch)
+    lora, lora_summary = _run_train(tmp_path / "lora", monkeypatch, lora=True)
+
+    assert default.created == lora.created
+    assert default.events == lora.events
+    assert default.synced == lora.synced
+    assert [sync["weight_format"] for sync in default.synced] == ["lora"]
+    assert all(_has_key(body, "peft_config") for body in default.created)
+    assert set(default_summary) == set(lora_summary)
+    assert "synced_adapter_answer" in default_summary and "synced_weights_answer" not in default_summary
+
+
+def test_full_run_lr_overrides_the_sft_rate(tmp_path, monkeypatch):
+    client, _ = _run_train(tmp_path, monkeypatch, lora=False, lr=5e-6)
+
+    assert _sub_job(client.created[0], "training")["training_config"]["optimizer"]["lr"] == 5e-06
