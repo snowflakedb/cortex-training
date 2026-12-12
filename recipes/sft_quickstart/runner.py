@@ -132,7 +132,8 @@ class CausalCrossEntropy:
 
 def job_body(config: Config, task: Any = None) -> dict:
     """The training job: the catalog file, sft/overrides.json, the example's own
-    overrides.json (see :func:`_example_overrides`), then ``config``.
+    overrides.json and, for a full-weight run, overrides-full.json (see
+    :func:`_example_overrides`), then ``config``.
 
     For a task that :func:`uses_sampler_expansion`, the job also has the
     catalog's sampling sub-job for the model (the training and inference files
@@ -156,13 +157,15 @@ def job_body(config: Config, task: Any = None) -> dict:
 
 
 def _example_overrides(config: Config) -> list[Path]:
-    """The ``overrides.json`` next to the entry point that defines ``config``'s class.
+    """The ``overrides.json`` next to the entry point that defines ``config``'s class, then,
+    for a full-weight run, the ``overrides-full.json`` beside it.
 
-    It applies after ``sft/overrides.json`` to that example only, for example
-    ``sft/dare/overrides.json`` for DARE. An example without one gets none.
+    They apply after ``sft/overrides.json`` to that example only, for example
+    ``sft/dare/overrides.json`` for DARE. An example without them gets none.
     """
-    path = Path(inspect.getfile(type(config))).resolve().parent / "overrides.json"
-    return [path] if path.is_file() else []
+    folder = Path(inspect.getfile(type(config))).resolve().parent
+    names = ("overrides.json",) if config.lora else ("overrides.json", "overrides-full.json")
+    return [folder / name for name in names if (folder / name).is_file()]
 
 
 def causal_cross_entropy_processing() -> dict[str, Any]:
@@ -216,18 +219,36 @@ def sampler_expanded_sequences(client: Any, job_id: str, examples: list[tuple[An
     return sequences
 
 
-def lr_multiplier(step: int, total_steps: int, *, schedule: str = "linear", warmup_ratio: float = 0.0) -> float:
+def lr_multiplier(
+    step: int,
+    total_steps: int,
+    *,
+    schedule: str = "linear",
+    warmup_ratio: float = 0.0,
+    warmup_start_ratio: float | None = None,
+    min_lr_ratio: float = 0.0,
+) -> float:
+    """The rate's multiplier at ``step``: a linear warmup over ``ceil(warmup_ratio * total_steps)`` steps, then
+    ``schedule``'s decay over the rest.
+
+    The warmup runs ``(step + 1) / warmup_steps``, or, with ``warmup_start_ratio``, from that multiplier at step 0
+    to 1 at ``warmup_steps``. A linear or cosine decay ends at ``min_lr_ratio`` instead of 0.
+    """
     if schedule not in ("linear", "cosine", "constant"):
         raise ValueError(f"lr_schedule must be linear, cosine, or constant, got {schedule!r}")
     warmup_steps = math.ceil(warmup_ratio * total_steps)
     if step < warmup_steps:
-        return (step + 1) / warmup_steps
+        if warmup_start_ratio is None:
+            return (step + 1) / warmup_steps
+        return warmup_start_ratio + (1.0 - warmup_start_ratio) * step / warmup_steps
     if schedule == "constant":
         return 1.0
     progress = (step - warmup_steps) / max(total_steps - warmup_steps, 1)
     if schedule == "cosine":
-        return 0.5 * (1.0 + math.cos(math.pi * progress))
-    return max(0.0, 1.0 - progress)
+        decay = 0.5 * (1.0 + math.cos(math.pi * progress))
+    else:
+        decay = max(0.0, 1.0 - progress)
+    return decay if min_lr_ratio == 0.0 else min_lr_ratio + (1.0 - min_lr_ratio) * decay
 
 
 def next_token_labels(input_ids: torch.Tensor, loss_mask: torch.Tensor) -> torch.Tensor:
@@ -393,6 +414,8 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                 n_train_batches,
                 schedule=getattr(config, "lr_schedule", "linear"),
                 warmup_ratio=getattr(config, "warmup_ratio", 0.0),
+                warmup_start_ratio=getattr(config, "warmup_start_ratio", None),
+                min_lr_ratio=getattr(config, "min_lr_ratio", 0.0),
             )
 
             batch_start = step * batch_size

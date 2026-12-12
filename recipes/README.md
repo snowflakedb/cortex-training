@@ -10,7 +10,7 @@ type on the command line instead of writing a job file.
 | [Custom-loss SFT](sft_quickstart/custom_loss/README.md) | SFT with a loss written in PyTorch (focal loss) | The conversational SFT datasets |
 | [DPO](dpo_quickstart/README.md) | Direct Preference Optimization with a custom loss (chosen/rejected pairs) | UltraFeedback, a built-in smoke set |
 | [DARE-Bench agent SFT](sft_quickstart/dare/README.md) | Full-parameter multi-turn tool SFT + agent eval | DARE-Bench |
-| [Cosmos3-Nano SFT on image and video](sft_quickstart/cosmos3/README.md) | LoRA SFT of a vision-language model on image and video rows, the media expanded by the job's sampler | Cosmos-Reason1 RoboVQA |
+| [Cosmos3-Nano SFT on image and video](sft_quickstart/cosmos3/README.md) | LoRA or full-parameter SFT of a vision-language model on image and video rows, the media expanded by the job's sampler | Cosmos-Reason1 RoboVQA |
 | [CaPtain robot-agent SFT](sft_quickstart/captain/README.md) (experimental) | Full-parameter multimodal SFT, many images per row | CaPtain-SFT-Data (LIBERO agent trajectories, visual QA) |
 | [Math GRPO](rl_quickstart/README.md) | Reinforcement learning | Hendrycks MATH, MATH-500 |
 | [Geometry3K GRPO](rl_quickstart/geometry_grpo/README.md) | Reinforcement learning on image prompts (experimental) | Geometry3K diagram problems |
@@ -119,9 +119,10 @@ overriding the one before:
    that recipe. An SFT or RL task folder can add its own, applied after the
    recipe's: `sft_quickstart/dare/overrides.json` trains DARE on 8 GPUs, and
    `rl_quickstart/geometry_grpo/overrides.json` packs Geometry3K's micro-batches up to 32768 tokens.
-   An RL task folder's `overrides-full.json` applies after it to full-parameter
+   A task folder's `overrides-full.json` applies after it to full-parameter
    runs only: `rl_quickstart/media_grpo/overrides-full.json` sets Cosmos3-Nano's
-   full-parameter RL rate.
+   full-parameter RL rate, and `sft_quickstart/cosmos3/overrides-full.json` its
+   full-SFT optimizer.
 3. **Command line:** `lr=`, `train_batch_size=`, `max_seq_len=`. When you leave
    them out, the values from the layers below stay.
 

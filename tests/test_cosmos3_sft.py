@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import sys
 import types
 from contextlib import contextmanager
@@ -310,6 +311,10 @@ def _run(tmp_path, monkeypatch, **settings):
     return client, body, logged, renderers
 
 
+def train_module():
+    return pytest.importorskip("recipes.sft_quickstart.cosmos3.train")
+
+
 def _training_config(body):
     return next(sub for sub in body["sub_job_configs"] if sub["job_type"] == "training")["training_config"]
 
@@ -340,6 +345,59 @@ def test_a_debug_image_tag_goes_on_the_job_and_changes_nothing_else(tmp_path, mo
 
     assert tagged["debug"] == {"job": {"image_tag": "dev-tag"}}
     assert {key: value for key, value in tagged.items() if key != "debug"} == plain
+
+
+def _nvidia_lambda(n, *, warm_up_steps=5, cycle_length=50, f_start=0.05, f_max=1.0, f_min=0.1):
+    """cosmos-framework's LambdaWarmUpCosineScheduler for one cycle, with videophy2_sft_nano.toml's settings."""
+    if n < warm_up_steps:
+        return (f_max - f_start) / warm_up_steps * n + f_start
+    t = min((n - warm_up_steps) / (cycle_length - warm_up_steps), 1.0)
+    return f_min + 0.5 * (f_max - f_min) * (1 + math.cos(t * math.pi))
+
+
+FULL_MULTIPLIERS = [_nvidia_lambda(n) for n in range(50)]
+
+
+def test_a_full_run_builds_the_catalogs_full_parameter_job_with_nvidias_optimizer(tmp_path, monkeypatch):
+    client, body, _, _ = _run(tmp_path, monkeypatch, lora=False)
+
+    # The catalog's full-parameter files and the example's overrides-full.json: no adapter, NVIDIA's full-SFT optimizer.
+    full_optimizer = Path(train_module().__file__).parent / "overrides-full.json"
+    assert body == utils.build_job(
+        "rl", model="nvidia/Cosmos3-Nano", context="standard", lora=False, overrides=[full_optimizer]
+    )
+    assert _training_config(body)["optimizer"]["betas"] == [0.9, 0.95]
+    assert _training_config(body)["optimizer"]["weight_decay"] == 0.1
+    assert all("peft_config" not in sub.get("training_config", {}) for sub in body["sub_job_configs"])
+    assert _training_config(body)["optimizer"]["lr"] == 1e-6
+    assert _training_config(body)["gradient_clipping"] == 1.0
+    assert len(client.generates) == len(client.frames) == 50
+    for frame in client.frames:
+        assert len(frame["kwargs"]["video_bytes"]) == 4 and len(frame["kwargs"]["image_bytes"]) == 4
+
+
+def test_a_full_runs_50_rates_are_nvidias_warmup_cosine_lambda(tmp_path, monkeypatch):
+    client, _, logged, _ = _run(tmp_path, monkeypatch, lora=False)
+
+    assert client.rates == pytest.approx([1e-6 * m for m in FULL_MULTIPLIERS], rel=1e-12)
+    assert client.rates[0] == pytest.approx(0.05e-6) and client.rates[5] == pytest.approx(1e-6)
+    assert all(later < earlier for earlier, later in zip(client.rates[5:], client.rates[6:]))
+    assert client.rates[-1] > 0.1e-6 and _nvidia_lambda(50) == pytest.approx(0.1)
+    assert len(logged) == 50
+
+
+def test_set_values_override_the_full_runs_rate_steps_and_schedule(tmp_path, monkeypatch):
+    client, _, _, _ = _run(tmp_path / "lr", monkeypatch, lora=False, lr=1e-5)
+    assert client.rates == pytest.approx([1e-5 * m for m in FULL_MULTIPLIERS], rel=1e-12)
+
+    constant = {"lr": 1e-5, "max_steps": 8, "lr_schedule": "constant", "warmup_ratio": 0.0}
+    client, _, _, _ = _run(tmp_path / "constant", monkeypatch, lora=False, **constant)
+    assert client.rates == [1e-5] * 8
+
+    warmup = {"max_steps": 10, "warmup_ratio": 0.2, "warmup_start_ratio": 0.5, "min_lr_ratio": 0.0}
+    client, _, _, _ = _run(tmp_path / "warmup", monkeypatch, lora=False, **warmup)
+    cosine = [0.5 * (1 + math.cos(math.pi * k / 8)) for k in range(8)]
+    assert client.rates == pytest.approx([1e-6 * m for m in (0.5, 0.75, *cosine)], rel=1e-12)
 
 
 # ─── The README's install commands ───────────────────────────────────────────
