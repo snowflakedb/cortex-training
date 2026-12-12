@@ -90,7 +90,9 @@ from cortex_training._job_config import resolve_cortex_training_config_path as r
 from cortex_training._job_config import resolve_model_moe_geometry as resolve_model_moe_geometry
 from cortex_training.client import DEBUG_OPTIONS_ENV
 from cortex_training.client import encoded_media_items
+from cortex_training.model_input import EncodedTextChunk
 from cortex_training.model_input import ImageChunk
+from cortex_training.model_input import ModelInput
 from cortex_training.model_input import VideoChunk
 from cortex_training.client.peft import normalize_lora_peft_config
 from cortex_training.connection import ResolvedConnection
@@ -499,8 +501,9 @@ class TrainSequence:
     loss_mask: list[float]
     # Sent as ``advantages`` for RL losses; supervised sequences leave it None.
     advantage: float | None = None
-    # The row's media items, for a supervised row whose placeholder tokens are already in input_ids.
-    media: RowMedia | None = None
+    # The row's media items, for a supervised row whose placeholder tokens are already in input_ids: its
+    # RowMedia, or the MediaPrompt whose sampler expansion the row starts with.
+    media: RowMedia | MediaPrompt | None = None
 
     def __post_init__(self) -> None:
         if len(self.loss_mask) != len(self.input_ids):
@@ -789,6 +792,106 @@ def media_batch_inputs(input_ids: torch.Tensor, prompts: Sequence[MediaPrompt | 
 def encoded_media_batch(kwargs: Mapping[str, Any]) -> bool:
     """Whether a batch carries encoded media, which the training job preprocesses with ``media_processing``."""
     return any(key in kwargs for key in MEDIA_BYTES_KEYS.values())
+
+
+# ─── Media prompts built by hand ─────────────────────────────────────────────
+
+# The file format each kind of media item is sent in.
+MEDIA_FORMATS = {"image": "png", "video": "mp4"}
+
+# The Qwen-VL chat framing (Qwen2.5-VL, Qwen3-VL, and models on their chat format such as Cosmos3) of a
+# user turn around one image or video, ending where the assistant's answer starts, and the end of a turn.
+QWEN_VL_USER_PREFIX = "<|im_start|>user\n<|vision_start|>"
+QWEN_VL_USER_SUFFIX = "<|vision_end|>{question}<|im_end|>\n<|im_start|>assistant\n"
+QWEN_VL_TURN_END = "<|im_end|>\n"
+
+
+@dataclass(frozen=True)
+class MediaRow:
+    """One question about one image or video, sent as its encoded file, and the question's answer."""
+
+    kind: str  # "image" or "video"
+    media: bytes
+    question: str
+    answer: str
+
+    def __post_init__(self) -> None:
+        if self.kind not in MEDIA_FORMATS:
+            raise ValueError(f"kind must be one of {sorted(MEDIA_FORMATS)}, got {self.kind!r}")
+
+
+@dataclass(frozen=True)
+class MediaTokens:
+    """What a hand-built media prompt needs from the tokenizer.
+
+    ``encode`` turns text into ids, special tokens as written and none added; ``placeholder_ids``
+    maps ``"image"`` and ``"video"`` to the placeholder token each item's embeddings replace.
+    """
+
+    encode: Any  # Callable[[str], list[int]]
+    placeholder_ids: Mapping[str, int]
+    pad_token_id: int
+
+
+def load_media_tokens(model: str) -> MediaTokens:
+    """``model``'s text encoder, its placeholder ids (``image_token_id`` and ``video_token_id`` in its
+    ``config.json``), and its pad id (its eos id when it has none)."""
+    from huggingface_hub import hf_hub_download
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(model)
+    model_config = json.loads(Path(hf_hub_download(model, "config.json")).read_text())
+    pad_token_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
+    return MediaTokens(
+        encode=lambda text: tokenizer.encode(text, add_special_tokens=False),
+        placeholder_ids={"image": int(model_config["image_token_id"]), "video": int(model_config["video_token_id"])},
+        pad_token_id=int(pad_token_id),
+    )
+
+
+def chunked_media_prompt(before: Sequence[int], kind: str, media: bytes, after: Sequence[int]) -> ModelInput:
+    """A ``ModelInput``: the tokens ``before``, one image or video (its encoded file), then the tokens ``after``."""
+    chunks: list[Any] = []
+    if before:
+        chunks.append(EncodedTextChunk(tokens=tuple(before)))
+    chunks.append(_MEDIA_CHUNKS[kind](data=media, format=MEDIA_FORMATS[kind]))
+    if after:
+        chunks.append(EncodedTextChunk(tokens=tuple(after)))
+    return ModelInput(chunks=tuple(chunks))
+
+
+def qwen_vl_media_prompt(row: MediaRow, tokens: MediaTokens) -> MediaPrompt:
+    """``row``'s question as a Qwen-VL user turn around its item, ending where the answer starts."""
+    model_input = chunked_media_prompt(
+        tokens.encode(QWEN_VL_USER_PREFIX),
+        row.kind,
+        row.media,
+        tokens.encode(QWEN_VL_USER_SUFFIX.format(question=row.question)),
+    )
+    return MediaPrompt(model_input=model_input, kind=row.kind, token_id=tokens.placeholder_ids[row.kind])
+
+
+def expand_media_prompts(client: Any, job_id: str, prompts: Sequence[MediaPrompt]) -> list[list[int]]:
+    """Each prompt's ids as the job's sampler expands its media: the ``prompt_token_ids`` of a one-token
+    greedy generate. A row trained on these ids has exactly the placeholder tokens the training job
+    expands the same encoded item to."""
+    if not prompts:
+        return []
+    request_id = client.generate(
+        job_id,
+        prompts=[prompt.model_input for prompt in prompts],
+        sampling_params={"max_tokens": 1, "temperature": 0.0},
+    )
+    results = client.poll_request(job_id, request_id)["results"]
+    if len(results) != len(prompts):
+        raise RuntimeError(f"sent {len(prompts)} media prompts, got {len(results)} results")
+    expanded = []
+    for index, result in enumerate(results):
+        ids = result.get("prompt_token_ids")
+        if not ids:
+            raise RuntimeError(f"media prompt {index}'s result has no prompt_token_ids: the sampler did not take its media")
+        expanded.append([int(token) for token in ids])
+    return expanded
 
 
 # ─── Training and sampling operations ────────────────────────────────────────

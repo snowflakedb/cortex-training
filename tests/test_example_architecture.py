@@ -28,6 +28,7 @@ EXAMPLE_FOLDERS = (
     "dpo_quickstart",
     "sft_quickstart/dare",
     "sft_quickstart/captain",
+    "sft_quickstart/cosmos3",
     "rl_quickstart/math_grpo",
     "rl_quickstart/geometry_grpo",
     "inference",
@@ -53,6 +54,12 @@ def _import_example(module_name: str):
             "recipes.sft_quickstart.conversational.train",
             "ConversationalTask",
             "recipes.sft_quickstart.conversational.task",
+        ),
+        (
+            "recipes.sft_quickstart.runner",
+            "recipes.sft_quickstart.cosmos3.train",
+            "Cosmos3MediaTask",
+            "recipes.sft_quickstart.cosmos3.task",
         ),
         (
             "recipes.rl_quickstart.runner",
@@ -1191,6 +1198,7 @@ def test_task_modules_are_entrypoints(relative_path):
     ("relative_path", "example_package"),
     [
         ("recipes/sft_quickstart/runner.py", "recipes.sft_quickstart.conversational"),
+        ("recipes/sft_quickstart/runner.py", "recipes.sft_quickstart.cosmos3"),
         ("recipes/rl_quickstart/runner.py", "recipes.rl_quickstart.math_grpo"),
         ("recipes/rl_quickstart/runner.py", "recipes.rl_quickstart.geometry_grpo"),
         ("recipes/distillation/runner.py", ".tasks."),

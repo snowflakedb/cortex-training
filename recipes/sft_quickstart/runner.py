@@ -10,6 +10,7 @@ import logging
 import math
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from typing import Protocol
@@ -21,6 +22,7 @@ from recipes.utils import build_job
 from recipes.utils import build_renderer
 from recipes.utils import collate
 from recipes.utils import encoded_media_batch
+from recipes.utils import expand_media_prompts
 from recipes.utils import forward
 from recipes.utils import forward_backward_step
 from recipes.utils import inference_job_args
@@ -30,8 +32,10 @@ from recipes.utils import media_batch_inputs
 from recipes.utils import example_connection_args
 from recipes.utils import running_job
 from recipes.utils import save_example_checkpoints
+from recipes.utils import sequence_from_rollout
 
 from cortex_training.client import DEBUG_OPTIONS_ENV
+from cortex_training.client import media_processing_from_job
 
 logger = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.WARN)
@@ -78,6 +82,23 @@ class Task(Protocol):
     def sample_prompt(self) -> str | None: ...
 
     # Optional: step_loss() -> StepLoss, the loss every step trains on; CausalCrossEntropy otherwise.
+    # Optional: media_example(row) -> (MediaPrompt, answer token ids), in place of build_sequence, for
+    # rows whose media the job's sampler expands (see uses_sampler_expansion).
+
+
+def uses_sampler_expansion(task: Any) -> bool:
+    """Whether ``task`` builds its rows from media prompts the job's sampler expands.
+
+    Such a task has ``media_example(row)``, which returns the row's
+    :class:`~recipes.utils.MediaPrompt` (one image or video in the model's chat
+    format) and its answer's token ids. Its job gets a sampling sub-job beside the
+    training one; each batch's prompts go to it as one generate of one token,
+    and each row is the sampler's ``prompt_token_ids`` then the answer, so its
+    placeholder tokens are what the training job expands the same encoded item
+    to. The frames' ``media_processing`` is the sampling sub-job's. Tasks without
+    the hook train exactly as before.
+    """
+    return callable(getattr(task, "media_example", None))
 
 
 class StepLoss(Protocol):
@@ -109,12 +130,16 @@ class CausalCrossEntropy:
         return {"train_nll": float(result["avg_loss"])}
 
 
-def job_body(config: Config) -> dict:
+def job_body(config: Config, task: Any = None) -> dict:
     """The training job: the catalog file, sft/overrides.json, the example's own
     overrides.json (see :func:`_example_overrides`), then ``config``.
+
+    For a task that :func:`uses_sampler_expansion`, the job also has the
+    catalog's sampling sub-job for the model (the training and inference files
+    combined, as for RL).
     """
     return build_job(
-        "training",
+        "rl" if uses_sampler_expansion(task) else "training",
         model=config.model,
         context=config.context,
         hardware=config.hardware,
@@ -168,12 +193,27 @@ def collate_sequences(
     return kwargs, context
 
 
-def batch_media_processing(kwargs: dict[str, Any]) -> dict | None:
-    """The frame's ``media_processing``: ``{}`` (vLLM's defaults) for a batch with encoded media, else None.
+def batch_media_processing(kwargs: dict[str, Any], sampler_settings: dict | None = None) -> dict | None:
+    """The frame's ``media_processing`` for a batch with encoded media, else None.
 
-    A supervised job has no sampling sub-job to copy media settings from.
+    ``sampler_settings`` are the sampling sub-job's, for a job that has one (see
+    :func:`uses_sampler_expansion`); a training-only job has none to copy and
+    sends ``{}`` (vLLM's defaults).
     """
-    return {} if encoded_media_batch(kwargs) else None
+    if not encoded_media_batch(kwargs):
+        return None
+    return dict(sampler_settings) if sampler_settings is not None else {}
+
+
+def sampler_expanded_sequences(client: Any, job_id: str, examples: list[tuple[Any, list[int]]]) -> list[Any]:
+    """Supervised rows from ``(MediaPrompt, answer ids)`` pairs: the sampler's expansion of each prompt,
+    then its answer, trained on the answer only, with the prompt as the row's media."""
+    expanded = expand_media_prompts(client, job_id, [prompt for prompt, _ in examples])
+    sequences = []
+    for ids, (prompt, answer) in zip(expanded, examples):
+        # A supervised row: no advantage, so collate sends none.
+        sequences.append(replace(sequence_from_rollout(ids, answer), advantage=None, media=prompt))
+    return sequences
 
 
 def lr_multiplier(step: int, total_steps: int, *, schedule: str = "linear", warmup_ratio: float = 0.0) -> float:
@@ -204,6 +244,7 @@ def heldout_nll(
     pad_token_id: int,
     max_seq_len: int,
     pad_to_max_seq_len: bool = False,
+    sampler_settings: dict | None = None,
 ) -> float:
     """Token-weighted mean NLL over whole batches, from no-grad forward passes."""
     total_nll = 0.0
@@ -222,7 +263,7 @@ def heldout_nll(
             client,
             job_id,
             kwargs,
-            media_processing=batch_media_processing(kwargs),
+            media_processing=batch_media_processing(kwargs, sampler_settings),
         )["logprobs"]
         total_nll -= float((logprobs.float() * loss_mask).sum())
         total_weight += float(loss_mask.sum())
@@ -237,7 +278,8 @@ def train(config: Config, task: Task) -> dict[str, Any]:
         os.environ[DEBUG_OPTIONS_ENV] = "1"
         logger.info("Using debug image_tag=%s", config.debug_image_tag)
 
-    body = job_body(config)
+    expands_media = uses_sampler_expansion(task)
+    body = job_body(config, task)
     training_sub = next(
         (
             sub
@@ -286,6 +328,7 @@ def train(config: Config, task: Task) -> dict[str, Any]:
     load_eval_dataset = getattr(task, "load_eval_dataset", None)
     eval_dataset = load_eval_dataset() if eval_every > 0 and callable(load_eval_dataset) else None
     eval_sequences = []
+    eval_examples: list[tuple[Any, list[int]]] = []
     if eval_dataset is not None:
         n_eval = len(eval_dataset) - len(eval_dataset) % batch_size
         if n_eval == 0:
@@ -294,10 +337,15 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                 len(eval_dataset),
                 batch_size,
             )
-        eval_sequences = [
-            task.build_sequence(row, renderer, max_seq_len=max_seq_len) for row in eval_dataset.select(range(n_eval))
-        ]
-        if eval_sequences:
+        if expands_media:
+            # Built once the job runs: the sampler expands their media.
+            eval_examples = [task.media_example(row) for row in eval_dataset.select(range(n_eval))]
+        else:
+            eval_sequences = [
+                task.build_sequence(row, renderer, max_seq_len=max_seq_len)
+                for row in eval_dataset.select(range(n_eval))
+            ]
+        if n_eval:
             logger.info("valid_nll on %d held-out examples every %d steps", n_eval, eval_every)
 
     make_step_loss = getattr(task, "step_loss", None)
@@ -316,12 +364,24 @@ def train(config: Config, task: Task) -> dict[str, Any]:
             pad_token_id=pad_token_id,
             max_seq_len=max_seq_len,
             pad_to_max_seq_len=config.pad_to_max_length,
+            sampler_settings=sampler_settings,
         )
         logger.info("valid_nll %.4f", valid_nll)
         return {"valid_nll": valid_nll, "time_valid": time.time() - eval_start}
 
+    # The sampling sub-job's media settings, for a task that uses_sampler_expansion: read from the job
+    # when attached to one (its sampler runs with its own), else from the body.
+    sampler_settings: dict | None = None
+
     with running_job(client, body, job_id=config.job_id) as job_id:
         ml_logger = setup_logging(config, client=client, job_id=job_id)
+        if expands_media:
+            sampler_settings = (
+                client.sampling_media_processing(job_id) if config.job_id is not None else media_processing_from_job(body)
+            )
+            logger.info("Training media settings, copied from the sampling sub-job: %s", sampler_settings or "defaults")
+            if eval_examples:
+                eval_sequences = sampler_expanded_sequences(client, job_id, eval_examples)
         for step in range(total_steps):
             metrics: dict[str, float] = {}
             if eval_sequences and step % eval_every == 0:
@@ -339,14 +399,19 @@ def train(config: Config, task: Task) -> dict[str, Any]:
             batch_rows = train_dataset.select(
                 range(batch_start, batch_start + batch_size)
             )
-            sequences = [
-                task.build_sequence(
-                    row,
-                    renderer,
-                    max_seq_len=max_seq_len,
+            if expands_media:
+                sequences = sampler_expanded_sequences(
+                    client, job_id, [task.media_example(row) for row in batch_rows]
                 )
-                for row in batch_rows
-            ]
+            else:
+                sequences = [
+                    task.build_sequence(
+                        row,
+                        renderer,
+                        max_seq_len=max_seq_len,
+                    )
+                    for row in batch_rows
+                ]
             kwargs, context = collate_sequences(
                 sequences,
                 pad_token_id=pad_token_id,
@@ -361,7 +426,7 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                 context=step_loss.context(context),
                 learning_rate=current_lr,
                 processing=step_loss.processing(),
-                media_processing=batch_media_processing(kwargs),
+                media_processing=batch_media_processing(kwargs, sampler_settings),
             )
 
             metrics.update(fwd_bwd_result.get("metrics") or {})

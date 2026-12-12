@@ -8,8 +8,10 @@ datasets, `identity.py` scores identity evaluations, and `data/` holds the
 bundled data. It runs on the shared loop in `runner.py`.
 
 [DARE-Bench agent SFT](dare/README.md) uses the same loop for multi-turn
-tool-calling traces, and [CaPtain robot-agent SFT](captain/README.md) for
-multimodal rows with many images each.
+tool-calling traces, [CaPtain robot-agent SFT](captain/README.md) for
+multimodal rows with many images each, and [Cosmos3-Nano on image and
+video](cosmos3/README.md) for rows whose image or video the job's sampler
+expands (a task's `media_example()` hook).
 
 ## Run
 
