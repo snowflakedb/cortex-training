@@ -2980,6 +2980,34 @@ sampling = SubJobConfig.sampling_job(
 )
 ```
 
+#### `vllm_config.engine` (sampling engine)
+
+This subsection documents the API for server versions that support selecting
+the sampling engine. On server versions without it, creating a job whose
+sampling sub-job sets `vllm_config.engine` is refused (`vllm_config.engine` is
+an unknown key there).
+
+`vllm_config.engine` names the engine a sampling sub-job serves with:
+
+| Value | Engine |
+|---|---|
+| absent, or `"vllm"` | The text engine (vLLM), as on every server version |
+| `"vllm_omni"` | vLLM-Omni, which serves a model's video and image generation; its results are the media of [Image output](#image-output) and [Video output](#video-output) |
+
+```python
+sampling = SubJobConfig.sampling_job(
+    model_name="nvidia/Cosmos3-Nano",
+    max_seq_len=8192,
+    n_gpus=1,
+    extra_sampling={"vllm_config": {"engine": "vllm_omni"}},
+)
+```
+
+A `vllm_omni` sampling sub-job of a `cosmos3_generator` job can take the same
+LoRA adapter as the training sub-job (`extra_sampling["peft_config"]`, above),
+so a LoRA weight sync ([section 7.3](#73-lora-adapter-sync)) copies the trained
+adapter to it after each step.
+
 ### 8.4 `source_checkpoint_info`
 
 ```json
@@ -3685,6 +3713,60 @@ scales: `loss_scale`, `image_loss_scale` and `normalize_by_active`. The server
 takes `resolution` out of the config before it builds the loss, which accepts
 only the three scales. A generation batch sets no `media_processing`, which stays the sampling engine's
 settings of section 10.6.
+
+### 10.8 DiffusionNFT batches
+
+This section documents the API for server versions that support the
+`diffusion_nft` loss. On server versions without it, a forward/backward whose
+`processing.loss_fn` is `"diffusion_nft"` is refused.
+
+A forward/backward batch whose `processing.loss_fn` is `"diffusion_nft"` is a
+DiffusionNFT batch: one reinforcement-learning step of a model's generation
+tower on rollouts the job's own `vllm_omni` sampling sub-job generated
+([section 8.3](#vllm_configengine-sampling-engine)), on a training sub-job
+with `model_provider` `cosmos3_generator`. Each row is one rollout: a caption,
+the file the rollout returned and the rollout's advantage.
+
+| Leaf | Shape and type | Meaning |
+|---|---|---|
+| `input_ids` | `[rows, tokens]` integer | Each row's caption, framed as in [section 10.7](#107-generation-batches-flow-matching), right-padded |
+| `attention_mask` | `[rows, tokens]` integer | 1 on each row's caption tokens, 0 on padding |
+| `target_video_bytes` | list of 1-D `uint8` tensors | Each video rollout's MP4 as `generate` returned it, one per row, in row order |
+| `target_video_row` | `[videos]` integer | Each video's row |
+| `target_image_bytes` | list of 1-D `uint8` tensors | Each image rollout's file as `generate` returned it, one per row, in row order |
+| `target_image_row` | `[images]` integer | Each image's row |
+| `num_cond_frames` | `[rows]` integer | 0: each rollout is generated from its caption alone |
+| `is_image` | `[rows]` bool | Whether a row's rollout is an image |
+| `advantages` | `[rows]` float32 | Each rollout's advantage (below), finite |
+
+Rows are group-major: the rollouts of one caption (its group, each rollout
+generated with its own seed) are consecutive rows, and the groups follow in the
+order their captions were asked for. Each advantage is
+relative to its group: the rollout's reward minus the group's mean reward, over
+the group's standard deviation, clipped to `[advantage_low, advantage_high]`; a
+group whose rewards are all equal has advantage 0. The caller computes the
+rewards and advantages; the server encodes each file to latents and runs the
+loss, the old policy and the frozen reference policy.
+
+The loss's `processing.config` holds:
+
+| Key | Value | Meaning |
+|---|---|---|
+| `beta` | number, > 0 | Mixes the policy and old velocities into the positive and negative directions |
+| `kl_beta` | number, >= 0 | Weight of the KL anchor to the frozen reference policy |
+| `policy_loss_scale` | number, > 0 | Scale of the policy term |
+| `advantage_low`, `advantage_high` | numbers, `advantage_low` < `advantage_high` | Bounds the advantages are clipped to before the map to an optimality weight in `[0, 1]` |
+| `r_map` | `"linear"` or `"sigmoid"` | That map: linear between the bounds, or a sigmoid of `advantage / r_tau` |
+| `r_tau` | number, > 0 with `"sigmoid"` | The sigmoid map's temperature |
+| `uniform_timestep` | bool | Draw each row's noise level uniformly instead of from the training schedule |
+| `resolution` | `"256"`, `"480"` or `"720"` | The resolution the server encodes the files at and whose noise schedule it draws from |
+| `refresh_old` | bool | Set the old policy to the current one before this step's loss |
+| `old_refresh_every` | integer, > 0 | The number of steps between those refreshes |
+
+Every number is finite. The defaults of the DiffusionNFT recipe are `beta` 1,
+`kl_beta` 1, `policy_loss_scale` 5, `advantage_low` -5, `advantage_high` 5,
+`r_map` `"linear"`, `r_tau` 0.5 and `uniform_timestep` false. As for a
+generation batch, a DiffusionNFT batch sets no `media_processing`.
 
 ---
 

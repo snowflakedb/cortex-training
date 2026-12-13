@@ -1,0 +1,61 @@
+{
+  "_comment": "Cosmos3-Nano DiffusionNFT jobs (cosmos3_nft) built from the catalog's LoRA files. The training sub-job trains the generation tower with the cosmos3_generator provider: no activation checkpointing and no fused LM head (that loader applies neither), AdamW lr 3e-5, betas (0.9, 0.999), eps 1e-8, no weight decay, no gradient clipping, and a LoRA adapter of rank 32, alpha 64, dropout 0 on the tower's attention and MLP projections. The sampling sub-job runs the vLLM-Omni engine with the same adapter, so weight sync can copy it after every step. Applied instead of rl_quickstart/overrides.json; skipped with job_config=. See recipes/README.md, \"How an example builds its job\", for how this file is merged.",
+  "sub_job_configs": [
+    {
+      "job_type": "sampling",
+      "inference_config": {
+        "vllm_config": {
+          "engine": "vllm_omni"
+        },
+        "peft_config": {
+          "peft_type": "Lora",
+          "r": 32,
+          "lora_alpha": 64,
+          "lora_dropout": 0.0,
+          "bias": "none",
+          "target_modules": [
+            "q_proj_moe_gen",
+            "k_proj_moe_gen",
+            "v_proj_moe_gen",
+            "o_proj_moe_gen",
+            "mlp_moe_gen.gate_proj",
+            "mlp_moe_gen.up_proj",
+            "mlp_moe_gen.down_proj"
+          ]
+        }
+      }
+    },
+    {
+      "job_type": "training",
+      "training_config": {
+        "model_provider": "cosmos3_generator",
+        "activation_checkpointing": false,
+        "fused_lm_head_token_chunk_size": null,
+        "gradient_clipping": 0.0,
+        "optimizer": {
+          "name": "AdamW",
+          "lr": 3e-05,
+          "betas": [0.9, 0.999],
+          "eps": 1e-08,
+          "weight_decay": 0.0
+        },
+        "peft_config": {
+          "peft_type": "Lora",
+          "r": 32,
+          "lora_alpha": 64,
+          "lora_dropout": 0.0,
+          "bias": "none",
+          "target_modules": [
+            "q_proj_moe_gen",
+            "k_proj_moe_gen",
+            "v_proj_moe_gen",
+            "o_proj_moe_gen",
+            "mlp_moe_gen.gate_proj",
+            "mlp_moe_gen.up_proj",
+            "mlp_moe_gen.down_proj"
+          ]
+        }
+      }
+    }
+  ]
+}
