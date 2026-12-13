@@ -169,6 +169,19 @@ def test_the_job_trains_the_generation_tower_and_samples_with_vllm_omni(prompts_
     assert sampling["vllm_config"]["tensor_parallel_size"] == 1
 
 
+def test_the_sampling_sub_job_is_the_shape_the_vllm_omni_sampler_takes(prompts_file):
+    """No text-engine LoRA argument, guardrails off as the served vLLM-Omni jobs set them, and the adapter as
+    peft_config, which the service turns into the policy-sync worker extension for the per-step LoRA sync."""
+    sampling = sub_job(nft.job_body(t2v.Config(prompts_file=prompts_file)), "sampling")["inference_config"]
+    vllm_config = sampling["vllm_config"]
+    assert vllm_config["engine"] == "vllm_omni"
+    assert vllm_config["guardrails"] is False
+    engine_args = {**vllm_config, **(vllm_config.get("extra_engine_kwargs") or {})}
+    for key in ("enable_lora", "max_lora_rank", "max_loras", "max_cpu_loras", "lora_modules", "worker_extension_cls"):
+        assert key not in engine_args, key
+    assert sampling["peft_config"]["target_modules"] == GEN_TARGETS
+
+
 def test_the_catalog_files_and_other_recipes_are_unchanged(prompts_file):
     # The recipe's settings are an override: the catalog's Cosmos3-Nano LoRA job still trains the reasoner.
     plain = utils.make_config("nvidia/Cosmos3-Nano", "standard", lora=True, rl=True)

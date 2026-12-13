@@ -1,11 +1,12 @@
 {
-  "_comment": "Cosmos3-Nano DiffusionNFT jobs (cosmos3_nft) built from the catalog's LoRA files. The training sub-job trains the generation tower with the cosmos3_generator provider: no activation checkpointing and no fused LM head (that loader applies neither), AdamW lr 3e-5, betas (0.9, 0.999), eps 1e-8, no weight decay, no gradient clipping, and a LoRA adapter of rank 32, alpha 64, dropout 0 on the tower's attention and MLP projections. The sampling sub-job runs the vLLM-Omni engine with the same adapter, so weight sync can copy it after every step. Applied instead of rl_quickstart/overrides.json; skipped with job_config=. See recipes/README.md, \"How an example builds its job\", for how this file is merged.",
+  "_comment": "Cosmos3-Nano DiffusionNFT jobs (cosmos3_nft) built from the catalog's LoRA files. The training sub-job trains the generation tower with the cosmos3_generator provider: no activation checkpointing and no fused LM head (that loader applies neither), AdamW lr 3e-5, betas (0.9, 0.999), eps 1e-8, no weight decay, no gradient clipping, and a LoRA adapter of rank 32, alpha 64, dropout 0 on the tower's attention and MLP projections. The sampling sub-job runs the vLLM-Omni engine with the same adapter: with an inference peft_config on engine vllm_omni the sampler starts without the text engine's LoRA arguments (vLLM-Omni's diffusion stage refuses them) and with Arctic's Cosmos3 policy-sync worker extension, so the weight sync after every step (weight_format lora) is served as a runtime diffusion LoRA (vLLM-Omni add_lora, a fresh adapter id per step) before the next rollout. guardrails false, as the vLLM-Omni sampling jobs this image serves set it: rollouts are scored by the reward, and the default (on) loads NVIDIA's gated guardrail models at engine start. Applied instead of rl_quickstart/overrides.json; skipped with job_config=. See recipes/README.md, \"How an example builds its job\", for how this file is merged.",
   "sub_job_configs": [
     {
       "job_type": "sampling",
       "inference_config": {
         "vllm_config": {
-          "engine": "vllm_omni"
+          "engine": "vllm_omni",
+          "guardrails": false
         },
         "peft_config": {
           "peft_type": "Lora",
