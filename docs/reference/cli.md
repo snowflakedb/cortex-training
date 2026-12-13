@@ -1289,10 +1289,10 @@ and prints `"dropped": true` when the service accepts. Otherwise it says the
 deployment was not found or the current role can't see it. A role that owns a
 `PRODUCTION` deployment's MODEL DEPLOYMENT but can't see its job drops it by
 name. `drop` by name isn't safe to retry: once the deployment is dropped, a
-second `drop` by name says it was not found and exits `1`. A failed or
-terminated EVALUATION deployment created before the service tracked
-deployments holds no GPUs and can't be ended, so `drop` prints
-`"dropped": false` with its `status` and still exits `0`. A PRODUCTION
+second `drop` by name says it was not found and exits `1`. Some older
+EVALUATION deployments that have failed or terminated can't be ended; they hold
+no GPUs, so `drop` prints `"dropped": false` with their `status` and still
+exits `0`. A PRODUCTION
 deployment's record is deleted even after the deployment has failed or ended,
 so its name becomes available again.
 

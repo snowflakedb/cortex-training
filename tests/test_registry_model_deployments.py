@@ -137,7 +137,7 @@ def test_create_from_a_registered_version_posts_to_the_deployments_route():
 
 
 def test_a_deployments_route_job_can_be_listed_and_described():
-    """A deployment made through the deployments route stores no vllm_config."""
+    """A PRODUCTION deployment, or a registered version deployed by an older client, stores no vllm_config."""
     job = {
         "job_id": DEPLOYMENT_JOB_ID,
         "status": "JOB_STATE_RUNNING",
@@ -239,6 +239,28 @@ def test_production_checkpoint_is_registered_then_deployed_from_the_version():
     assert body["source"]["registry_model"] == {"name": "DB.SCH.JOB_X", "version": "CP_1"}
     assert out["deployment_class"] == "PRODUCTION"
 
+
+
+@pytest.mark.parametrize("register", [False, True], ids=["registry_model", "registered_checkpoint"])
+def test_a_registered_version_is_never_created_as_a_job_where_the_route_is_off(register):
+    instance = client()
+    instance.register_checkpoint_for_deployment = MagicMock(return_value=("DB.SCH.JOB_X", "CP_1"))
+    instance.create_job_from_body = MagicMock()
+    instance._session = MagicMock()
+    instance._session.post.return_value = error_response(
+        403, {"code": "517600", "message": "Neutrino deployments API is not enabled for this account"}
+    )
+    if register:
+        spec = production_checkpoint_spec(**{"class": "EVALUATION"})
+        del spec["deployment"]["name"]
+    else:
+        spec = registry_spec()
+
+    with pytest.raises(RuntimeError, match="517600") as raised:
+        instance.create_model_deployment(spec, register=register)
+
+    instance.create_job_from_body.assert_not_called()
+    assert ("registered as version CP_1 of DB.SCH.JOB_X" in str(raised.value)) == register
 
 
 def production_registry_spec(name: str = "SUPPORT_BOT") -> dict:

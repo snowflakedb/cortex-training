@@ -1968,8 +1968,8 @@ def _model_deployment_metadata(
         if max_model_len != max_seq_len:
             raise ValueError("invalid marked deployment: inconsistent sequence lengths")
     elif vllm_config is None:
-        # A deployments-route deployment stores no engine settings, so GPUs per
-        # replica come from the totals.
+        # A PRODUCTION deployment, or a registered version deployed by an older
+        # client, stores no engine settings, so GPUs per replica come from the totals.
         if total_gpus % replicas:
             raise ValueError("invalid marked deployment: inconsistent replica GPU totals")
         gpus_per_replica = total_gpus // replicas
@@ -5578,9 +5578,8 @@ class CortexTrainingClient:
         Dropping by ID is safe to retry: a deployment that's already `DROPPING` or `DROPPED` is
         reported as dropped. Dropping by name isn't: once the deployment is dropped, its name
         is free, so a second drop by name reports that it wasn't found. A deployment is dropped
-        in any status, including `FAILED` and `TERMINATED`. The exception is an EVALUATION
-        deployment created before the service began tracking deployments: if it's `FAILED` or
-        `TERMINATED`, it holds no GPUs and can't be dropped, so the call returns
+        in any status, including `FAILED` and `TERMINATED`. Some older EVALUATION deployments
+        that have failed or terminated can't be ended; they hold no GPUs, and the call returns
         `{"dropped": False, "status": ...}` instead of raising an error. It's reported as
         dropped only when the service accepts the drop.
 
