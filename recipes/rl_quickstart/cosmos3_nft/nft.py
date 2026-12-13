@@ -12,7 +12,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""The DiffusionNFT loop for Cosmos3-Nano's generation tower.
+"""The DiffusionNFT loop for Cosmos3-Nano's generation tower, shared by text-to-video (``train_t2v``) and
+text-to-image (``train_t2i``).
 
 One job holds a ``cosmos3_generator`` training sub-job and a vLLM-Omni sampling sub-job. Each step:
 
@@ -23,7 +24,9 @@ One job holds a ``cosmos3_generator`` training sub-job and a vLLM-Omni sampling 
 3. one ``forward_backward`` with ``processing.loss_fn`` ``diffusion_nft`` on a batch of the framed caption ids, the
    rollouts' files as returned, and the advantages (see ``nft_batch``), with NVIDIA's DiffusionNFT settings
    (``NFTSettings``), the items' resolution, whether the old policy is refreshed this step, and its refresh cadence
-   in ``processing.config``;
+   in ``processing.config``. The rows are group-major: the ``group_size`` copies of a caption are consecutive, so a
+   step with one caption (``prompts_per_step`` 1) sends exactly one caption group, the objective batch NVIDIA's
+   ``unpack_nft_batch`` takes;
 4. ``optimizer_step`` at the job's learning rate, then ``weight_sync`` of the LoRA adapter from the training to the
    sampling sub-job, so the next step's rollouts come from the updated policy.
 
@@ -64,6 +67,8 @@ logger = logging.getLogger(__name__)
 EXAMPLE_DIR = Path(__file__).resolve().parent
 # The job settings every LoRA run of this recipe adds to the catalog's Cosmos3-Nano files.
 LORA_OVERRIDES = EXAMPLE_DIR / "overrides-lora.json"
+# The text-to-image entry's job settings (its optimizer), applied after LORA_OVERRIDES.
+T2I_OVERRIDES = EXAMPLE_DIR / "overrides-lora-t2i.json"
 
 LOSS_FN = "diffusion_nft"
 
@@ -169,23 +174,27 @@ def processing_block(
 # ─── Rollouts ────────────────────────────────────────────────────────────────
 
 
-def parse_size(size: str) -> tuple[int, int]:
-    """``"WxH"`` as ``(width, height)``; both must be positive and even (the H.264 file the rollout comes in)."""
+def parse_size(size: str, *, even: bool = True) -> tuple[int, int]:
+    """``"WxH"`` as ``(width, height)``; both must be positive, and even when ``even`` (a video's H.264 file needs
+    that; an image's PNG does not)."""
     parts = str(size).lower().split("x")
     if len(parts) != 2 or not all(part.isdigit() for part in parts):
         raise ValueError(f"size must be 'WxH' with positive integers, got {size!r}")
     width, height = (int(part) for part in parts)
-    if width <= 0 or height <= 0 or width % 2 or height % 2:
+    if width <= 0 or height <= 0:
+        raise ValueError(f"size must have a positive width and height, got {size!r}")
+    if even and (width % 2 or height % 2):
         raise ValueError(f"size must have a positive, even width and height, got {size!r}")
     return width, height
 
 
-def resolution_of(size: str, resolution: str | None = None) -> str:
+def resolution_of(size: str, resolution: str | None = None, *, even: bool = True) -> str:
     """The training resolution of items of ``size``: ``resolution`` when given, else the shorter side's lines.
 
-    Raises ``ValueError`` when that is not one the generation tower trains at (256, 480 or 720 lines).
+    ``even`` is ``parse_size``'s. Raises ``ValueError`` when the resolution is not one the generation tower trains at
+    (256, 480 or 720 lines).
     """
-    width, height = parse_size(size)
+    width, height = parse_size(size, even=even)
     value = str(min(width, height)) if resolution is None else str(resolution)
     if value not in SHIFT_BY_RESOLUTION:
         raise ValueError(
@@ -244,9 +253,40 @@ def incompressibility_reward(prompt: str, data: bytes) -> float:
     return len(data) / 1000.0
 
 
+# DDPO's JPEG quality for its image compressibility rewards.
+JPEG_QUALITY = 95
+
+
+def jpeg_size_kb(data: bytes) -> float:
+    """The size in kB of the image file ``data`` (PNG, JPEG or any format Pillow reads) decoded and re-encoded as an
+    RGB JPEG at ``JPEG_QUALITY``."""
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as image:
+        buffer = io.BytesIO()
+        image.convert("RGB").save(buffer, format="JPEG", quality=JPEG_QUALITY)
+    return buffer.tell() / 1000.0
+
+
+def jpeg_compressibility_reward(prompt: str, data: bytes) -> float:
+    """DDPO's image compressibility reward: minus the decoded image's JPEG size in kB (simpler images score higher)."""
+    del prompt
+    return -jpeg_size_kb(data)
+
+
+def jpeg_incompressibility_reward(prompt: str, data: bytes) -> float:
+    """DDPO's image incompressibility reward: the decoded image's JPEG size in kB (more detail scores higher)."""
+    del prompt
+    return jpeg_size_kb(data)
+
+
 BUILTIN_REWARDS: dict[str, Reward] = {
     "compressibility": compressibility_reward,
     "incompressibility": incompressibility_reward,
+    "jpeg_compressibility": jpeg_compressibility_reward,
+    "jpeg_incompressibility": jpeg_incompressibility_reward,
 }
 
 
@@ -398,12 +438,16 @@ def load_tokenizer(model: str, cache_dir: str | None = None) -> Any:
 # ─── The job ─────────────────────────────────────────────────────────────────
 
 
-def job_body(config: Any) -> dict[str, Any]:
-    """The RL job: the catalog's Cosmos3-Nano LoRA files with ``overrides-lora.json``, then ``config``'s settings.
+def job_body(config: Any, extra_overrides: Sequence[Path] | None = None) -> dict[str, Any]:
+    """The RL job: the catalog's Cosmos3-Nano LoRA files with ``overrides-lora.json`` and then ``extra_overrides``
+    (an entry's own; None takes ``config.entry_overrides``, such as the image entry's ``overrides-lora-t2i.json``, or
+    none), then ``config``'s settings.
 
     A ``job_config`` file is used as is instead, plus ``config``'s settings. Only LoRA runs are defined
     (``lora=false`` is refused).
     """
+    if extra_overrides is None:
+        extra_overrides = tuple(getattr(config, "entry_overrides", ()))
     if not config.lora:
         raise ValueError("cosmos3_nft trains a LoRA adapter on the generation tower; lora=false is not supported")
     return build_job(
@@ -415,7 +459,7 @@ def job_body(config: Any) -> dict[str, Any]:
         job_config=config.job_config,
         example_dir=EXAMPLE_DIR,
         search_dirs=(EXAMPLE_DIR,),
-        overrides=(LORA_OVERRIDES,),
+        overrides=(LORA_OVERRIDES, *extra_overrides),
         lr=config.lr,
         train_batch_size=config.train_batch_size,
         max_seq_len=config.max_seq_len,
@@ -457,12 +501,14 @@ def train(
     keys: Sequence[str],
     resolution: str,
     client_factory: Callable[[str | None, str | None], Any],
+    extra_overrides: Sequence[Path] | None = None,
 ) -> None:
     """Run ``config.max_steps`` DiffusionNFT steps of ``kind`` (``"video"`` or ``"image"``) rollouts.
 
     ``rollout_settings`` are the generate settings of every rollout but its seed, limited to ``keys``; ``resolution``
     is the items' training resolution. ``client_factory`` makes the client from ``config.config`` and
-    ``config.connection``.
+    ``config.connection``; ``extra_overrides`` are the entry's job files after ``overrides-lora.json`` (None:
+    ``job_body``'s default, ``config.entry_overrides``).
     """
     check_config(config)
     settings = nft_settings(config)
@@ -474,7 +520,7 @@ def train(
     empty_caption = frame_caption(tokenizer, "")
     dropout = random.Random(config.seed + 1)
 
-    body = job_body(config)
+    body = job_body(config, extra_overrides)
     learning_rate = job_learning_rate(body)
     batch_size = config.prompts_per_step * config.group_size
     client = client_factory(config.config, config.connection)

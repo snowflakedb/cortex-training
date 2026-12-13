@@ -13,4 +13,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""DiffusionNFT reinforcement learning of Cosmos3-Nano's generation tower (text-to-video)."""
+"""DiffusionNFT reinforcement learning of Cosmos3-Nano's generation tower (text-to-video and text-to-image)."""

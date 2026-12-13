@@ -213,14 +213,15 @@ list under [generate](../../docs/reference/rest-api.md#chunked-modelinput-prompt
 keep each file under that limit divided by `problems_per_batch` × `group_size`
 (8 MiB at the defaults), or lower `problems_per_batch`.
 
-## Text-to-video DiffusionNFT (Cosmos3-Nano)
+## Text-to-video and text-to-image DiffusionNFT (Cosmos3-Nano)
 
-`cosmos3_nft/` trains Cosmos3-Nano's video generation with DiffusionNFT, on
+`cosmos3_nft/` trains Cosmos3-Nano's video and image generation with DiffusionNFT, on
 NVIDIA's `NFTObjectiveConfig` settings, in a loop of its own: rollouts from a
 vLLM-Omni sampling sub-job, one `diffusion_nft` forward-backward on the
 generation tower's LoRA adapter, an optimizer step, and a weight sync after
 every step. See [its README](cosmos3_nft/README.md).
 
 ```bash
-python -m recipes.rl_quickstart.cosmos3_nft.train_t2v prompts_file=prompts.jsonl
+python -m recipes.rl_quickstart.cosmos3_nft.train_t2v prompts_file=prompts.jsonl   # videos
+python -m recipes.rl_quickstart.cosmos3_nft.train_t2i prompts_file=prompts.jsonl   # images
 ```
