@@ -30,6 +30,7 @@ EXAMPLE_FOLDERS = (
     "sft_quickstart/dare",
     "sft_quickstart/captain",
     "sft_quickstart/cosmos3",
+    "sft_quickstart/cosmos3_generator",
     "rl_quickstart/math_grpo",
     "rl_quickstart/geometry_grpo",
     "rl_quickstart/media_grpo",
@@ -960,11 +961,16 @@ def test_rl_records_are_not_committed():
 
 
 def _catalog_selections(kind: str) -> list[tuple[str, str, str, bool]]:
-    """(model, context, hardware, lora) for each catalog job file of ``kind``."""
+    """(model, context, hardware, lora) for each catalog job file of ``kind``.
+
+    A variant's files (``<hw>-<kind>-generator-<mode>.json``) are left out: only their own recipe reads them.
+    """
     selections = []
     for path in sorted((REPO_ROOT / "model-catalog" / "models").glob(f"*/*/*-{kind}-*.json")):
         model = json.loads((path.parents[1] / "model.json").read_text())["model_id"]
-        hardware, _, mode = path.stem.split("-")
+        hardware, _, *variant, mode = path.stem.split("-")
+        if variant:
+            continue
         selections.append((model, path.parent.name, hardware, mode == "lora"))
     return selections
 

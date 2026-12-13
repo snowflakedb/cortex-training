@@ -10,6 +10,7 @@ import logging
 import math
 import os
 import time
+from dataclasses import dataclass
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from typing import Protocol
 
 import torch
 
+import recipes.utils as recipes_utils
 from recipes.logging import setup_logging
 from recipes.utils import build_job
 from recipes.utils import build_renderer
@@ -35,6 +37,7 @@ from recipes.utils import save_example_checkpoints
 from recipes.utils import sequence_from_rollout
 
 from cortex_training.client import DEBUG_OPTIONS_ENV
+from cortex_training.client import encoded_media_items
 from cortex_training.client import media_processing_from_job
 
 logger = logging.getLogger(__name__)
@@ -66,6 +69,24 @@ class Config(Protocol):
     renderer_name: str | None
 
 
+class GenerationConfig(Protocol):
+    """The fields :func:`train_generation` reads: a generation task's config has no renderer or padding fields."""
+
+    config: str | None
+    connection: str | None
+    job_id: str | None
+    model: str
+    context: str
+    hardware: str
+    lora: bool
+    job_config: str | None
+    lr: float | None
+    train_batch_size: int | None
+    max_seq_len: int | None
+    max_steps: int
+    debug_image_tag: str | None
+
+
 class Task(Protocol):
     name: str
 
@@ -84,6 +105,9 @@ class Task(Protocol):
     # Optional: step_loss() -> StepLoss, the loss every step trains on; CausalCrossEntropy otherwise.
     # Optional: media_example(row) -> (MediaPrompt, answer token ids), in place of build_sequence, for
     # rows whose media the job's sampler expands (see uses_sampler_expansion).
+    # Optional: generation_example(row, *, step, position) -> GenerationExample, in place of build_sequence, for
+    # rows that train a generation tower (see uses_generation); catalog_variant names the catalog files its job
+    # comes from.
 
 
 def uses_sampler_expansion(task: Any) -> bool:
@@ -99,6 +123,104 @@ def uses_sampler_expansion(task: Any) -> bool:
     the hook train exactly as before.
     """
     return callable(getattr(task, "media_example", None))
+
+
+GENERATION_KINDS = ("video", "image")
+
+
+@dataclass(frozen=True)
+class GenerationExample:
+    """One generation row: a caption's token ids and the encoded video or image it should produce.
+
+    ``num_cond_frames`` latent frames at the start of the item are clean conditioning: 0 generates from the
+    caption alone (text-to-video, text-to-image), 1 continues from the first frame (image-to-video), 2 from the
+    first two (video-to-video). ``caption_ids`` are the caption in the model's prompt framing; a dropped caption
+    (unconditional generation) is the framing around an empty caption, so every row has caption tokens. ``fps`` is
+    the rate a video's frames are taken at, for a tower that conditions on it.
+    """
+
+    caption_ids: list[int]
+    kind: str
+    media: bytes
+    num_cond_frames: int = 0
+    fps: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in GENERATION_KINDS:
+            raise ValueError(f"kind must be one of {GENERATION_KINDS}, got {self.kind!r}")
+        if not self.media:
+            raise ValueError("a generation row needs its encoded media")
+        if not self.caption_ids:
+            raise ValueError("a generation row needs caption tokens; send a dropped caption in its prompt framing")
+        if isinstance(self.num_cond_frames, bool) or not isinstance(self.num_cond_frames, int):
+            raise ValueError(f"num_cond_frames must be an int, got {self.num_cond_frames!r}")
+        if self.num_cond_frames < 0 or (self.kind == "image" and self.num_cond_frames):
+            raise ValueError(f"num_cond_frames must be >= 0, and 0 for an image, got {self.num_cond_frames}")
+        if self.fps is not None and (self.kind == "image" or not self.fps > 0):
+            raise ValueError(f"fps is a video's positive frame rate, got {self.fps!r} for a {self.kind}")
+
+
+def uses_generation(task: Any) -> bool:
+    """Whether ``task`` trains a generation tower: it has ``generation_example(row)``.
+
+    Such a task's job is the catalog's training file for its ``catalog_variant``; each step sends the rows'
+    captions and target media as a generation batch (see :func:`generation_batch_inputs`) with the task's
+    ``generation_loss()``. ``generation_example(row, step=, position=)`` gets the step and the row's position in
+    it, for per-sample draws. No renderer or sampler is used. Tasks without the hook train exactly as before.
+    """
+    return callable(getattr(task, "generation_example", None))
+
+
+# A generation batch's leaves for its target media, by kind: the encoded items and each item's row. They are their
+# own leaves, not the reasoner's media inputs (``video_bytes``, ``image_bytes``): the server encodes them to latents.
+GENERATION_TARGET_KEYS = {
+    "video": ("target_video_bytes", "target_video_row"),
+    "image": ("target_image_bytes", "target_image_row"),
+}
+
+
+def generation_batch_inputs(examples: list[GenerationExample], *, pad_token_id: int) -> dict[str, Any]:
+    """A generation batch (``flow_matching``): right-padded caption ``input_ids`` and their ``attention_mask``, each
+    row's target item in ``target_video_bytes`` / ``target_image_bytes`` with its row in ``target_video_row`` /
+    ``target_image_row``, and per row ``num_cond_frames``, ``is_image`` and ``fps`` (0 where none)."""
+    if not examples:
+        raise ValueError("a generation batch needs at least one row")
+    width = max(len(example.caption_ids) for example in examples)
+    input_ids = torch.full((len(examples), width), pad_token_id, dtype=torch.long)
+    attention_mask = torch.zeros((len(examples), width), dtype=torch.long)
+    for row, example in enumerate(examples):
+        input_ids[row, : len(example.caption_ids)] = torch.tensor(example.caption_ids, dtype=torch.long)
+        attention_mask[row, : len(example.caption_ids)] = 1
+    kwargs: dict[str, Any] = {"input_ids": input_ids, "attention_mask": attention_mask}
+    for kind, (bytes_key, row_key) in GENERATION_TARGET_KEYS.items():
+        rows = [row for row, example in enumerate(examples) if example.kind == kind]
+        if rows:
+            kwargs[bytes_key] = encoded_media_items([examples[row].media for row in rows])
+            kwargs[row_key] = torch.tensor(rows, dtype=torch.long)
+    kwargs["num_cond_frames"] = torch.tensor([example.num_cond_frames for example in examples], dtype=torch.long)
+    kwargs["is_image"] = torch.tensor([example.kind == "image" for example in examples], dtype=torch.bool)
+    kwargs["fps"] = torch.tensor([example.fps or 0.0 for example in examples], dtype=torch.float32)
+    return kwargs
+
+
+def flow_matching_processing(
+    *,
+    resolution: str = "256",
+    loss_scale: float = 1.0,
+    image_loss_scale: float = 1.0,
+    normalize_by_active: bool = False,
+) -> dict[str, Any]:
+    """The ``flow_matching`` loss's processing: the training ``resolution`` the server encodes the target media at,
+    and the loss's scales; the defaults are the Cosmos3-Nano SFT recipe's."""
+    return {
+        "loss_fn": "flow_matching",
+        "config": {
+            "resolution": resolution,
+            "loss_scale": loss_scale,
+            "image_loss_scale": image_loss_scale,
+            "normalize_by_active": normalize_by_active,
+        },
+    }
 
 
 class StepLoss(Protocol):
@@ -137,10 +259,18 @@ def job_body(config: Config, task: Any = None) -> dict:
 
     For a task that :func:`uses_sampler_expansion`, the job also has the
     catalog's sampling sub-job for the model (the training and inference files
-    combined, as for RL).
+    combined, as for RL). A task's ``catalog_variant`` (e.g. ``"generator"``)
+    picks the catalog's ``<hardware>-training-<variant>-<lora|full>.json``.
     """
-    return build_job(
+    return _job_body(build_job, config, task)
+
+
+def _job_body(build: Any, config: Config, task: Any) -> dict:
+    # A task's catalog variant is passed only when it has one, so other tasks call build_job as before.
+    variant = getattr(task, "catalog_variant", None)
+    return build(
         "rl" if uses_sampler_expansion(task) else "training",
+        **({"variant": variant} if variant is not None else {}),
         model=config.model,
         context=config.context,
         hardware=config.hardware,
@@ -251,6 +381,23 @@ def lr_multiplier(
     return decay if min_lr_ratio == 0.0 else min_lr_ratio + (1.0 - min_lr_ratio) * decay
 
 
+def config_lr_multiplier(config: Config, step: int, n_train_batches: int) -> float:
+    """``lr_multiplier`` with ``config``'s schedule fields, over ``lr_cycle_steps`` when set (a schedule cycle of its
+    own, as in NVIDIA's; past its end the rate stays at the cycle's last value), else over the run's
+    ``n_train_batches``."""
+    cycle = getattr(config, "lr_cycle_steps", None)
+    if cycle:
+        step = min(step, cycle)
+    return lr_multiplier(
+        step,
+        cycle or n_train_batches,
+        schedule=getattr(config, "lr_schedule", "linear"),
+        warmup_ratio=getattr(config, "warmup_ratio", 0.0),
+        warmup_start_ratio=getattr(config, "warmup_start_ratio", None),
+        min_lr_ratio=getattr(config, "min_lr_ratio", 0.0),
+    )
+
+
 def next_token_labels(input_ids: torch.Tensor, loss_mask: torch.Tensor) -> torch.Tensor:
     """``input_ids[i + 1]`` wherever ``loss_mask[i]`` weights a prediction, else -100."""
     return input_ids.roll(-1, dims=-1).masked_fill(loss_mask <= 0, -100)
@@ -298,6 +445,9 @@ def train(config: Config, task: Task) -> dict[str, Any]:
     if config.debug_image_tag:
         os.environ[DEBUG_OPTIONS_ENV] = "1"
         logger.info("Using debug image_tag=%s", config.debug_image_tag)
+
+    if uses_generation(task):
+        return train_generation(config, task)
 
     expands_media = uses_sampler_expansion(task)
     body = job_body(config, task)
@@ -409,14 +559,7 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                 metrics.update(evaluate(job_id))
             start_time = time.time()
 
-            current_lr = learning_rate * lr_multiplier(
-                step,
-                n_train_batches,
-                schedule=getattr(config, "lr_schedule", "linear"),
-                warmup_ratio=getattr(config, "warmup_ratio", 0.0),
-                warmup_start_ratio=getattr(config, "warmup_start_ratio", None),
-                min_lr_ratio=getattr(config, "min_lr_ratio", 0.0),
-            )
+            current_lr = learning_rate * config_lr_multiplier(config, step, n_train_batches)
 
             batch_start = step * batch_size
             batch_rows = train_dataset.select(
@@ -505,6 +648,71 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                 renderer_name=config.renderer_name,
                 temperature=0 if sample_prompt else None,
             )
+
+    ml_logger.close()
+    logger.info("Training completed")
+    return {"job_id": job_id, "checkpoint_id": saved["weights-only"].get("checkpoint_id")}
+
+
+def train_generation(config: GenerationConfig, task: Any) -> dict[str, Any]:
+    """The SFT loop of a task that :func:`uses_generation`: each step sends ``train_batch_size`` generation rows
+    with the task's loss and media settings, logs ``train_loss``, and the run ends with a saved checkpoint.
+
+    The task's ``load_dataset`` runs before the client is made: a task reading a rows file reads only that file
+    there and each row's media and caption ids when its step runs, but one that downloads and encodes its rows (the
+    Cosmos3 generator task's default RoboVQA rows) reads all their media first. The ``resolution`` the server
+    encodes the media at is a field of the loss's ``config``; the frame's ``media_processing`` stays unset."""
+    body = _job_body(recipes_utils.build_job, config, task)
+    training_sub = next(
+        (sub for sub in body.get("sub_job_configs") or () if sub.get("job_type") == "training"),
+        {},
+    )
+    training = training_sub.get("training_config") or {}
+    batch_size = int(training.get("train_batch_size"))
+    learning_rate = float((training.get("optimizer") or {}).get("lr"))
+    processing = task.generation_loss() if callable(getattr(task, "generation_loss", None)) else flow_matching_processing()
+
+    logger.info("Loading %s dataset...", task.name)
+    train_dataset = task.load_dataset(n_train=config.max_steps * batch_size)
+    n_train_batches = len(train_dataset) // batch_size
+    if len(train_dataset) % batch_size:
+        logger.info("Dropping last %d examples to keep batch size uniform at %d", len(train_dataset) % batch_size, batch_size)
+    total_steps = min(n_train_batches, config.max_steps)
+    logger.info("Train batches: %d; training for %d steps", n_train_batches, total_steps)
+
+    client = recipes_utils.make_client(config.config, config.connection)
+    connection_args = recipes_utils.example_connection_args(config.config, config.connection)
+    with recipes_utils.running_job(client, body, job_id=config.job_id) as job_id:
+        ml_logger = setup_logging(config, client=client, job_id=job_id)
+        for step in range(total_steps):
+            start_time = time.time()
+            current_lr = learning_rate * config_lr_multiplier(config, step, n_train_batches)
+            # Any sequence of rows: a list or a datasets.Dataset.
+            examples = [
+                task.generation_example(train_dataset[step * batch_size + position], step=step, position=position)
+                for position in range(batch_size)
+            ]
+            fwd_bwd_result, step_result = recipes_utils.forward_backward_step(
+                client,
+                job_id,
+                generation_batch_inputs(examples, pad_token_id=int(task.pad_token_id)),
+                learning_rate=current_lr,
+                processing=processing,
+            )
+            metrics: dict[str, float] = {}
+            metrics.update(fwd_bwd_result.get("metrics") or {})
+            metrics.update(step_result.get("metrics") or {})
+            metrics.update(
+                train_loss=float(fwd_bwd_result["avg_loss"]),
+                learning_rate=current_lr,
+                global_steps=step_result.get("global_steps", step + 1),
+                progress=step / n_train_batches,
+                time_total=time.time() - start_time,
+            )
+            ml_logger.log_metrics(metrics=metrics, step=step)
+        saved = recipes_utils.save_example_checkpoints(client, job_id)
+        # The checkpoint generates video and images, which the printed text sampling command cannot do.
+        recipes_utils.log_saved_checkpoints(connection_args=connection_args, job_id=job_id, saved=saved)
 
     ml_logger.close()
     logger.info("Training completed")
