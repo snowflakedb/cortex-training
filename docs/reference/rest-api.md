@@ -3689,6 +3689,53 @@ takes `resolution` out of the config before it builds the loss, which accepts
 only the three scales. A generation batch sets no `media_processing`, which stays the sampling engine's
 settings of section 10.6.
 
+### 10.8 Generation batches (DiffusionNFT)
+
+A forward/backward batch whose `processing.loss_fn` is `"diffusion_nft"` trains
+the same generation tower with NVIDIA's DiffusionNFT objective, on rollouts an
+RL client sampled and scored (the Cosmos3 RL recipe,
+`recipes/rl_quickstart/cosmos3_nft`). It is a
+[section 10.7](#107-generation-batches-flow-matching) batch, with the same
+leaves, framing, targets and draws, plus one leaf:
+
+| Leaf | Shape and type | Meaning |
+|---|---|---|
+| `advantages` | `[rows]` float | Each row's group-relative advantage, every entry a finite number (the recipe sends each reward minus its caption group's mean, over the group's standard deviation, clipped to the advantage bounds) |
+
+The rows of one caption group are consecutive. The server splits the batch into
+objective batches at caption boundaries (each run of consecutive rows with the
+same caption ids is one) and refuses a run whose rows differ in latent shape,
+`is_image` or `num_cond_frames`. It also refuses a batch with fewer rows than
+data-parallel ranks, an `sp_size` other than 1, a model provider other than
+`cosmos3_generator`, and ZeRO stage 3 (partitioned parameters).
+
+`processing.config` holds `resolution` (required, as in 10.7) and the keys
+below; any other key is refused. Numbers must be finite numbers (not bools).
+
+| Key | Default | Accepted |
+|---|---|---|
+| `beta` | 1.0 | > 0 |
+| `kl_beta` | 1.0 | >= 0; 0 drops the reference term |
+| `policy_loss_scale` | 5.0 | > 0 |
+| `advantage_high`, `advantage_low` | 5.0, -5.0 | `advantage_high` > `advantage_low` |
+| `r_map` | `"linear"` | `"linear"` (clipped advantages mapped linearly to [0, 1]) or `"sigmoid"` (a sigmoid of advantage / `r_tau`) |
+| `r_tau` | 0.5 | > 0 when `r_map` is `"sigmoid"` |
+| `uniform_timestep` | false | bool: draw noise levels uniformly in [0.001, 0.999] instead of the training schedule |
+| `refresh_old` | false | bool: set the old policy to the current one before this request's loss |
+| `old_refresh_every` | none | int >= 1: the client's refresh cadence, reported in the metrics only |
+
+The server keeps the old policy and the frozen reference on each training rank
+as copies of the trainable parameters (the LoRA adapter, or the trained tower
+tensors). The first `diffusion_nft` request after the job's start or its last
+checkpoint load takes the old policy and, when its `kl_beta` is above 0, the
+reference: the reference is the policy at that request, so a job resumed from a
+checkpoint anchors to the checkpoint's policy. A later request takes the old
+policy again only when it sets `refresh_old`. A request with `kl_beta` above 0
+after a first request with `kl_beta` 0 is refused (no reference was kept). The
+result's `metrics` include `nft_loss`, `nft_policy_loss`, `nft_kl_loss`,
+`nft_r_mean`, `nft_advantage_mean`, `nft_objective_batches`, `nft_items` and
+`nft_old_refreshed`.
+
 ---
 
 ## 11. Result summary
