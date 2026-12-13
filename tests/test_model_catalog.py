@@ -103,7 +103,8 @@ EXPECTED_FILES = {
         "long/h200-training-lora",
     ],
     "zai-org/GLM-5.3-Flash-BF16": _FULL_STANDARD_LONG,
-    "nvidia/Cosmos3-Nano": _TRAINABLE_STANDARD,
+    "nvidia/Cosmos3-Nano": _TRAINABLE_STANDARD
+    + ["standard/h200-training-generator-full", "standard/h200-training-generator-lora"],
 }
 
 
@@ -135,8 +136,8 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 25,
-        "files": 174,
-        "training": 83,
+        "files": 176,
+        "training": 85,
         "inference": 91,
         "rl": 80,
         "distillation": 1,
@@ -284,7 +285,10 @@ def test_validation_dates_match_completed_live_smokes():
 
 def test_files_keep_their_source_sequence_lengths():
     lengths = {
-        (model_id, key.split("/")[0], key.split("-")[1]): _config(_body(model_id, key))["max_seq_len"]
+        # The kind, with a variant's name (training-generator) where the file has one.
+        (model_id, key.split("/")[0], "-".join(key.split("/")[1].split("-")[1:-1])): _config(_body(model_id, key))[
+            "max_seq_len"
+        ]
         for model_id, files in EXPECTED_FILES.items()
         for key in files
     }
@@ -363,6 +367,8 @@ def test_files_keep_their_source_sequence_lengths():
         ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "long", "training"): 262144,
         ("nvidia/Cosmos3-Nano", "standard", "inference"): 65536,
         ("nvidia/Cosmos3-Nano", "standard", "training"): 65536,
+        # NVIDIA's Cosmos3-Nano vision SFT packing budget (max_num_tokens_after_packing).
+        ("nvidia/Cosmos3-Nano", "standard", "training-generator"): 45056,
         ("zai-org/GLM-5.3-Flash", "standard", "inference"): 65536,
         ("zai-org/GLM-5.3-Flash", "standard", "training"): 65536,
         ("zai-org/GLM-5.3-Flash", "long", "inference"): 262144,
@@ -661,7 +667,7 @@ def _catalog_kinds(folder: Path):
     combos: dict[tuple[str, str, str], set[str]] = {}
     for key in _files(folder):
         context, name = key.split("/")
-        hardware, kind, mode = name.split("-")
+        hardware, kind, *_variant, mode = name.split("-")
         combos.setdefault((context, hardware, mode), set()).add(kind)
     return combos, set().union(*combos.values()) if combos else set()
 

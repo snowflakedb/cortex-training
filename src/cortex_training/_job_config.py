@@ -370,9 +370,11 @@ def model_slug(model_id: str) -> str:
     return model_id.rsplit("/", 1)[-1].lower()
 
 
-def catalog_file_name(hardware: str, kind: str, lora: bool) -> str:
-    """``<hw>-<kind>-<lora|full>.json`` for a catalog job file."""
-    return f"{hardware}-{kind}-{'lora' if lora else 'full'}.json"
+def catalog_file_name(hardware: str, kind: str, lora: bool, variant: str | None = None) -> str:
+    """``<hw>-<kind>-<lora|full>.json`` for a catalog job file, or ``<hw>-<kind>-<variant>-<lora|full>.json`` for a
+    job of another part of the model (``variant`` ``"generator"``: its generation tower)."""
+    mode = "lora" if lora else "full"
+    return f"{hardware}-{kind}-{mode}.json" if variant is None else f"{hardware}-{kind}-{variant}-{mode}.json"
 
 
 DEFAULT_ROUTER_REPLAY_TRAINING_CACHE_BYTES = 5 * GIB_BYTES
@@ -420,8 +422,9 @@ def _catalog_job_file(
     hardware: str,
     kind: str,
     lora: bool,
+    variant: str | None = None,
 ) -> Path:
-    path = folder / context / catalog_file_name(hardware, kind, lora)
+    path = folder / context / catalog_file_name(hardware, kind, lora, variant)
     if not path.is_file():
         existing = sorted(found.relative_to(folder).as_posix() for found in folder.glob("*/*.json"))
         raise _CatalogJobUnavailable(
@@ -745,6 +748,7 @@ def make_config(
     router_replay: bool | None = None,
     rollout_batch_size: int | None = None,
     catalog_dir: str | os.PathLike | None = None,
+    variant: str | None = None,
 ) -> dict[str, Any]:
     """Build a create-job body from the model catalog or from explicit files.
 
@@ -753,7 +757,10 @@ def make_config(
     ``b200`` or ``b300``) and ``lora``, which select
     ``model-catalog/models/<slug>/<context>/<hw>-training-{lora,full}.json`` and
     ``<hw>-inference-{lora,full}.json``. Or pass explicit ``training_config``
-    and ``inference_config`` paths instead.
+    and ``inference_config`` paths instead. ``variant`` (``"generator"``)
+    selects ``<hw>-<kind>-<variant>-{lora,full}.json`` instead, the files of
+    another part of the model (its generation tower); ``None`` keeps the
+    default files.
 
     It returns the training job by default, the inference job with
     ``inference=True``, and with ``rl=True`` one job holding the training and
@@ -795,7 +802,7 @@ def make_config(
     explicit = training_config is not None or inference_config is not None
     info: dict[str, Any] | None = None
     if explicit:
-        if model is not None or context is not None or hardware is not None or lora:
+        if model is not None or context is not None or hardware is not None or lora or variant is not None:
             raise ValueError(
                 "pick catalog files with model, context, hardware and lora, or pass "
                 "training_config and inference_config paths, not both"
@@ -820,11 +827,11 @@ def make_config(
         folder, info = load_catalog_model(model, catalog_dir)
         training_body = inference_body = None
         if not inference:
-            path = _catalog_job_file(model, folder, context, hardware, "training", lora)
+            path = _catalog_job_file(model, folder, context, hardware, "training", lora, variant)
             training_body = load_job_body(str(path))
             training_label = path.relative_to(folder.parent).as_posix()
         if inference or rl:
-            path = _catalog_job_file(model, folder, context, hardware, "inference", lora)
+            path = _catalog_job_file(model, folder, context, hardware, "inference", lora, variant)
             inference_body = load_job_body(str(path))
             inference_label = path.relative_to(folder.parent).as_posix()
 

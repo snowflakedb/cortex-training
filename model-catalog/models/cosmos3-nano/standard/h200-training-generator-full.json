@@ -1,0 +1,46 @@
+{
+  "hardware": "H200",
+  "sub_job_configs": [
+    {
+      "job_type": "training",
+      "model_name": "nvidia/Cosmos3-Nano",
+      "dtype": "bfloat16",
+      "seed": 42,
+      "training_config": {
+        "n_gpus": 8,
+        "max_seq_len": 45056,
+        "train_batch_size": 16,
+        "gradient_clipping": 0.1,
+        "model_provider": "cosmos3_generator",
+        "attn_implementation": "sdpa",
+        "activation_checkpointing": false,
+        "cosmos3_generator": {
+          "trainable_keys": [
+            "moe_gen",
+            "time_embedder",
+            "vae2llm",
+            "llm2vae"
+          ]
+        },
+        "optimizer": {
+          "name": "AdamW",
+          "lr": 0.0001,
+          "weight_decay": 0.0,
+          "betas": [
+            0.9,
+            0.95
+          ],
+          "eps": 1e-06
+        },
+        "ds_config": {
+          "zero_optimization": {
+            "stage": 2
+          },
+          "bf16": {
+            "enabled": true
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1457,11 +1457,17 @@ def plan_vllm_gpu_memory_utilization(
 # model-catalog/models/<slug>/ holds one model: model.json, and job files
 # named <hw>-<kind>-<mode>.json under standard/ and long/. A file's existence
 # is the claim that the model supports that configuration on that hardware.
+# A <hw>-<kind>-<variant>-<mode>.json file is a job for another part of the
+# model (CATALOG_VARIANTS: "generator", the generation tower of a model that
+# has one); only the recipe for that part reads it, so make_config never
+# picks it.
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CATALOG_KINDS = ("training", "inference")
 CATALOG_MODES = ("lora", "full")
-CATALOG_FILE_PATTERN = re.compile(r"^(h200|b200|b300)-(training|inference)-(lora|full)\.json$")
+CATALOG_VARIANTS = ("generator",)
+# Groups: hardware, kind, variant (None for the model's default job), mode.
+CATALOG_FILE_PATTERN = re.compile(r"^(h200|b200|b300)-(training|inference)-(?:(generator)-)?(lora|full)\.json$")
 # The sub-job each catalog file kind holds, and its config block.
 CATALOG_JOB_TYPES = {"training": "training", "inference": "sampling"}
 CATALOG_CONFIG_KEYS = {"training": "training_config", "inference": "inference_config"}
@@ -1794,13 +1800,15 @@ def build_job(
     debug_image_tag: str | None = None,
     source_checkpoint: Mapping[str, str] | None = None,
     catalog_dir: str | os.PathLike | None = None,
+    variant: str | None = None,
 ) -> dict[str, Any]:
     """The create-job body an example submits: ``kind`` is training, inference or rl.
 
     The job is built in three layers, each overriding the one before it:
 
     1. The model catalog file for ``model``, ``context``, ``hardware`` and
-       ``lora`` (for ``rl``, the training and inference files combined).
+       ``lora`` (for ``rl``, the training and inference files combined), or,
+       with ``variant`` (``"generator"``), that variant's file.
     2. ``overrides.json`` in ``example_dir``, when that file exists, then
        ``overrides`` (JSON files or dicts) in order.
     3. The command-line settings ``lr``, ``train_batch_size`` and
@@ -1869,6 +1877,7 @@ def build_job(
             overrides=layers,
             rollout_batch_size=rollout_batch_size if kind == "rl" else None,
             catalog_dir=catalog_dir,
+            variant=variant,
         )
         # The catalog files are valid on their own, but an override can change
         # n_gpus without the model's sp_size/ep_size (DARE's 8 GPUs on a 16-GPU

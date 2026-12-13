@@ -74,7 +74,7 @@
       "description": "One entry for each job file of the model: the date of its last successful live run, or null.",
       "type": "object",
       "propertyNames": {
-        "pattern": "^(standard|long)/(h200|b200|b300)-(training|inference)-(lora|full)$"
+        "pattern": "^(standard|long)/(h200|b200|b300)-(training|inference)-(generator-)?(lora|full)$"
       },
       "additionalProperties": {
         "oneOf": [
