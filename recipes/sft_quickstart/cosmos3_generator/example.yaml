@@ -1,0 +1,12 @@
+id: cosmos3-generator-sft
+title: Cosmos3-Nano video and image generation, LoRA and full fine-tuning of the generation tower
+status: experimental
+task: sft
+methods:
+  - lora
+  - full-parameter
+datasets:
+  - nvidia/Cosmos-Reason1-RL-Dataset (robovqa)
+precision:
+  - bfloat16
+last_validated: null

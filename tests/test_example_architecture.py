@@ -30,6 +30,7 @@ EXAMPLE_FOLDERS = (
     "sft_quickstart/dare",
     "sft_quickstart/captain",
     "sft_quickstart/cosmos3",
+    "sft_quickstart/cosmos3_generator",
     "rl_quickstart/math_grpo",
     "rl_quickstart/geometry_grpo",
     "rl_quickstart/media_grpo",

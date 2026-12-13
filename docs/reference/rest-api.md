@@ -3646,6 +3646,49 @@ which together decide which rows pack into a call. To fix it, lower `sp_size`
 (`sp_size` 1 never splits), or change `max_tokens_per_mb` or the rows' lengths
 so each item's tokens sit inside one window.
 
+### 10.7 Generation batches (flow matching)
+
+A forward/backward batch whose `processing.loss_fn` is `"flow_matching"` is a
+generation batch: it trains a model's video and image generation tower, on a
+training sub-job with `model_provider` `cosmos3_generator`. Its rows are
+captions and the media each caption should generate, and it has its own leaves,
+never the media inputs of [section 10.6](#106-media-in-training-batches):
+
+| Leaf | Shape and type | Meaning |
+|---|---|---|
+| `input_ids` | `[rows, tokens]` integer | Each row's framed caption token ids (see below), right-padded |
+| `attention_mask` | `[rows, tokens]` integer | 1 on each row's caption tokens, 0 on padding; every row has at least one caption token |
+| `target_video_bytes` | list of 1-D `uint8` tensors | The target videos (MP4), one per video row, in row order |
+| `target_video_row` | `[videos]` integer | Each target video's row |
+| `target_image_bytes` | list of 1-D `uint8` tensors | The target images (PNG or JPEG), one per image row, in row order |
+| `target_image_row` | `[images]` integer | Each target image's row |
+| `num_cond_frames` | `[rows]` integer | Latent frames at the start of a row's target given as clean conditioning: 0 generates from the caption alone, 1 continues from the first frame (image-to-video), 2 from the first two (video-to-video); 0 for an image |
+| `is_image` | `[rows]` bool | Whether a row's target is an image |
+| `fps` | `[rows]` float | The rate a video row's frames are taken at, in frames per second: the video's own rate; 0 for an image. The server refuses only a negative rate; the SFT recipe caps it at 30 (NVIDIA's `max_30fps`) |
+
+Each row's caption is framed as a chat turn: the model's chat template
+rendered with the caption as the only, user, message (no system message) and
+the assistant's generation prompt. For a Qwen chat template that is
+`<|im_start|>user\n{caption}<|im_end|>\n<|im_start|>assistant\n`. A dropped
+caption (unconditional generation) is the same framing around an empty caption,
+never zero tokens. The server appends `<|im_end|>` and `<|vision_start|>` after
+the framed caption and adds nothing else.
+
+Each row has exactly one target, a video or an image. The server encodes the
+target media to latents at the training resolution and draws each row's noise
+level and noise. The table lists the leaves a client sends; the server also
+accepts `latents` (per-row latents instead of the target leaves, never both),
+`sigmas` with `noise` (the draws), or a `seed` to draw them from (with neither,
+it draws from the job's training seed). A generation batch carries no labels.
+`cortex_training.client.encoded_media_items` builds a `*_bytes` leaf.
+
+The loss's `processing.config` holds `resolution` (`"256"`, `"480"` or
+`"720"`), the resolution the server encodes the targets at, and the loss's
+scales: `loss_scale`, `image_loss_scale` and `normalize_by_active`. The server
+takes `resolution` out of the config before it builds the loss, which accepts
+only the three scales. A generation batch sets no `media_processing`, which stays the sampling engine's
+settings of section 10.6.
+
 ---
 
 ## 11. Result summary

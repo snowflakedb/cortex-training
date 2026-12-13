@@ -11,6 +11,7 @@ type on the command line instead of writing a job file.
 | [DPO](dpo_quickstart/README.md) | Direct Preference Optimization with a custom loss (chosen/rejected pairs) | UltraFeedback, a built-in smoke set |
 | [DARE-Bench agent SFT](sft_quickstart/dare/README.md) | Full-parameter multi-turn tool SFT + agent eval | DARE-Bench |
 | [Cosmos3-Nano SFT on image and video](sft_quickstart/cosmos3/README.md) | LoRA or full-parameter SFT of a vision-language model on image and video rows, the media expanded by the job's sampler | Cosmos-Reason1 RoboVQA |
+| [Cosmos3-Nano generation SFT](sft_quickstart/cosmos3_generator/README.md) (experimental) | LoRA or full fine-tuning of a video and image generation tower with the flow-matching loss | Cosmos-Reason1 RoboVQA clips, or your own captioned media |
 | [CaPtain robot-agent SFT](sft_quickstart/captain/README.md) (experimental) | Full-parameter multimodal SFT, many images per row | CaPtain-SFT-Data (LIBERO agent trajectories, visual QA) |
 | [Math GRPO](rl_quickstart/README.md) | Reinforcement learning | Hendrycks MATH, MATH-500 |
 | [Geometry3K GRPO](rl_quickstart/geometry_grpo/README.md) | Reinforcement learning on image prompts (experimental) | Geometry3K diagram problems |
@@ -32,7 +33,7 @@ recipes/
 ├── utils.py                 # make_config, build_job and shared helpers
 ├── robovqa.py               # RoboVQA image and video rows (Cosmos-Reason1 RL dataset)
 ├── logging.py               # metrics logging
-├── sft_quickstart/          # runner.py (shared loop), overrides.json, conversational/, dare/, captain/, cosmos3/
+├── sft_quickstart/          # runner.py (shared loop), overrides.json, conversational/, dare/, captain/, cosmos3/, cosmos3_generator/
 ├── rl_quickstart/           # runner.py (shared loop), overrides.json, math_grpo/, geometry_grpo/, media_grpo/, configs/ (generated)
 ├── distillation/            # runner.py (shared loop), episodes.py, overrides.json, on_policy/, tasks/, configs/ (generated)
 ├── inference/               # serve.py, generate.py, evaluate.py, overrides.json

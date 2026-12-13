@@ -11,7 +11,10 @@ bundled data. It runs on the shared loop in `runner.py`.
 tool-calling traces, [CaPtain robot-agent SFT](captain/README.md) for
 multimodal rows with many images each, and [Cosmos3-Nano on image and
 video](cosmos3/README.md) for rows whose image or video the job's sampler
-expands (a task's `media_example()` hook).
+expands (a task's `media_example()` hook). [Cosmos3-Nano generation
+SFT](cosmos3_generator/README.md) trains the model's video and image
+generation tower on caption and media rows (a task's `generation_example()`
+hook).
 
 ## Run
 
