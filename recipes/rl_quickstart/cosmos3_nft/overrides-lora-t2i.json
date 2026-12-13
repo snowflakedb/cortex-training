@@ -1,0 +1,17 @@
+{
+  "_comment": "The text-to-image entry's (train_t2i) optimizer, applied after overrides-lora.json: AdamW lr 3e-4 with betas (0.9, 0.95), as NVIDIA's public text-to-image DiffusionNFT recipe trains; eps, weight decay, clipping, the adapter and the sampling sub-job stay as overrides-lora.json sets them.",
+  "sub_job_configs": [
+    {
+      "job_type": "training",
+      "training_config": {
+        "optimizer": {
+          "name": "AdamW",
+          "lr": 0.0003,
+          "betas": [0.9, 0.95],
+          "eps": 1e-08,
+          "weight_decay": 0.0
+        }
+      }
+    }
+  ]
+}

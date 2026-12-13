@@ -1,5 +1,5 @@
-id: cosmos3-nft-t2v
-title: Text-to-video DiffusionNFT on Cosmos3-Nano
+id: cosmos3-nft-t2v-t2i
+title: Text-to-video and text-to-image DiffusionNFT on Cosmos3-Nano
 status: runnable
 task: rl
 methods:
