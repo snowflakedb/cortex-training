@@ -191,7 +191,8 @@ cortex-training model-deployment drop sf-ct-DEPLOYMENT_UUID
 ```
 
 `drop` by ID is safe to retry, and also ends a deployment that already failed or
-terminated.
+terminated. Some older failed or terminated deployments can't be ended; they hold
+no GPUs, so `drop` reports `"dropped": false` with their status.
 
 ## Reference
 

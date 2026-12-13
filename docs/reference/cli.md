@@ -1426,7 +1426,7 @@ show up there, so its name still looks free. An `EVALUATION` deployment with a
 checkpoint source still serves the checkpoint directly; `--register` makes it
 register first too. `--model` and `--version` are refused, also by
 `--dry-run`, when nothing is registered: an `EVALUATION` checkpoint source
-without `--register`, or a `registry_model` or `base_model` source.
+without `--register`, or a `registry_model`, `base_model`, or `external` source.
 
 Some refusals come only after the registration, because `create` can't check
 them first. The error names the registered version but doesn't suggest

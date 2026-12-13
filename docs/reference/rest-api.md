@@ -4181,7 +4181,7 @@ version of this checkpoint exists. The server does
 not register implicitly. `model` and `version` name the version a checkpoint is
 registered as, so they are refused, before any request, when nothing is
 registered: for an `EVALUATION` checkpoint source without `register`, and for
-a `registry_model` or `base_model` source. `create --dry-run` refuses them the
+a `registry_model`, `base_model`, or `external` source. `create --dry-run` refuses them the
 same way, and also refuses `--register` without a `checkpoint` source and
 `--gateway` for an `EVALUATION` deployment. A dry run doesn't look the gateway
 up, since it sends no request.
