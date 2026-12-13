@@ -882,8 +882,8 @@ def unreadable_job_client() -> CortexTrainingClient:
     return instance
 
 
-def test_drop_sends_the_delete_when_the_job_is_not_found_and_reports_it_dropped():
-    """A DELETE that succeeds after the job read's 404 still counts as dropped."""
+def test_drop_of_an_unreadable_job_reports_the_accepted_delete_as_dropped():
+    """The DELETE is sent without reading the job, so a role that can't see the job can still drop it."""
     instance = unreadable_job_client()
     instance._session.delete.return_value = http_response(200, None)
 

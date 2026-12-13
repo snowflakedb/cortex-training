@@ -5578,10 +5578,11 @@ class CortexTrainingClient:
         Dropping by ID is safe to retry: a deployment that's already `DROPPING` or `DROPPED` is
         reported as dropped. Dropping by name isn't: once the deployment is dropped, its name
         is free, so a second drop by name reports that it wasn't found. A deployment is dropped
-        in any status, including `FAILED` and `TERMINATED`. A `FAILED` or `TERMINATED`
-        EVALUATION deployment that the service can't end, which only an older deployment can
-        be, holds no GPUs, so the call returns `{"dropped": False, "status": ...}` instead of
-        raising an error. It's reported as dropped only when the service accepts the drop.
+        in any status, including `FAILED` and `TERMINATED`. The exception is an EVALUATION
+        deployment created before the service began tracking deployments: if it's `FAILED` or
+        `TERMINATED`, it holds no GPUs and can't be dropped, so the call returns
+        `{"dropped": False, "status": ...}` instead of raising an error. It's reported as
+        dropped only when the service accepts the drop.
 
         A `PRODUCTION` deployment can also be named by its name, such as `SUPPORT_BOT`. The
         service then finds it through its MODEL DEPLOYMENT, so a role that owns the MODEL
@@ -5640,25 +5641,24 @@ class CortexTrainingClient:
         # The route answers 404 alike for a deployment that's gone, one the role can't
         # see or doesn't own, and one created before the service recorded which jobs are
         # deployments. Only the last is still an EVALUATION job; job cancel ends it.
-        scope = f"{self.database}.{self.schema}"
         try:
             job = self._get_model_deployment_job(job_id)
         except requests.HTTPError as exc:
             if not _is_job_not_found_response(exc.response):
                 raise
-            raise RuntimeError(
-                f"model deployment {deployment_id} was not found in {scope}, or the current "
-                "role can't see it. If the current role owns its MODEL DEPLOYMENT, drop the "
-                "deployment by its name instead"
+            raise self._deployment_not_found(
+                deployment_id,
+                "or the current role can't see it. If the current role owns its MODEL "
+                "DEPLOYMENT, drop the deployment by its name instead",
             ) from exc
         sub_job = _model_deployment_sub_job(job) or {}
         if (sub_job.get(WIRE_INFERENCE_CONFIG) or {}).get(
             WIRE_DEPLOYMENT_CLASS
         ) == PRODUCTION_DEPLOYMENT_CLASS:
-            raise RuntimeError(
-                f"model deployment {deployment_id} was not found in {scope}, or the current "
-                "role does not own it: dropping a PRODUCTION deployment needs OWNERSHIP of its "
-                "MODEL DEPLOYMENT"
+            raise self._deployment_not_found(
+                deployment_id,
+                "or the current role does not own it: dropping a PRODUCTION deployment needs "
+                "OWNERSHIP of its MODEL DEPLOYMENT",
             )
         status = _model_deployment_status(job)
         if status in {DEPLOYMENT_STATUS_FAILED, DEPLOYMENT_STATUS_TERMINATED}:
@@ -5667,10 +5667,17 @@ class CortexTrainingClient:
             self.cancel_job(job_id)
         return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: True}
 
+    def _deployment_not_found(self, deployment_id: str, detail: str) -> RuntimeError:
+        """The error for a deployment the service doesn't find; ``detail`` follows "was not found in DB.SCHEMA,"."""
+        return RuntimeError(
+            f"model deployment {deployment_id} was not found in "
+            f"{self.database}.{self.schema}, {detail}"
+        )
+
     def _delete_deployment(self, deployment_id: str, *, not_found: str) -> dict[str, Any]:
         """End a deployment, named by its ID or its name, through the deployments route.
 
-        ``not_found`` ends the error for a 404, after "was not found in DB.SCHEMA,".
+        ``not_found`` is the ``detail`` of the error for a 404 (see ``_deployment_not_found``).
 
         Returns:
             The drop result, with dropped true.
@@ -5685,10 +5692,7 @@ class CortexTrainingClient:
         except requests.HTTPError as exc:
             if getattr(exc.response, "status_code", None) != 404:
                 raise
-            raise RuntimeError(
-                f"model deployment {deployment_id} was not found in "
-                f"{self.database}.{self.schema}, {not_found}"
-            ) from exc
+            raise self._deployment_not_found(deployment_id, not_found) from exc
         return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: True}
 
     def iter_jobs(
