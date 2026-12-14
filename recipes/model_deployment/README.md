@@ -1,7 +1,7 @@
 # Deploy a Model and Stream Chat Completions
 
-Deploy a base model or a weights-only training checkpoint as an
-OpenAI-compatible endpoint, then stream a chat completion from it token by
+Deploy a base model, a weights-only training checkpoint, or weights imported
+from a stage as an OpenAI-compatible endpoint, then stream a chat completion from it token by
 token. The example uses `cortex-training model-deployment` through the Python
 client and is the runnable counterpart of the
 [model deployment guide](../../docs/guides/inference/deploy-model.md).
@@ -66,6 +66,16 @@ python -m recipes.model_deployment.deploy \
 
 The checkpoint must come from a completed `save` whose type is `weights-only`.
 A checkpoint spec names no model; the client reads it from the training job.
+
+From weights trained elsewhere, upload them to a stage as described in
+[Start a Job From Your Own Weights](../../docs/guides/training/external-weights.md),
+copy `configs/external.json`, fill in `model` (the base model the weights
+were trained from) and `stage_path`, and pass it as `spec=`:
+
+```bash
+python -m recipes.model_deployment.deploy \
+  spec=/path/to/external.json
+```
 
 ## Expected output
 
