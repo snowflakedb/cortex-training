@@ -5,8 +5,9 @@ Each model folder holds a model.json and job files named
 ``<hw>-<kind>-<mode>.json`` under ``standard/`` and ``long/``. For every model
 folder this checks that:
 
-- file names match ``{h200,b200,b300}-{training,inference}-{lora,full}.json``,
-  and each file is a valid job definition;
+- file names match ``{h200,b200,b300}-{training,inference}-{lora,full}.json``
+  (or ``<hw>-<kind>-generator-<mode>.json``, a job for the model's generation
+  tower), and each file is a valid job definition;
 - the folder slug derives from the model ID in model.json, and no two models
   share a slug or ID;
 - each sub-job's model name matches model.json, the job ``hardware`` matches the
@@ -83,13 +84,15 @@ def examples_utils():
 
 @dataclass(frozen=True)
 class CatalogFile:
-    """One job file of a model: ``<context>/<hw>-<kind>-<mode>.json``."""
+    """One job file of a model: ``<context>/<hw>-<kind>-<mode>.json``, or ``<hw>-<kind>-<variant>-<mode>.json``."""
 
     path: Path
     context: str
     hardware: str
     kind: str
     mode: str
+    # None for the model's default job; "generator" for a job of its generation tower.
+    variant: str | None = None
 
     @property
     def key(self) -> str:
@@ -142,11 +145,15 @@ def _scan_model_folder(folder: Path, catalog_dir: Path, errors: list[str]) -> Ca
             if match is None or not path.is_file():
                 errors.append(
                     f"{_relative(path, catalog_dir)}: file names must match "
-                    "{h200,b200,b300}-{training,inference}-{lora,full}.json"
+                    f"{{{','.join(utils.CATALOG_HARDWARE)}}}-{{{','.join(utils.CATALOG_KINDS)}}}-"
+                    f"{{{','.join(utils.CATALOG_MODES)}}}.json, or with a variant "
+                    f"({', '.join(utils.CATALOG_VARIANTS)}) before the mode: "
+                    f"{{{','.join(utils.CATALOG_HARDWARE)}}}-{{{','.join(utils.CATALOG_KINDS)}}}-"
+                    f"{{{','.join(utils.CATALOG_VARIANTS)}}}-{{{','.join(utils.CATALOG_MODES)}}}.json"
                 )
                 continue
-            hardware, kind, mode = match.groups()
-            model.files.append(CatalogFile(path, entry.name, hardware, kind, mode))
+            hardware, kind, variant, mode = match.groups()
+            model.files.append(CatalogFile(path, entry.name, hardware, kind, mode, variant))
     path = folder / MODEL_FILE
     if not path.is_file():
         errors.append(f"{_relative(path, catalog_dir)}: missing")
@@ -397,6 +404,8 @@ def _rl_errors(model_id: str, files: list[CatalogFile], catalog_dir: Path) -> tu
     """Build every RL job the model's files allow with make_config and check it."""
     utils = examples_utils()
     kinds: dict[tuple[str, str, str], set[str]] = {}
+    # make_config reads only the default files; a variant's files build no RL job.
+    files = [catalog_file for catalog_file in files if catalog_file.variant is None]
     for catalog_file in files:
         kinds.setdefault((catalog_file.context, catalog_file.hardware, catalog_file.mode), set()).add(catalog_file.kind)
     errors = []

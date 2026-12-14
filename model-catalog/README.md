@@ -11,8 +11,8 @@ files unless you pass your own job file; see
 model-catalog/
 ├── models/<slug>/                 # one folder per model
 │   ├── model.json                 # model ID, license, architecture, validation dates
-│   ├── standard/<hw>-<kind>-<mode>.json   # the model's smaller max_seq_len tier
-│   └── long/<hw>-<kind>-<mode>.json       # the model's larger max_seq_len tier
+│   ├── standard/<hw>-<kind>[-<variant>]-<mode>.json   # the model's smaller max_seq_len tier
+│   └── long/<hw>-<kind>[-<variant>]-<mode>.json       # the model's larger max_seq_len tier
 ├── rl-pairings.json               # pairings the lifecycle sweep runs (see RL pairings)
 ├── schema.json                    # schema for model.json
 ├── validate_catalog.py
@@ -28,6 +28,15 @@ model-catalog/
 - `<kind>` is `training` (one training sub-job) or `inference` (one sampling
   sub-job).
 - `<mode>` is `lora` (the file has a `peft_config`) or `full`.
+- `<variant>`, when present, is `generator`: a job of another part of the model
+  than its default job. Cosmos3 Nano's `h200-training-generator-lora.json` and
+  `h200-training-generator-full.json` train its video and image generation tower
+  (`model_provider` `cosmos3_generator`) instead of the reasoner. The
+  validator's file checks (name, `hardware`, `model_name`, LoRA mode, dry run,
+  GPU counts, `last_validated`) read a variant's files like any other; the RL
+  pair check reads only the default files, so a variant's files build no RL job
+  there. An example asks for a variant's files with
+  `build_job(..., variant="generator")` or `make_config(..., variant="generator")`.
 
 Each file is a complete create-job body (see the
 [create-job schema](../docs/reference/rest-api.md#8-create-job-schemas)), and its
@@ -49,7 +58,8 @@ and mode.
 1. Add or change job files in the model's folder. For a new model, add a
    folder with a `model.json`. No example code changes.
 2. In `model.json`, set the file's entry in the `last_validated` map to `null`
-   until a live smoke test (below) passes, then to the test date.
+   until a live smoke test (below) passes, then to the test date. A variant's
+   file gets its date from a smoke test with `--variant` (below).
 3. Keep [`docs/_data/models.yaml`](../docs/_data/models.yaml) (its header
    explains each field) and the table in
    [model compatibility](../docs/reference/model-compatibility.md) in sync.
@@ -83,11 +93,21 @@ python model-catalog/smoke_test_catalog.py --model-id Qwen/Qwen3.8-27B --context
 
 `--job` is `<kind>-<mode>` (`training-lora`, `inference-full`, ...), or
 `rl-lora` / `rl-full` for the composed RL job. You can repeat it. `--context`
-defaults to `standard`, and `--hardware` to `h200`.
+defaults to `standard`, and `--hardware` to `h200`. `--variant generator` tests
+the variant's files instead (`--job training-lora --variant generator` is
+`h200-training-generator-lora.json`):
+
+```bash
+python model-catalog/smoke_test_catalog.py --model-id nvidia/Cosmos3-Nano \
+  --job training-lora --variant generator
+```
 
 To run a job live, add `--submit`. The job runs a minimal probe once it's
 running, and is cancelled afterwards, even if a probe fails. The probe is one
-generate for inference, one forward-backward for training, and both for RL. The
+generate for inference, one forward-backward for training, and both for RL. A
+generator job's probes are a two-step 256x256 image generate and a
+flow-matching forward-backward on 256x256 PNG targets, and the full-context
+flags do not apply to it. The
 PAT is read only from the environment, so it stays out of shell history:
 
 ```bash

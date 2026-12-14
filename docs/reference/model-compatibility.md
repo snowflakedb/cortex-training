@@ -96,7 +96,13 @@ prompts with its own tokenizer.
   media); its checkpoints and weight syncs still carry every weight. The
   full-parameter training file trains at `1e-6`, the rate of NVIDIA's
   Cosmos3-Nano reasoner full-SFT config. The checkpoint's own LoRA defaults name
-  modules of its generation tower, which the reasoner does not load.
+  modules of its generation tower, which the reasoner does not load. Its
+  generator files (`h200-training-generator-lora.json` and
+  `h200-training-generator-full.json`, model provider `cosmos3_generator`) train
+  the video and image generation tower instead, on flow-matching generation
+  batches only: LoRA on the tower's attention and MLP projections, or a full
+  fine-tune of the tower with the reasoner frozen. Examples ask for them with
+  `variant="generator"`; see the [model catalog](../../model-catalog/README.md#layout).
 - **Gemma 4 31B:** both training tiers use SDPA. Full-attention layers have head
   dimension 512, which FlashAttention 3 rejects. Gemma 3 and MedGemma keep
   FlashAttention 3; every one of their layers is 256.

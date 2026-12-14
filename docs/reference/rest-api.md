@@ -3045,7 +3045,9 @@ sub-job that serves it as the speculator ([section 8.3](#83-inferenceconfig)).
 #### Training a draft
 
 `extra_training["model_provider"]` accepts `huggingface`, `arctic` ([section
-8.2](#82-trainingconfig) explains its spelling), and `dflash2`. With `dflash2`,
+8.2](#82-trainingconfig) explains its spelling), `dflash2`, and
+`cosmos3_generator` (a generation tower's training, see [section
+10.7](#107-generation-batches-flow-matching)). With `dflash2`,
 `model_name` is the frozen target, and the draft is configured by
 `extra_training["dflash2"]`.
 
@@ -3645,6 +3647,150 @@ straddle a window boundary fails the request with error type
 which together decide which rows pack into a call. To fix it, lower `sp_size`
 (`sp_size` 1 never splits), or change `max_tokens_per_mb` or the rows' lengths
 so each item's tokens sit inside one window.
+
+### 10.7 Generation batches (flow matching)
+
+A forward/backward batch whose `processing.loss_fn` is `"flow_matching"` is a
+generation batch: it trains a model's video and image generation tower, on a
+training sub-job with `model_provider` `cosmos3_generator`. Its rows are
+captions and the media each caption should generate, and it has its own leaves,
+never the media inputs of [section 10.6](#106-media-in-training-batches):
+
+| Leaf | Shape and type | Meaning |
+|---|---|---|
+| `input_ids` | `[rows, tokens]` integer | Each row's framed caption token ids (see below), right-padded |
+| `attention_mask` | `[rows, tokens]` integer | 1 on each row's caption tokens, 0 on padding; every row has at least one caption token |
+| `target_video_bytes` | list of 1-D `uint8` tensors | The target videos (MP4), one per video row, in row order |
+| `target_video_row` | `[videos]` integer | Each target video's row |
+| `target_image_bytes` | list of 1-D `uint8` tensors | The target images (PNG or JPEG), one per image row, in row order |
+| `target_image_row` | `[images]` integer | Each target image's row |
+| `num_cond_frames` | `[rows]` integer | Latent frames at the start of a row's target given as clean conditioning: 0 generates from the caption alone, 1 continues from the first frame (image-to-video), 2 from the first two (video-to-video); 0 for an image |
+| `is_image` | `[rows]` bool | Whether a row's target is an image |
+| `fps` | `[rows]` float | Optional. The rate a video row's frames are taken at, in frames per second: the video's own rate; 0 for an image. A row with 0, or a batch without the leaf, is trained with no frame rate. The server refuses only a negative or non-finite rate; the SFT recipe caps it at 30 (NVIDIA's `max_30fps`) |
+
+Each row's caption is framed as a chat turn: the model's chat template
+rendered with the caption as the only, user, message (no system message) and
+the assistant's generation prompt. For a Qwen chat template that is
+`<|im_start|>user\n{caption}<|im_end|>\n<|im_start|>assistant\n`. A dropped
+caption (unconditional generation) is the same framing around an empty caption,
+never zero tokens. The server appends `<|im_end|>` and `<|vision_start|>` after
+the framed caption and adds nothing else.
+
+Each row has exactly one target, a video or an image. The server encodes the
+target media to latents at the training resolution and draws each row's noise
+level and noise. The table lists the leaves a client sends; the server also
+accepts `latents` (per-row latents instead of the target leaves, never both),
+`sigmas` with `noise` (the draws), or a `seed` to draw them from (with neither,
+it draws from the job's training seed). A generation batch carries no labels.
+`cortex_training.client.encoded_media_items` builds a `*_bytes` leaf.
+
+The loss's `processing.config` holds `resolution` (`"256"`, `"480"` or
+`"720"`), the resolution the server encodes the targets at, and the loss's
+scales: `loss_scale`, `image_loss_scale` and `normalize_by_active`. The server
+takes `resolution` out of the config before it builds the loss, which accepts
+only the three scales. A generation batch sets no `media_processing`, which stays the sampling engine's
+settings of section 10.6.
+
+#### The training sub-job
+
+A generation batch trains only on a training sub-job with
+`extra_training["model_provider"] = "cosmos3_generator"` (the sub-job's
+`training_config.model_provider`), and such a job trains only on generation
+batches: a forward/backward with another `processing.loss_fn`, or with no
+`processing` (the plain fine-tuning path), fails with error type
+`invalid_argument`. Its options are `extra_training["cosmos3_generator"]`
+(the sub-job's `training_config.cosmos3_generator`), an object with one key;
+any other key is refused, and so is the object on a job of another provider:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `trainable_keys` | none (every parameter trains) | A non-empty list of non-empty strings: only the parameters whose name contains one of them train, the rest are frozen. `["moe_gen", "time_embedder", "vae2llm", "llm2vae"]` is a full fine-tune of the generation tower with the reasoner frozen. A key that matches no parameter fails the job when its model loads. Not with `peft_config`, which trains only its adapter |
+
+The create request is refused, before any model loads, when the job sets
+`sp_size` or `ep_size` above 1 (data parallelism only),
+`activation_checkpointing` (under any of its names) to anything but `false`
+(it defaults to `false` for this provider, so leaving it unset is valid),
+`fp32_parity` or `fp32_residual` (also as `model_options.numerics.fp32_parity`
+or `fp32_residual`),
+`text_config_overrides`, or `trainable_keys` with `peft_config`; when it sets
+a model patch other than `peft_config`, the only one the generator applies:
+`use_liger` to `true`, `compile`, `tiled_mlp_token_chunk_size`,
+`fused_lm_head_token_chunk_size`, `fp32_lm_head` to `true`, or
+`ac_config.offload_config.enabled` to `true` (also through `model_options`:
+`liger`, `compile.fullgraph`, `tiled_mlp.token_chunk_size`,
+`lm_head.token_chunk_size`, `lm_head.fp32`, `checkpointing.offload`); or when
+the sub-job's `dtype` is `float16` or `fp16` (it trains in `bfloat16` or
+`float32`). Leaving these unset is valid.
+
+#### Every leaf the server reads
+
+Besides the leaves in the table above, a generation batch may send:
+
+| Leaf | Shape and type | Meaning |
+|---|---|---|
+| `latents` | one `[C, T, H, W]` floating-point tensor per row, or one `[rows, C, T, H, W]` tensor | Each row's target already encoded (`T` is 1 for an image), instead of the target leaves; never both. Every entry finite and non-empty, every row with the same channel count |
+| `sigmas` | `[rows]` float | Each row's noise level, in [0, 1]; only with `noise` |
+| `noise` | one tensor per row, shaped like the row's latents | Each row's noise, finite floating point; only with `sigmas` |
+| `seed` | int in [0, 2**63) | Draws every row's noise level and noise from this seed; not with `sigmas` and `noise` |
+
+A batch that sends none of `sigmas`, `noise` and `seed` is drawn from the job's
+training seed and its count of accepted batches of that loss since the job
+started or last loaded a checkpoint (a resumed job draws under the loaded
+step, so it does not redraw the noise its checkpoint trained on). The leaves
+may also be sent in the request `context`, but not both ways; any other
+context key is refused.
+
+Limits on the target leaves:
+
+- each `target_video_bytes` or `target_image_bytes` item is a non-empty 1-D
+  `uint8` tensor of at most 256 MiB (268435456 bytes);
+- a target video is an MP4 with a video stream, no display rotation and at
+  most 253 decoded frames (the server stops decoding past 253 and refuses the
+  clip; send it sampled to at most that many); its frames are cut to the
+  largest `4k + 1`;
+- a target image is a PNG or a JPEG (an MPO JPEG's first picture);
+- the job's checkpoint must hold the VAE (`vae/` in its Diffusers layout) to
+  encode targets.
+
+A batch is refused, with error type `invalid_argument` and a message naming the
+leaf or the row, when it sends a `*_bytes` leaf without its `*_row` leaf or the
+other way round, a `*_row` with a different count from its items or a row
+outside the batch, two targets for one row or none for a row, an `is_image`
+flag that disagrees with the row's target, both `latents` and target leaves,
+`sigmas` without `noise` or the other way round, a `seed` with them, a
+`num_cond_frames` outside [0, T) (at least one noisy latent frame), a
+`resolution` other than the three, an unknown leaf, fewer rows than
+data-parallel ranks, or a job of another provider.
+
+#### Metrics
+
+The result's `metrics` hold the request's values over every data-parallel
+rank, among them
+`flow_matching_per_item_loss` (each row's loss, in row order),
+`flow_matching_loss_sum` and `flow_matching_item_count` (the request's totals),
+and `flow_matching_loss` and `flow_matching_items` (their mean and count).
+
+#### The checkpoint's model directory
+
+A `weights-only` save of a `cosmos3_generator` job keeps the usual checkpoint
+(the Hugging Face weights at the tag root, and a LoRA job's adapter under
+`default/`) and also holds one Diffusers model directory, `<tag>/diffusers/`:
+
+| Path | Content |
+|---|---|
+| `model_index.json` | The source checkpoint's |
+| one folder per component `model_index.json` names (such as `scheduler/`, `text_tokenizer/`, `vae/`) | Copied from the source checkpoint |
+| `transformer/` | The source's `config.json`, and the transformer weights with the trained generation tower in them: a LoRA adapter merged in, or a full fine-tune's tower tensors |
+| `provenance.json` | Which tensors are trained and which are the source's |
+
+A sampling sub-job whose engine is `vllm_omni` started from such a checkpoint
+serves `<tag>/diffusers/` as its model. Whether a job's checkpoints carry the
+directory is decided once, when the job starts: a source checkpoint without the
+Diffusers pipeline, or a LoRA job the merge cannot carry (an adapter module
+outside the generation tower, `target_parameters`, `bias` training, a trained
+parameter outside the adapter), saves without it, as any other job, and the
+job's log says why once. A source checkpoint the job cannot read fails the job
+at start.
 
 ---
 

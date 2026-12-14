@@ -103,7 +103,8 @@ EXPECTED_FILES = {
         "long/h200-training-lora",
     ],
     "zai-org/GLM-5.3-Flash-BF16": _FULL_STANDARD_LONG,
-    "nvidia/Cosmos3-Nano": _TRAINABLE_STANDARD,
+    "nvidia/Cosmos3-Nano": _TRAINABLE_STANDARD
+    + ["standard/h200-training-generator-full", "standard/h200-training-generator-lora"],
 }
 
 
@@ -135,8 +136,8 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 25,
-        "files": 174,
-        "training": 83,
+        "files": 176,
+        "training": 85,
         "inference": 91,
         "rl": 80,
         "distillation": 1,
@@ -284,7 +285,10 @@ def test_validation_dates_match_completed_live_smokes():
 
 def test_files_keep_their_source_sequence_lengths():
     lengths = {
-        (model_id, key.split("/")[0], key.split("-")[1]): _config(_body(model_id, key))["max_seq_len"]
+        # The kind, with a variant's name (training-generator) where the file has one.
+        (model_id, key.split("/")[0], "-".join(key.split("/")[1].split("-")[1:-1])): _config(_body(model_id, key))[
+            "max_seq_len"
+        ]
         for model_id, files in EXPECTED_FILES.items()
         for key in files
     }
@@ -363,6 +367,8 @@ def test_files_keep_their_source_sequence_lengths():
         ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "long", "training"): 262144,
         ("nvidia/Cosmos3-Nano", "standard", "inference"): 65536,
         ("nvidia/Cosmos3-Nano", "standard", "training"): 65536,
+        # NVIDIA's Cosmos3-Nano vision SFT packing budget (max_num_tokens_after_packing).
+        ("nvidia/Cosmos3-Nano", "standard", "training-generator"): 45056,
         ("zai-org/GLM-5.3-Flash", "standard", "inference"): 65536,
         ("zai-org/GLM-5.3-Flash", "standard", "training"): 65536,
         ("zai-org/GLM-5.3-Flash", "long", "inference"): 262144,
@@ -661,7 +667,7 @@ def _catalog_kinds(folder: Path):
     combos: dict[tuple[str, str, str], set[str]] = {}
     for key in _files(folder):
         context, name = key.split("/")
-        hardware, kind, mode = name.split("-")
+        hardware, kind, *_variant, mode = name.split("-")
         combos.setdefault((context, hardware, mode), set()).add(kind)
     return combos, set().union(*combos.values()) if combos else set()
 
@@ -782,6 +788,19 @@ def test_file_names_must_follow_the_hardware_kind_mode_pattern(catalog, name):
     shutil.copy(catalog / "qwen3-8b/standard/h200-training-lora.json", catalog / "qwen3-8b/standard" / name)
 
     _invalid(catalog, r"file names must match \{h200,b200,b300\}-\{training,inference\}-\{lora,full\}\.json")
+
+
+def test_the_file_name_error_lists_the_catalog_variants(catalog):
+    shutil.copy(
+        catalog / "qwen3-8b/standard/h200-training-lora.json",
+        catalog / "qwen3-8b/standard/h200-training-tower-lora.json",
+    )
+
+    _invalid(
+        catalog,
+        r"or with a variant \(generator\) before the mode: "
+        r"\{h200,b200,b300\}-\{training,inference\}-\{generator\}-\{lora,full\}\.json",
+    )
 
 
 def test_contexts_are_standard_and_long_only(catalog):
@@ -1055,6 +1074,83 @@ def test_smoke_request_is_the_catalog_file():
     request = build_catalog_request(CATALOG_DIR, "Qwen/Qwen3.8-27B", "inference-full", context="long")
 
     assert request == _body("Qwen/Qwen3.8-27B", "long/h200-inference-full")
+
+
+@pytest.mark.parametrize("job", ["training-lora", "training-full"])
+def test_smoke_request_with_a_variant_is_the_variant_file(job):
+    request = build_catalog_request(CATALOG_DIR, "nvidia/Cosmos3-Nano", job, variant="generator")
+
+    kind, mode = job.split("-")
+    assert request == _body("nvidia/Cosmos3-Nano", f"standard/h200-{kind}-generator-{mode}")
+    assert request != build_catalog_request(CATALOG_DIR, "nvidia/Cosmos3-Nano", job)
+
+
+def test_smoke_request_refuses_an_unknown_variant():
+    with pytest.raises(ValueError, match="invalid variant: tower; the catalog's variants are: generator"):
+        build_catalog_request(CATALOG_DIR, "nvidia/Cosmos3-Nano", "training-lora", variant="tower")
+
+
+def test_smoke_request_names_a_missing_variant_file():
+    with pytest.raises(ValueError, match="has no standard/h200-training-generator-lora.json"):
+        build_catalog_request(CATALOG_DIR, "Qwen/Qwen3-0.6B", "training-lora", variant="generator")
+
+
+def test_generator_smoke_probes_are_an_image_generate_and_a_flow_matching_batch():
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+    from cortex_training import wire
+
+    class FakeClient:
+        def __init__(self):
+            self.calls = []
+
+        def generate(self, job_id, prompts, sampling_params):
+            self.calls.append(("generate", prompts, sampling_params))
+            return "generate-request"
+
+        def forward_backward(self, job_id, payload):
+            self.calls.append(("forward-backward", payload))
+            return "forward-backward-request"
+
+        def poll_request(self, job_id, request_id):
+            if request_id == "generate-request":
+                return {"results": [{"text": "", "media": [{"type": "image", "format": "png"}]}]}
+            return {"avg_loss": 0.5}
+
+    client = FakeClient()
+    training = build_catalog_request(CATALOG_DIR, "nvidia/Cosmos3-Nano", "training-lora", variant="generator")
+    probes = run_data_plane_probes(client, "job-1", "training-lora", training, variant="generator")
+    probes += run_data_plane_probes(client, "job-1", "inference-lora", {}, variant="generator")
+
+    assert [probe["operation"] for probe in probes] == ["forward-backward", "generate"]
+    (_, payload), (_, prompts, sampling_params) = client.calls
+    assert sampling_params["output_modality"] == "image" and sampling_params["size"] == "256x256"
+    assert prompts == ["a gray square"]
+    frame = wire.loads(payload)
+    rows = training["sub_job_configs"][0]["training_config"]["train_batch_size"]
+    assert frame["processing"]["loss_fn"] == "flow_matching"
+    assert frame["processing"]["config"]["resolution"] == "256"
+    kwargs = frame["kwargs"]
+    assert kwargs["input_ids"].shape[0] == rows
+    assert kwargs["target_image_row"].tolist() == list(range(rows))
+    assert kwargs["is_image"].all()
+    image = bytes(kwargs["target_image_bytes"][0].numpy())
+    assert image.startswith(b"\x89PNG\r\n\x1a\n")
+    import io  # noqa: PLC0415
+
+    image_module = pytest.importorskip("PIL.Image")
+    assert image_module.open(io.BytesIO(image)).size == (256, 256)
+
+
+def test_generator_smoke_probe_refuses_a_text_result():
+    class FakeClient:
+        def generate(self, job_id, prompts, sampling_params):
+            return "generate-request"
+
+        def poll_request(self, job_id, request_id):
+            return {"results": [{"text": "OK"}]}
+
+    with pytest.raises(RuntimeError, match="expected one image"):
+        run_data_plane_probes(FakeClient(), "job-1", "inference-lora", {}, variant="generator")
 
 
 def test_smoke_request_names_the_files_that_exist():

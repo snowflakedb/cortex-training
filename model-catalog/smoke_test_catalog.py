@@ -2,11 +2,17 @@
 """Dry-run or execute a Cortex Training catalog job file as a real job.
 
 The request is the catalog file itself: model-catalog/models/<slug>/<context>/
-<hw>-<kind>-<mode>.json for a training or inference job. An RL job, which has
-no file of its own, is built from the training and inference files with
-make_config(rl=True), but without router replay: the probe runs a plain
-generate and forward-backward and does not perform the replay handshake, so
-replay is left to the RL example's runner and its tests to validate.
+<hw>-<kind>-<mode>.json for a training or inference job, or, with --variant,
+<hw>-<kind>-<variant>-<mode>.json (a job of another part of the model, such as
+its generation tower). An RL job, which has no file of its own, is built from
+the training and inference files with make_config(rl=True), but without router
+replay: the probe runs a plain generate and forward-backward and does not
+perform the replay handshake, so replay is left to the RL example's runner and
+its tests to validate.
+
+A generator job (--variant generator) trains only on generation batches and
+samples images and videos, so its probes are a two-step image generate and a
+flow-matching forward-backward on small PNG targets instead of the text ones.
 """
 
 from __future__ import annotations
@@ -15,7 +21,9 @@ import argparse
 import json
 import math
 import os
+import struct
 import sys
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +40,9 @@ SAMPLING_JOBS = ("inference-lora", "inference-full", "rl-lora", "rl-full")
 CONTEXTS = ("standard", "long")
 HARDWARE = ("h200", "b200", "b300")
 DEBUG_OPTIONS_ENV = "CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS"
+GENERATOR_VARIANT = "generator"
+# The generator probes' item side in pixels and its training resolution (lines).
+GENERATOR_PROBE_SIDE = 256
 
 
 def _model_folder(catalog_dir: Path, model_id: str) -> Path:
@@ -57,8 +68,13 @@ def build_catalog_request(
     *,
     context: str = "standard",
     hardware: str = "h200",
+    variant: str | None = None,
 ) -> dict[str, Any]:
     """Load the CreateJob body of one catalog job file, or build the RL job.
+
+    ``variant`` (``"generator"``) selects the variant's file,
+    ``<hw>-<kind>-<variant>-<mode>.json``, and the variant's files for the RL
+    job; ``None`` keeps the model's default files.
 
     The RL job is built without router replay (``router_replay=False``), even for
     an MoE model whose real jobs enable it. The smoke probe runs a plain
@@ -69,6 +85,9 @@ def build_catalog_request(
     """
     if job not in JOBS:
         raise ValueError(f"invalid job: {job}")
+    variants = examples_utils().CATALOG_VARIANTS
+    if variant is not None and variant not in variants:
+        raise ValueError(f"invalid variant: {variant}; the catalog's variants are: {', '.join(variants)}")
     validate_catalog(catalog_dir)
     folder = _model_folder(catalog_dir, model_id)
     if job.startswith("rl-"):
@@ -80,15 +99,18 @@ def build_catalog_request(
             rl=True,
             router_replay=False,
             catalog_dir=catalog_dir,
+            variant=variant,
         )
-    path = folder / context / f"{hardware}-{job}.json"
+    kind, mode = job.split("-")
+    name = examples_utils().catalog_file_name(hardware, kind, mode == "lora", variant)
+    path = folder / context / name
     if not path.is_file():
         available = sorted(
             str(found.relative_to(folder).with_suffix(""))
             for found in folder.glob("*/*.json")
         )
         raise ValueError(
-            f"{model_id} has no {context}/{hardware}-{job}.json; "
+            f"{model_id} has no {context}/{name}; "
             f"its catalog files are: {', '.join(available)}"
         )
     return json.loads(path.read_text(encoding="utf-8"))
@@ -230,16 +252,90 @@ def build_forward_backward_probe_spec(
     return spec
 
 
+def probe_png(side: int = GENERATOR_PROBE_SIDE) -> bytes:
+    """A ``side`` x ``side`` mid-gray RGB PNG, the generator probe's target image."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    header = struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)
+    pixels = b"".join(b"\x00" + b"\x80" * (3 * side) for _ in range(side))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(pixels))
+        + chunk(b"IEND", b"")
+    )
+
+
+def build_generation_probe_batch(request: dict[str, Any]) -> dict[str, Any]:
+    """A generator job's tokenizer-independent training batch.
+
+    ``train_batch_size`` text-to-image rows, each with the same short caption
+    ids and a :func:`probe_png` target, and the ``flow_matching`` loss at the
+    256-line resolution (the REST reference's generation batches). Returns ``{"kwargs", "processing"}``.
+    """
+    import torch
+
+    training = next(
+        (
+            sub_job["training_config"]
+            for sub_job in request["sub_job_configs"]
+            if sub_job["job_type"] == "training"
+        ),
+        None,
+    )
+    if training is None:
+        raise ValueError("forward-backward probe requires a training sub-job")
+    rows = training.get("train_batch_size")
+    if isinstance(rows, bool) or not isinstance(rows, int) or rows <= 0:
+        raise ValueError("training_config.train_batch_size must be a positive integer")
+    image = probe_png()
+    return {
+        "kwargs": {
+            "input_ids": torch.tensor([[1, 2, 3, 4]] * rows, dtype=torch.long),
+            "attention_mask": torch.ones((rows, 4), dtype=torch.long),
+            "target_image_bytes": [
+                torch.frombuffer(bytearray(image), dtype=torch.uint8)
+                for _ in range(rows)
+            ],
+            "target_image_row": torch.arange(rows, dtype=torch.long),
+            "num_cond_frames": torch.zeros(rows, dtype=torch.long),
+            "is_image": torch.ones(rows, dtype=torch.bool),
+            "fps": torch.zeros(rows, dtype=torch.float32),
+        },
+        "processing": {
+            "loss_fn": "flow_matching",
+            "config": {
+                "resolution": str(GENERATOR_PROBE_SIDE),
+                "loss_scale": 1.0,
+                "image_loss_scale": 1.0,
+                "normalize_by_active": False,
+            },
+        },
+    }
+
+
 def _build_forward_backward_probe_payload(
     request: dict[str, Any],
     job: str,
     full_context: bool,
+    variant: str | None = None,
 ) -> bytes:
     sys.path.insert(0, str(SOURCE_ROOT))
     from cortex_training import build_forward_backward_kwargs
     from cortex_training import build_forward_backward_payload
     from cortex_training import wire
 
+    if variant == GENERATOR_VARIANT:
+        if full_context:
+            raise ValueError("--full-context-training does not apply to a generator job")
+        batch = build_generation_probe_batch(request)
+        return wire.dumps(
+            {"args": (), "kwargs": batch["kwargs"], "processing": batch["processing"]},
+            metadata={"response_options": {"format": "dssst1", "delivery": "chunked"}},
+        )
     spec = build_forward_backward_probe_spec(
         request,
         job,
@@ -283,12 +379,44 @@ def _sampling_max_seq_len(request: dict[str, Any]) -> int:
     return max_seq_len
 
 
+def _run_generator_generate_probe(client, job_id: str) -> dict[str, Any]:
+    request_id = client.generate(
+        job_id,
+        prompts=["a gray square"],
+        sampling_params={
+            "output_modality": "image",
+            "size": f"{GENERATOR_PROBE_SIDE}x{GENERATOR_PROBE_SIDE}",
+            "num_inference_steps": 2,
+            "guidance_scale": 1.0,
+            "seed": 0,
+        },
+    )
+    result = client.poll_request(job_id, request_id)
+    generated = result.get("results")
+    if not isinstance(generated, list) or len(generated) != 1:
+        raise RuntimeError(f"generate probe expected one result, got {generated!r}")
+    media = generated[0].get("media") if isinstance(generated[0], dict) else None
+    if not isinstance(media, list) or len(media) != 1 or (media[0] or {}).get("type") != "image":
+        raise RuntimeError(f"generate probe expected one image, got {media!r}")
+    return {
+        "operation": "generate",
+        "requestId": request_id,
+        "resultCount": len(generated),
+        "promptTokens": None,
+    }
+
+
 def _run_generate_probe(
     client,
     job_id: str,
     request: dict[str, Any],
     full_context_prefill: bool,
+    variant: str | None = None,
 ) -> dict[str, Any]:
+    if variant == GENERATOR_VARIANT:
+        if full_context_prefill:
+            raise ValueError("--full-context-prefill does not apply to a generator job")
+        return _run_generator_generate_probe(client, job_id)
     if full_context_prefill:
         prompt_tokens = _sampling_max_seq_len(request) - 1
         prompts: list[str | list[int]] = [[1] * prompt_tokens]
@@ -322,11 +450,13 @@ def _run_forward_backward_probe(
     job: str,
     request: dict[str, Any],
     full_context: bool,
+    variant: str | None = None,
 ) -> dict[str, Any]:
     payload = _build_forward_backward_probe_payload(
         request,
         job,
         full_context,
+        variant,
     )
     request_id = client.forward_backward(job_id, payload)
     result = client.poll_request(job_id, request_id)
@@ -445,8 +575,13 @@ def run_data_plane_probes(
     full_context_training: bool = False,
     training_step: bool = False,
     checkpoint_round_trip: bool = False,
+    variant: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Execute the minimal operations required by a catalog job."""
+    """Execute the minimal operations required by a catalog job.
+
+    A generator job (``variant`` ``"generator"``) takes an image generate and a
+    flow-matching forward-backward instead of the text probes.
+    """
     probes = []
     if job in SAMPLING_JOBS:
         probes.append(
@@ -455,6 +590,7 @@ def run_data_plane_probes(
                 job_id,
                 request,
                 full_context_prefill,
+                variant,
             )
         )
     if job in TRAINING_JOBS:
@@ -465,6 +601,7 @@ def run_data_plane_probes(
                 job,
                 request,
                 full_context_training,
+                variant,
             )
         )
         if training_step or checkpoint_round_trip:
@@ -541,6 +678,14 @@ def main() -> int:
         required=True,
         help="Catalog job file to test. Repeat to test multiple files serially.",
     )
+    parser.add_argument(
+        "--variant",
+        choices=examples_utils().CATALOG_VARIANTS,
+        help=(
+            "Test the variant's files, <hw>-<kind>-<variant>-<mode>.json "
+            "(generator: a job of the model's generation tower)."
+        ),
+    )
     parser.add_argument("--catalog-dir", type=Path, default=CATALOG_DIR)
     parser.add_argument(
         "--submit",
@@ -607,6 +752,7 @@ def main() -> int:
             job,
             context=args.context,
             hardware=args.hardware,
+            variant=args.variant,
         )
         if args.memory_telemetry and job in TRAINING_JOBS:
             enable_training_memory_telemetry(request)
@@ -640,10 +786,12 @@ def main() -> int:
                 full_context_training=args.full_context_training,
                 training_step=args.training_step,
                 checkpoint_round_trip=args.checkpoint_round_trip,
+                variant=args.variant,
             )
             results.append(
                 {
                     "job": job,
+                    "variant": args.variant,
                     "jobId": job_id,
                     "status": str(status.get("status") or "")
                     .lower()
