@@ -4138,17 +4138,9 @@ and a `registry_model` source becomes
 `{"max_seq_len"}`. The response is `{"job_id", "model_id": "sf-ct-<UUID>"}`,
 plus `name` for `PRODUCTION`.
 
-Where the account has no deployments route, `POST /deployments` answers HTTP
-403 with code `517600`. An `EVALUATION` deployment from a `base_model`,
-`checkpoint`, or `external` source is then created with `POST /` instead: a body
-with `idle_timeout_seconds: 0`, top-level `hardware` set to `gpu_type`, and one
-sampling sub-job with
-`inference_config.{deployment_class, num_replicas, n_gpus, max_seq_len}`,
-`inference_config.vllm_config.{tensor_parallel_size, max_model_len}`, and
-`source_checkpoint_info`: `{source_job_id, checkpoint_id}` for a checkpoint
-source, or `{external_stage_path}` for an external one. Any other refusal, and
-any refusal of a `registry_model` source or a `PRODUCTION` deployment, is
-raised.
+The deployments route is on by default. Where an account has turned it off,
+`POST /deployments` answers HTTP 403 with code `517600`, and `create` raises
+that refusal for every class and source.
 
 A `registry_model` source, `{"type": "registry_model", "model": "[[db.]schema.]name", "version": "V1"}`,
 serves a registered Model Registry version ([section 16](#16-registered-model-versions)).

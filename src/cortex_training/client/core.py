@@ -4452,7 +4452,12 @@ class CortexTrainingClient:
                 spec = replace(
                     spec, model_name=self._checkpoint_source_model_name(spec.source_job_id)
                 )
-            response = self._create_deployment(spec)
+            response = self._send(
+                "POST",
+                f"{self._prefix}/deployments",
+                json=spec._to_deployments_body(),
+                retry_on=_is_connect_error,
+            ).json()
         except requests.exceptions.RequestException as exc:
             error = _sanitized_model_deployment_request_error(exc, None)
             if registered_note is not None:
@@ -4476,36 +4481,6 @@ class CortexTrainingClient:
                 )
             )
         return metadata
-
-    def _create_deployment(self, spec: ModelDeploymentSpec) -> dict[str, Any]:
-        """Send ``spec`` to the deployments route and return the response.
-
-        An account without that route answers 403 ``517600``; an EVALUATION
-        deployment of a source create-job can serve is then created as a job.
-
-        Returns:
-            The create response, which has the backing ``job_id``.
-
-        Raises:
-            HTTPError: If the service refuses the create for any other reason.
-        """
-        try:
-            return self._send(
-                "POST",
-                f"{self._prefix}/deployments",
-                json=spec._to_deployments_body(),
-                retry_on=_is_connect_error,
-            ).json()
-        except requests.HTTPError as exc:
-            if (
-                spec.deployment_class != MODEL_DEPLOYMENT_CLASS
-                or spec.source_type == SOURCE_TYPE_REGISTRY_MODEL
-                or getattr(exc.response, "status_code", None) != 403
-                or _response_error_code(exc.response) != _FEATURE_DISABLED_CODE
-            ):
-                raise
-        logger.debug("deployments route is off for this account; creating the deployment as a job")
-        return self.create_job_from_body(spec._to_create_job_body())
 
     def _production_endpoint(
         self, name: str, gateway: str | None = None, gateway_url: str | None = None

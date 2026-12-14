@@ -96,7 +96,6 @@ WIRE_TENSOR_PARALLEL_SIZE = "tensor_parallel_size"
 WIRE_MAX_MODEL_LEN = "max_model_len"
 WIRE_SOURCE_CHECKPOINT_INFO = "source_checkpoint_info"
 WIRE_SOURCE_JOB_ID = "source_job_id"
-WIRE_EXTERNAL_STAGE_PATH = "external_stage_path"
 # Set by the server on a deployment that serves a registered Model Registry
 # version: the version's folders (not its name).
 WIRE_MODEL_REGISTRY = "model_registry"
@@ -576,46 +575,6 @@ class ModelDeploymentSpec:
             SPEC_DEPLOYMENT: deployment,
             SPEC_SOURCE: self.source_to_wire(),
             SPEC_INFERENCE: {INFERENCE_MAX_SEQ_LEN: self.max_seq_len},
-        }
-
-    def _to_create_job_body(self) -> dict[str, Any]:
-        """Build the CreateJob body for an EVALUATION deployment, for accounts without the deployments route."""
-        # Imported here: the client imports this module.
-        from cortex_training.client import SubJobConfig
-
-        if not self.model_name:
-            raise ValueError(
-                "model_name is required; for a checkpoint source, create_model_deployment "
-                "reads it from the source job"
-            )
-        sub_job = SubJobConfig.sampling_job(
-            model_name=self.model_name,
-            max_seq_len=self.max_seq_len,
-            n_gpus=self.total_gpus,
-            extra_sampling={
-                WIRE_DEPLOYMENT_CLASS: self.deployment_class,
-                WIRE_NUM_REPLICAS: self.min_replicas,
-                WIRE_VLLM_CONFIG: {
-                    WIRE_TENSOR_PARALLEL_SIZE: self.gpus_per_replica,
-                    WIRE_MAX_MODEL_LEN: self.max_seq_len,
-                },
-            },
-            source_checkpoint_info=(
-                {
-                    WIRE_SOURCE_JOB_ID: self.source_job_id,
-                    WIRE_CHECKPOINT_ID: self.checkpoint_id,
-                }
-                if self.source_type == SOURCE_TYPE_CHECKPOINT
-                else {WIRE_EXTERNAL_STAGE_PATH: self.stage_path}
-                if self.source_type == SOURCE_TYPE_EXTERNAL
-                else None
-            ),
-        )
-        sub_job.validate()
-        return {
-            "idle_timeout_seconds": 0,
-            JOB_FIELD_HARDWARE: self.gpu_type,
-            "sub_job_configs": [sub_job.to_wire()],
         }
 
     def _to_deployments_body(self) -> dict[str, Any]:

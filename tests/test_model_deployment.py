@@ -115,23 +115,13 @@ def marked_job(
 
 @pytest.mark.parametrize("model,gpus", MODEL_MINIMUMS.items())
 def test_spec_accepts_every_supported_model_at_sampling_minimum(model, gpus):
-    spec = ModelDeploymentSpec.from_dict(deployment_spec(model=model, gpus=gpus))
-    body = spec._to_create_job_body()
-    inference = body["sub_job_configs"][0]["inference_config"]
+    body = ModelDeploymentSpec.from_dict(deployment_spec(model=model, gpus=gpus))._to_deployments_body()
 
-    assert body["idle_timeout_seconds"] == 0
-    assert body["hardware"] == "H200"
-    assert inference == {
+    assert body["deployment"] == {"class": "EVALUATION", "min_replicas": 1, "gpu_type": "H200"}
+    assert body["inference"] == {
         "max_seq_len": 8192,
-        "n_gpus": gpus,
-        "deployment_class": "EVALUATION",
-        "num_replicas": 1,
-        "vllm_config": {
-            "tensor_parallel_size": gpus,
-            "max_model_len": 8192,
-        },
+        "vllm_config": {"tensor_parallel_size": gpus, "max_model_len": 8192},
     }
-    assert "max_inflight_choices" not in inference
 
 
 def test_spec_accepts_primary_design_compute_shape_and_gpu_type():
@@ -140,7 +130,7 @@ def test_spec_accepts_primary_design_compute_shape_and_gpu_type():
     assert spec.min_replicas == 3
     assert spec.gpus_per_replica == 2
     assert spec.gpu_type == "H200"
-    assert spec._to_create_job_body()["hardware"] == "H200"
+    assert spec._to_deployments_body()["deployment"]["gpu_type"] == "H200"
 
 
 def test_spec_rejects_the_retired_capacity_replica_shape():
@@ -196,16 +186,13 @@ def test_spec_unknown_gpu_type_error_names_the_spec_field():
 def test_checkpoint_spec_translates_only_public_checkpoint_identity():
     spec = ModelDeploymentSpec.from_dict(checkpoint_spec())
     assert spec.model_name is None
-    body = replace(spec, model_name="Qwen/Qwen3-1.7B")._to_create_job_body()
-    sub_job = body["sub_job_configs"][0]
+    body = replace(spec, model_name="Qwen/Qwen3-1.7B")._to_deployments_body()
 
-    assert sub_job["model_name"] == "Qwen/Qwen3-1.7B"
-    assert sub_job["source_checkpoint_info"] == {
-        "source_job_id": "source-training-job",
-        "checkpoint_id": "cp_completed_weights_only",
+    assert body["source"] == {
+        "type": "checkpoint",
+        "model": "Qwen/Qwen3-1.7B",
+        "checkpoint": {"job_id": "source-training-job", "checkpoint_id": "cp_completed_weights_only"},
     }
-    assert sub_job["inference_config"]["n_gpus"] == 6
-    assert "source_stage_info" not in sub_job["source_checkpoint_info"]
 
 
 @pytest.mark.parametrize(
@@ -525,52 +512,27 @@ def feature_disabled() -> requests.exceptions.HTTPError:
     [deployment_spec(), checkpoint_spec(), external_spec()],
     ids=["base_model", "checkpoint", "external"],
 )
-def test_create_falls_back_to_a_job_where_the_deployments_route_is_off(spec):
+def test_create_raises_the_refusal_where_the_deployments_route_is_off(spec):
     instance = client()
     instance.get_job = MagicMock(return_value=source_training_job())
     instance._send = MagicMock(side_effect=feature_disabled())
-    instance.create_job_from_body = MagicMock(return_value={"job_id": JOB_ID})
 
-    metadata = instance.create_model_deployment(spec)
-
-    assert metadata["deployment"] == DEPLOYMENT_ID
+    with pytest.raises(RuntimeError, match="HTTP 403 \\(517600\\)"):
+        instance.create_model_deployment(spec)
     instance._send.assert_called_once()
-    [sub_job] = instance.create_job_from_body.call_args.args[0]["sub_job_configs"]
-    assert sub_job["job_type"] == "sampling"
-    if spec["source"]["type"] == "external":
-        assert sub_job["source_checkpoint_info"] == {"external_stage_path": "@DB.SCH.IMPORT/run7"}
-
-
-@pytest.mark.parametrize(
-    "status_code,body",
-    [
-        (403, {"code": "517603", "message": "Insufficient privileges"}),
-        (400, {"code": "517600", "message": "Unsupported model"}),
-        (500, {"code": "517600", "message": "Internal error"}),
-    ],
-)
-def test_create_falls_back_only_for_the_route_being_off(status_code, body):
-    instance = client()
-    instance._send = MagicMock(
-        side_effect=requests.exceptions.HTTPError(response=_server_error_response(status_code, body))
-    )
-    instance.create_job_from_body = MagicMock()
-
-    with pytest.raises(RuntimeError, match=f"HTTP {status_code}"):
-        instance.create_model_deployment(deployment_spec())
-    instance.create_job_from_body.assert_not_called()
+    assert instance._send.call_args.args[1].endswith("/deployments")
 
 
 def test_create_fails_without_posting_when_the_source_job_has_no_training_model():
     instance = client()
-    instance.create_job_from_body = MagicMock()
+    instance._session.post = MagicMock()
     instance.get_job = MagicMock(
         return_value={"job_id": "source-training-job", "sub_jobs": [{"job_type": "sampling"}]}
     )
 
     with pytest.raises(ValueError, match="has no training sub-job model_name"):
         instance.create_model_deployment(checkpoint_spec())
-    instance.create_job_from_body.assert_not_called()
+    instance._session.post.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -590,7 +552,7 @@ def test_create_fails_without_posting_when_the_source_job_has_no_training_model(
 )
 def test_client_revalidates_directly_constructed_spec_before_post(overrides, error):
     instance = client()
-    instance.create_job_from_body = MagicMock()
+    instance._session.post = MagicMock()
     fields = {
         "model_name": "Qwen/Qwen3-1.7B",
         "min_replicas": 1,
@@ -605,7 +567,7 @@ def test_client_revalidates_directly_constructed_spec_before_post(overrides, err
     # rejected rather than coerced (e.g. "bogus" -> "checkpoint", None -> "None").
     with pytest.raises(ValueError, match=error):
         instance.create_model_deployment(invalid)
-    instance.create_job_from_body.assert_not_called()
+    instance._session.post.assert_not_called()
 
 
 def test_source_to_wire_passes_values_through_unchanged():
@@ -640,13 +602,13 @@ def test_source_to_wire_passes_values_through_unchanged():
 )
 def test_client_rejects_the_same_bad_sources_given_as_a_dict(source, error):
     instance = client()
-    instance.create_job_from_body = MagicMock()
+    instance._session.post = MagicMock()
     value = deployment_spec()
     value["source"] = source
 
     with pytest.raises(ValueError, match=error):
         instance.create_model_deployment(value)
-    instance.create_job_from_body.assert_not_called()
+    instance._session.post.assert_not_called()
 
 
 def test_client_list_returns_sanitized_deployments_without_changing_list_jobs():
@@ -1014,7 +976,7 @@ def test_download_stdout_and_metrics_flatten_internal_sub_job_directories(
     assert SUB_JOB_ID not in repr((logs, metrics))
 
 
-def test_documented_deployment_json_translates_to_create_job_body():
+def test_documented_deployment_json_translates_to_the_deployments_body():
     """The documented checkpoint deployment.json example; the model comes from the source job."""
     spec = ModelDeploymentSpec.from_dict(
         {
@@ -1033,26 +995,14 @@ def test_documented_deployment_json_translates_to_create_job_body():
         }
     )
 
-    assert replace(spec, model_name="Qwen/Qwen3-1.7B")._to_create_job_body() == {
-        "idle_timeout_seconds": 0,
-        "hardware": "H200",
-        "sub_job_configs": [
-            {
-                "job_type": "sampling",
-                "model_name": "Qwen/Qwen3-1.7B",
-                "inference_config": {
-                    "max_seq_len": 8192,
-                    "n_gpus": 6,
-                    "deployment_class": "EVALUATION",
-                    "num_replicas": 3,
-                    "vllm_config": {"tensor_parallel_size": 2, "max_model_len": 8192},
-                },
-                "source_checkpoint_info": {
-                    "source_job_id": "SOURCE_TRAINING_JOB_UUID",
-                    "checkpoint_id": "cp_RETURNED_BY_SAVE",
-                },
-            }
-        ],
+    assert replace(spec, model_name="Qwen/Qwen3-1.7B")._to_deployments_body() == {
+        "deployment": {"class": "EVALUATION", "min_replicas": 3, "gpu_type": "H200"},
+        "source": {
+            "type": "checkpoint",
+            "model": "Qwen/Qwen3-1.7B",
+            "checkpoint": {"job_id": "SOURCE_TRAINING_JOB_UUID", "checkpoint_id": "cp_RETURNED_BY_SAVE"},
+        },
+        "inference": {"max_seq_len": 8192, "vllm_config": {"tensor_parallel_size": 2, "max_model_len": 8192}},
     }
 
 

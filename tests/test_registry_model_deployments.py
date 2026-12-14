@@ -222,7 +222,6 @@ def production_checkpoint_spec(**deployment) -> dict:
 def test_production_checkpoint_is_registered_then_deployed_from_the_version():
     instance = client()
     instance.register_checkpoint_for_deployment = MagicMock(return_value=("DB.SCH.JOB_X", "CP_1"))
-    instance.create_job_from_body = MagicMock()
     instance._session = MagicMock()
     instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID})
     instance._session.get.return_value = name_is_free()
@@ -232,7 +231,6 @@ def test_production_checkpoint_is_registered_then_deployed_from_the_version():
     instance.register_checkpoint_for_deployment.assert_called_once_with(
         JOB_ID, "cp-1", model="M", version="V3", _progress=None
     )
-    instance.create_job_from_body.assert_not_called()
     body = instance._session.post.call_args.kwargs["json"]
     assert instance._session.post.call_args.args[0].endswith("/deployments")
     assert body["deployment"] == {"class": "PRODUCTION", "min_replicas": 2, "gpu_type": "H200", "name": "SUPPORT_BOT"}
@@ -242,10 +240,9 @@ def test_production_checkpoint_is_registered_then_deployed_from_the_version():
 
 
 @pytest.mark.parametrize("register", [False, True], ids=["registry_model", "registered_checkpoint"])
-def test_a_registered_version_is_never_created_as_a_job_where_the_route_is_off(register):
+def test_a_route_off_refusal_of_a_registered_version_keeps_the_registration_note(register):
     instance = client()
     instance.register_checkpoint_for_deployment = MagicMock(return_value=("DB.SCH.JOB_X", "CP_1"))
-    instance.create_job_from_body = MagicMock()
     instance._session = MagicMock()
     instance._session.post.return_value = error_response(
         403, {"code": "517600", "message": "Neutrino deployments API is not enabled for this account"}
@@ -259,7 +256,6 @@ def test_a_registered_version_is_never_created_as_a_job_where_the_route_is_off(r
     with pytest.raises(RuntimeError, match="517600") as raised:
         instance.create_model_deployment(spec, register=register)
 
-    instance.create_job_from_body.assert_not_called()
     assert ("registered as version CP_1 of DB.SCH.JOB_X" in str(raised.value)) == register
 
 
@@ -1204,14 +1200,12 @@ def test_model_or_version_without_a_registration_is_refused(spec, names):
     instance = client()
     instance._session = MagicMock()
     instance.register_checkpoint = MagicMock()
-    instance.create_job_from_body = MagicMock()
 
     with pytest.raises(ValueError, match="model and version name the version a checkpoint is registered as"):
         instance.create_model_deployment(spec, **names)
 
     instance._session.post.assert_not_called()
     instance._session.get.assert_not_called()
-    instance.create_job_from_body.assert_not_called()
 
 
 @pytest.mark.parametrize("spec", [evaluation_checkpoint_spec(), registry_spec()])
