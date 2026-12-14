@@ -47,6 +47,12 @@ MODEL_KEYS = {"$schema", "model_id", "license", "architecture", "moe", "last_val
 REQUIRED_MODEL_KEYS = {"model_id", "license", "architecture", "last_validated"}
 ARCHITECTURES = ("dense", "moe")
 MOE_KEYS = ("num_moe_layers", "topk", "num_experts")
+# The vllm_config fields a vLLM-Omni sampler takes. The server refuses any other engine field set on one (the
+# text engine's max_seq_len, tensor_parallel_size, gpu_memory_utilization, ...) when the job is created; the GPUs
+# one engine spans are set in extra_engine_kwargs.
+VLLM_OMNI_CONFIG_KEYS = frozenset(
+    {"engine", "generation_limits", "guardrails", "extra_engine_kwargs", "extra_env", "max_num_seqs"}
+)
 JOB_KEYS = {"hardware", "sub_job_configs"}
 # SubJobConfig fields, REST API section 8.1.
 SUB_JOB_KEYS = {
@@ -253,10 +259,15 @@ def _sub_job_errors(sub_job: dict[str, Any]) -> list[str]:
     if not isinstance(config, dict):
         errors.append(f"a {job_type} sub-job needs a {config_key} object")
         return errors
-    required = ("max_seq_len", "n_gpus") + (("train_batch_size",) if job_type == "training" else ())
+    vllm_config = config.get("vllm_config")
+    omni = job_type == "sampling" and isinstance(vllm_config, dict) and vllm_config.get("engine") == "vllm_omni"
+    # A vLLM-Omni sampler takes no max_seq_len: it is one of the text-engine fields the server refuses on it.
+    required = (() if omni else ("max_seq_len",)) + ("n_gpus",) + (("train_batch_size",) if job_type == "training" else ())
     for name in required:
         if not _positive_int(config.get(name)):
             errors.append(f"{config_key}.{name} must be a positive integer, got {config.get(name)!r}")
+    if omni:
+        errors.extend(_vllm_omni_errors(config, config_key))
     if job_type == "training":
         try:
             optimizer, hoisted_clipping = normalize_optimizer_config(
@@ -267,6 +278,24 @@ def _sub_job_errors(sub_job: dict[str, Any]) -> list[str]:
         else:
             if not optimizer and config.get("gradient_clipping", hoisted_clipping) is None:
                 errors.append(f"{config_key}.optimizer must carry at least one setting")
+    return errors
+
+
+def _vllm_omni_errors(config: dict[str, Any], config_key: str) -> list[str]:
+    """Why a sampling sub-job on the ``vllm_omni`` engine sets a field the server refuses on it (empty when none)."""
+    errors = []
+    if "max_seq_len" in config:
+        errors.append(
+            f"{config_key}.max_seq_len must not be set on a vllm_omni sampling sub-job: the server refuses the "
+            "text engine's fields on a vLLM-Omni sampler"
+        )
+    refused = sorted(set(config["vllm_config"]) - VLLM_OMNI_CONFIG_KEYS)
+    if refused:
+        errors.append(
+            f"{config_key}.vllm_config on the vllm_omni engine takes only {sorted(VLLM_OMNI_CONFIG_KEYS)}, got "
+            f"{refused}: the server refuses the text engine's fields on a vLLM-Omni sampler (set the GPUs one "
+            "engine spans in extra_engine_kwargs)"
+        )
     return errors
 
 

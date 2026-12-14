@@ -34,6 +34,7 @@ EXAMPLE_FOLDERS = (
     "rl_quickstart/math_grpo",
     "rl_quickstart/geometry_grpo",
     "rl_quickstart/media_grpo",
+    "rl_quickstart/cosmos3_nft",
     "inference",
     "model_deployment",
     "distillation",

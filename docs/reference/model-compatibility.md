@@ -101,8 +101,12 @@ prompts with its own tokenizer.
   `h200-training-generator-full.json`, model provider `cosmos3_generator`) train
   the video and image generation tower instead, on flow-matching generation
   batches only: LoRA on the tower's attention and MLP projections, or a full
-  fine-tune of the tower with the reasoner frozen. Examples ask for them with
-  `variant="generator"`; see the [model catalog](../../model-catalog/README.md#layout).
+  fine-tune of the tower with the reasoner frozen. `h200-inference-generator-lora.json`
+  samples images and videos with the vLLM-Omni engine and the same adapter (and
+  none of the text engine's fields, which the server refuses on that engine); with
+  the LoRA training file it makes the DiffusionNFT RL job
+  (`make_config(..., rl=True, lora=True, variant="generator")`). Examples ask for
+  them with `variant="generator"`; see the [model catalog](../../model-catalog/README.md#layout).
 - **Gemma 4 31B:** both training tiers use SDPA. Full-attention layers have head
   dimension 512, which FlashAttention 3 rejects. Gemma 3 and MedGemma keep
   FlashAttention 3; every one of their layers is 256.

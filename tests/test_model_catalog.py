@@ -19,6 +19,7 @@ from smoke_test_catalog import build_forward_backward_probe_spec  # noqa: E402
 from smoke_test_catalog import enable_training_memory_telemetry  # noqa: E402
 from smoke_test_catalog import run_data_plane_probes  # noqa: E402
 from validate_catalog import CatalogValidationError  # noqa: E402
+from validate_catalog import VLLM_OMNI_CONFIG_KEYS  # noqa: E402
 from validate_catalog import job_errors  # noqa: E402
 from validate_catalog import validate_catalog  # noqa: E402
 
@@ -104,7 +105,11 @@ EXPECTED_FILES = {
     ],
     "zai-org/GLM-5.3-Flash-BF16": _FULL_STANDARD_LONG,
     "nvidia/Cosmos3-Nano": _TRAINABLE_STANDARD
-    + ["standard/h200-training-generator-full", "standard/h200-training-generator-lora"],
+    + [
+        "standard/h200-inference-generator-lora",
+        "standard/h200-training-generator-full",
+        "standard/h200-training-generator-lora",
+    ],
 }
 
 
@@ -136,9 +141,9 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 25,
-        "files": 176,
+        "files": 177,
         "training": 85,
-        "inference": 91,
+        "inference": 92,
         "rl": 80,
         "distillation": 1,
     }
@@ -286,9 +291,9 @@ def test_validation_dates_match_completed_live_smokes():
 def test_files_keep_their_source_sequence_lengths():
     lengths = {
         # The kind, with a variant's name (training-generator) where the file has one.
-        (model_id, key.split("/")[0], "-".join(key.split("/")[1].split("-")[1:-1])): _config(_body(model_id, key))[
-            "max_seq_len"
-        ]
+        (model_id, key.split("/")[0], "-".join(key.split("/")[1].split("-")[1:-1])): _config(
+            _body(model_id, key)
+        ).get("max_seq_len")
         for model_id, files in EXPECTED_FILES.items()
         for key in files
     }
@@ -369,6 +374,8 @@ def test_files_keep_their_source_sequence_lengths():
         ("nvidia/Cosmos3-Nano", "standard", "training"): 65536,
         # NVIDIA's Cosmos3-Nano vision SFT packing budget (max_num_tokens_after_packing).
         ("nvidia/Cosmos3-Nano", "standard", "training-generator"): 45056,
+        # None: a vLLM-Omni sampler takes no max_seq_len (the server refuses the text engine's fields on it).
+        ("nvidia/Cosmos3-Nano", "standard", "inference-generator"): None,
         ("zai-org/GLM-5.3-Flash", "standard", "inference"): 65536,
         ("zai-org/GLM-5.3-Flash", "standard", "training"): 65536,
         ("zai-org/GLM-5.3-Flash", "long", "inference"): 262144,
@@ -926,6 +933,39 @@ def test_tensor_parallel_size_must_divide_the_gpu_count(catalog):
     )
 
     _invalid(catalog, "vllm_config.tensor_parallel_size 3 must divide n_gpus 8")
+
+
+OMNI_SAMPLER = "cosmos3-nano/standard/h200-inference-generator-lora.json"
+
+
+def test_a_vllm_omni_sampler_needs_no_max_seq_len_and_sets_no_text_engine_field():
+    config = _config(_body("nvidia/Cosmos3-Nano", "standard/h200-inference-generator-lora"))
+    assert "max_seq_len" not in config
+    assert set(config["vllm_config"]) <= VLLM_OMNI_CONFIG_KEYS
+    assert VLLM_OMNI_CONFIG_KEYS == {
+        "engine", "generation_limits", "guardrails", "extra_engine_kwargs", "extra_env", "max_num_seqs"
+    }
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        (lambda config: config.update(max_seq_len=45056), r"max_seq_len must not be set on a vllm_omni sampling"),
+        (
+            lambda config: config["vllm_config"].update(tensor_parallel_size=1),
+            r"vllm_config on the vllm_omni engine takes only .*got \['tensor_parallel_size'\]",
+        ),
+        (
+            lambda config: config["vllm_config"].update(gpu_memory_utilization=0.8),
+            r"got \['gpu_memory_utilization'\]",
+        ),
+    ],
+    ids=["max_seq_len", "tensor_parallel_size", "gpu_memory_utilization"],
+)
+def test_a_vllm_omni_sampler_refuses_the_text_engines_fields(catalog, change, match):
+    _edit_config(catalog / OMNI_SAMPLER, change)
+
+    _invalid(catalog, match)
 
 
 def test_sequence_parallel_size_must_divide_the_gpu_count(catalog):

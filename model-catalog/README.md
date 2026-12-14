@@ -31,11 +31,17 @@ model-catalog/
 - `<variant>`, when present, is `generator`: a job of another part of the model
   than its default job. Cosmos3 Nano's `h200-training-generator-lora.json` and
   `h200-training-generator-full.json` train its video and image generation tower
-  (`model_provider` `cosmos3_generator`) instead of the reasoner. The
+  (`model_provider` `cosmos3_generator`) instead of the reasoner, and
+  `h200-inference-generator-lora.json` samples images and videos from it (the
+  `vllm_omni` engine, with the training file's adapter). A `vllm_omni` sampling
+  file sets no `max_seq_len` and, in `vllm_config`, only `engine`,
+  `generation_limits`, `guardrails`, `extra_engine_kwargs`, `extra_env` and
+  `max_num_seqs`: the server refuses the text engine's fields on a vLLM-Omni
+  sampler, and the validator checks it. The
   validator's file checks (name, `hardware`, `model_name`, LoRA mode, dry run,
   GPU counts, `last_validated`) read a variant's files like any other; the RL
-  pair check reads only the default files, so a variant's files build no RL job
-  there. An example asks for a variant's files with
+  pair check reads only the default files, so a variant's pair is built by the
+  recipe that uses it (the Cosmos3 DiffusionNFT recipe and its tests). An example asks for a variant's files with
   `build_job(..., variant="generator")` or `make_config(..., variant="generator")`.
 
 Each file is a complete create-job body (see the

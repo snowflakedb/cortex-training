@@ -1,0 +1,14 @@
+id: cosmos3-nft-t2v-t2i
+title: Text-to-video and text-to-image DiffusionNFT on Cosmos3-Nano
+status: experimental
+task: rl
+methods:
+  - lora
+datasets:
+  - your own captions (JSONL of {"prompt": str})
+precision:
+  - bfloat16
+provenance:
+  project: NVIDIA cosmos-framework
+  recipe: posttrain/algorithm/nft.py (NFTObjectiveConfig)
+last_validated: null
