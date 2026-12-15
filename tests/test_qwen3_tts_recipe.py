@@ -148,6 +148,19 @@ def test_training_sends_speech_batches_and_saves_the_voice(monkeypatch, tmp_path
 # ─── Speaking ───────────────────────────────────────────────────────────────
 
 
+def test_speak_finds_the_checkpoint_in_what_download_checkpoint_wrote(tmp_path):
+    step = tmp_path / "global_step374"
+    step.mkdir()
+    (step / "config.json").write_text("{}")
+
+    assert speak.checkpoint_dir(str(tmp_path)) == step
+    assert speak.checkpoint_dir(str(step)) == step
+    (tmp_path / "global_step100").mkdir()
+    (tmp_path / "global_step100" / "config.json").write_text("{}")
+    with pytest.raises(ValueError, match="holds 2 checkpoint directories"):
+        speak.checkpoint_dir(str(tmp_path))
+
+
 def test_the_word_error_rate_counts_word_edits_over_the_reference():
     assert speak.word_error_rate("The quick brown fox.", "the quick brown fox") == 0
     assert speak.word_error_rate("the quick brown fox", "the quick brown box") == 0.25

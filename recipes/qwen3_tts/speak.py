@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 @chz.chz
 class Config:
-    # The custom-voice checkpoint, as `cortex-training download-checkpoint` wrote it.
+    # The custom-voice checkpoint: the directory `cortex-training download-checkpoint` wrote, or the model directory.
     checkpoint: str
     # prepare_data.py's file, whose held-out transcripts are spoken; or one transcript with text=.
     data_path: str | None = None
@@ -69,6 +69,18 @@ def word_error_rate(reference: str, hypothesis: str) -> float:
     return previous[-1] / max(len(ref), 1)
 
 
+def checkpoint_dir(path: str) -> Path:
+    """The model directory in ``path``: ``path`` itself, or the one checkpoint directory ``download-checkpoint`` wrote
+    in it (``global_step<N>/``)."""
+    root = Path(path)
+    if (root / "config.json").is_file():
+        return root
+    found = sorted(child for child in root.iterdir() if (child / "config.json").is_file()) if root.is_dir() else []
+    if len(found) != 1:
+        raise ValueError(f"{path} holds {len(found)} checkpoint directories {[p.name for p in found]}; pass one of them")
+    return found[0]
+
+
 def transcripts(config: Config) -> list[str]:
     if config.text:
         return [config.text]
@@ -84,7 +96,7 @@ def speak(config: Config, texts: Sequence[str]) -> list[dict[str, Any]]:
     import torch
     from qwen_tts import Qwen3TTSModel
 
-    tts = Qwen3TTSModel.from_pretrained(config.checkpoint, dtype=torch.float32, device_map=config.device)
+    tts = Qwen3TTSModel.from_pretrained(str(checkpoint_dir(config.checkpoint)), dtype=torch.float32, device_map=config.device)
     speakers = list(tts.model.supported_speakers or ())
     speaker = config.speaker or (speakers[0] if len(speakers) == 1 else None)
     if speaker is None:
