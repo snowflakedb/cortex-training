@@ -202,8 +202,16 @@ def test_tc3_list_shows_id_and_status_and_filters(ready_deployment):
     deployment_id = ready_deployment["deployment"]
     listed = run_ok("model-deployment", "list")["deployments"]
     assert {"deployment": deployment_id, "status": "READY"} in listed
-    extra = [entry for entry in listed if set(entry) != {"deployment", "status"}]
-    assert not extra, f"list rows with fields other than deployment and status: {extra}"
+    # PRODUCTION rows also carry class, and name and model when the name is known.
+    base = {"deployment", "status"}
+    production = base | {"class", "name", "model"}
+    extra = [
+        entry
+        for entry in listed
+        if set(entry) != base
+        and not (entry.get("class") == "PRODUCTION" and base | {"class"} <= set(entry) <= production)
+    ]
+    assert not extra, f"list rows with unexpected fields: {extra}"
 
     ready = run_ok("model-deployment", "list", "--status", "ready")["deployments"]
     assert {"deployment": deployment_id, "status": "READY"} in ready
