@@ -23,8 +23,9 @@ it must not import the client at module level. See
 
 from __future__ import annotations
 
+import copy
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 __all__ = [
@@ -87,6 +88,8 @@ SOURCE_TYPES = (
 )
 # Keys inside spec.inference.
 INFERENCE_MAX_SEQ_LEN = "max_seq_len"
+# Optional engine options, sent in the deployment's vllm_config.
+INFERENCE_VLLM_CONFIG = "vllm_config"
 # Keys of the sampling sub-job the server stores for a deployment.
 WIRE_INFERENCE_CONFIG = "inference_config"
 WIRE_NUM_REPLICAS = "num_replicas"
@@ -271,6 +274,9 @@ class ModelDeploymentSpec:
         deployment_name: The name of a PRODUCTION deployment. `None` for an EVALUATION
             deployment.
         stage_path: For an external source, the stage folder that holds the weights.
+        vllm_config: Engine options sent with the deployment, or `None`. Its
+            `tensor_parallel_size` times `pipeline_parallel_size` (each 1 if unset) is
+            `gpus_per_replica`, and its `max_model_len`, if set, is `max_seq_len`.
     """
 
     # None for a checkpoint source until create reads it from the source job.
@@ -290,6 +296,7 @@ class ModelDeploymentSpec:
     deployment_name: str | None = None
     # An external source's stage folder.
     stage_path: str | None = None
+    vllm_config: dict[str, Any] | None = field(default=None, hash=False)
 
     @classmethod
     def from_dict(cls, value: Any) -> "ModelDeploymentSpec":
@@ -459,6 +466,7 @@ class ModelDeploymentSpec:
             spec[SPEC_INFERENCE],
             location=SPEC_INFERENCE,
             required={INFERENCE_MAX_SEQ_LEN},
+            allowed={INFERENCE_MAX_SEQ_LEN, INFERENCE_VLLM_CONFIG},
         )
         max_seq_len_location = f"{SPEC_INFERENCE}.{INFERENCE_MAX_SEQ_LEN}"
         # Counts must be positive integers. bool is excluded because Python treats
@@ -498,6 +506,13 @@ class ModelDeploymentSpec:
                 f"{min_replicas_location} * {gpus_per_replica_location} must be at most 8 or "
                 "a positive multiple of 8"
             )
+        vllm_config = None
+        if INFERENCE_VLLM_CONFIG in inference:
+            vllm_config = _engine_options(
+                inference[INFERENCE_VLLM_CONFIG],
+                gpus_per_replica=gpus_per_replica,
+                max_seq_len=max_seq_len,
+            )
 
         return cls(
             model_name=model_name,
@@ -513,6 +528,7 @@ class ModelDeploymentSpec:
             registry_version=registry_version,
             deployment_name=deployment_name,
             stage_path=stage_path,
+            vllm_config=vllm_config,
         )
 
     @property
@@ -568,10 +584,13 @@ class ModelDeploymentSpec:
         }
         if self.deployment_name:
             deployment[DEPLOYMENT_NAME] = self.deployment_name
+        inference: dict[str, Any] = {INFERENCE_MAX_SEQ_LEN: self.max_seq_len}
+        if self.vllm_config is not None:
+            inference[INFERENCE_VLLM_CONFIG] = copy.deepcopy(self.vllm_config)
         return {
             SPEC_DEPLOYMENT: deployment,
             SPEC_SOURCE: self.source_to_wire(),
-            SPEC_INFERENCE: {INFERENCE_MAX_SEQ_LEN: self.max_seq_len},
+            SPEC_INFERENCE: inference,
         }
 
     def _to_deployments_body(self) -> dict[str, Any]:
@@ -607,12 +626,56 @@ class ModelDeploymentSpec:
             deployment[DEPLOYMENT_NAME] = self.deployment_name
         inference = {
             INFERENCE_MAX_SEQ_LEN: self.max_seq_len,
-            WIRE_VLLM_CONFIG: {
-                WIRE_TENSOR_PARALLEL_SIZE: self.gpus_per_replica,
-                WIRE_MAX_MODEL_LEN: self.max_seq_len,
-            },
+            WIRE_VLLM_CONFIG: self._engine_options_to_wire(),
         }
         return {SPEC_DEPLOYMENT: deployment, SPEC_SOURCE: source, SPEC_INFERENCE: inference}
+
+    def _engine_options_to_wire(self) -> dict[str, Any]:
+        """The caller's engine options, with the sizes ``gpus_per_replica`` and ``max_seq_len`` imply."""
+        options = copy.deepcopy(self.vllm_config or {})
+        if WIRE_TENSOR_PARALLEL_SIZE not in options and WIRE_PIPELINE_PARALLEL_SIZE not in options:
+            options[WIRE_TENSOR_PARALLEL_SIZE] = self.gpus_per_replica
+        options[WIRE_MAX_MODEL_LEN] = self.max_seq_len
+        return options
+
+
+def _engine_options(value: Any, *, gpus_per_replica: int, max_seq_len: int) -> dict[str, Any]:
+    """Check ``inference.vllm_config`` against the spec's sizes.
+
+    The server checks the other options; only the client knows ``gpus_per_replica``.
+
+    Returns:
+        A copy of `value`.
+
+    Raises:
+        ValueError: If `value` isn't an object, a size isn't a positive integer, or the sizes
+            contradict `gpus_per_replica` or `max_seq_len`.
+    """
+    location = f"{SPEC_INFERENCE}.{INFERENCE_VLLM_CONFIG}"
+    if not isinstance(value, dict):
+        raise ValueError(f"{location} must be an object")
+    sizes = {}
+    for key in (WIRE_TENSOR_PARALLEL_SIZE, WIRE_PIPELINE_PARALLEL_SIZE, WIRE_MAX_MODEL_LEN):
+        if key in value:
+            size = value[key]
+            if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+                raise ValueError(f"{location}.{key} must be a positive integer")
+            sizes[key] = size
+    if WIRE_TENSOR_PARALLEL_SIZE in sizes or WIRE_PIPELINE_PARALLEL_SIZE in sizes:
+        tensor = sizes.get(WIRE_TENSOR_PARALLEL_SIZE, 1)
+        pipeline = sizes.get(WIRE_PIPELINE_PARALLEL_SIZE, 1)
+        if tensor * pipeline != gpus_per_replica:
+            raise ValueError(
+                f"{location}.{WIRE_TENSOR_PARALLEL_SIZE} {tensor} x {WIRE_PIPELINE_PARALLEL_SIZE} "
+                f"{pipeline} = {tensor * pipeline}, but {SPEC_DEPLOYMENT}.{DEPLOYMENT_GPUS_PER_REPLICA} "
+                f"is {gpus_per_replica}"
+            )
+    if sizes.get(WIRE_MAX_MODEL_LEN, max_seq_len) != max_seq_len:
+        raise ValueError(
+            f"{location}.{WIRE_MAX_MODEL_LEN} {sizes[WIRE_MAX_MODEL_LEN]} must equal "
+            f"{SPEC_INFERENCE}.{INFERENCE_MAX_SEQ_LEN} {max_seq_len}"
+        )
+    return copy.deepcopy(value)
 
 
 def _check_gateway_option(spec: ModelDeploymentSpec, gateway: str | None) -> None:

@@ -410,6 +410,38 @@ def test_create_dry_run_prints_an_external_source_with_its_stage_path(tmp_path, 
     assert json.loads(stdout.getvalue())["source"] == source
 
 
+def test_create_dry_run_keeps_engine_options(tmp_path, monkeypatch):
+    inference = {
+        "max_seq_len": 8192,
+        "vllm_config": {"tensor_parallel_size": 1, "pipeline_parallel_size": 2,
+                        "speculative_config": {"method": "ngram", "num_speculative_tokens": 4}},
+    }
+    spec_path = tmp_path / "deployment.json"
+    spec_path.write_text(
+        json.dumps(
+            {
+                "deployment": {"class": "EVALUATION", "min_replicas": 1, "gpus_per_replica": 2, "gpu_type": "H200"},
+                "source": {"type": "base_model", "model": "Qwen/Qwen3-8B"},
+                "inference": inference,
+            }
+        )
+    )
+
+    def no_client():
+        raise AssertionError("dry-run must not build a client")
+
+    monkeypatch.setattr(cli, "_load_cortex_training_client_class", no_client)
+    stdout = io.StringIO()
+    result = cli.main(
+        ["model-deployment", "create", "--spec", str(spec_path), "--dry-run"],
+        stdout=stdout,
+        stderr=io.StringIO(),
+    )
+
+    assert result == 0
+    assert json.loads(stdout.getvalue())["inference"] == inference
+
+
 def test_create_dry_run_reports_spec_errors(tmp_path):
     spec_path = tmp_path / "deployment.json"
     spec_path.write_text(json.dumps({"deployment": {"class": "EVALUATION"}}))

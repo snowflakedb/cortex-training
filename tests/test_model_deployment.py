@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import ssl
 from dataclasses import replace
 from pathlib import Path
@@ -1004,6 +1005,96 @@ def test_documented_deployment_json_translates_to_the_deployments_body():
         },
         "inference": {"max_seq_len": 8192, "vllm_config": {"tensor_parallel_size": 2, "max_model_len": 8192}},
     }
+
+
+def engine_spec(vllm_config: dict, *, gpus: int = 4, max_seq_len: int = 8192) -> ModelDeploymentSpec:
+    value = deployment_spec(gpus=gpus, max_seq_len=max_seq_len)
+    value["inference"]["vllm_config"] = vllm_config
+    return ModelDeploymentSpec.from_dict(value)
+
+
+@pytest.mark.parametrize(
+    ("vllm_config", "sent"),
+    [
+        ({}, {"tensor_parallel_size": 4, "max_model_len": 8192}),
+        (
+            {"speculative_config": {"method": "ngram", "num_speculative_tokens": 4}},
+            {
+                "speculative_config": {"method": "ngram", "num_speculative_tokens": 4},
+                "tensor_parallel_size": 4,
+                "max_model_len": 8192,
+            },
+        ),
+        ({"tensor_parallel_size": 4}, {"tensor_parallel_size": 4, "max_model_len": 8192}),
+        (
+            {"tensor_parallel_size": 2, "pipeline_parallel_size": 2},
+            {"tensor_parallel_size": 2, "pipeline_parallel_size": 2, "max_model_len": 8192},
+        ),
+        ({"pipeline_parallel_size": 4}, {"pipeline_parallel_size": 4, "max_model_len": 8192}),
+        ({"max_model_len": 8192}, {"tensor_parallel_size": 4, "max_model_len": 8192}),
+    ],
+)
+def test_engine_options_are_sent_with_sizes_that_fill_gpus_per_replica(vllm_config, sent):
+    """Without TP or PP the client sets TP to gpus_per_replica; with them it sends what was given."""
+    body = engine_spec(vllm_config)._to_deployments_body()
+    assert body["inference"] == {"max_seq_len": 8192, "vllm_config": sent}
+
+
+@pytest.mark.parametrize(
+    ("vllm_config", "error"),
+    [
+        ("tp=2", "inference.vllm_config must be an object"),
+        (
+            {"tensor_parallel_size": 2},
+            "inference.vllm_config.tensor_parallel_size 2 x pipeline_parallel_size 1 = 2, "
+            "but deployment.gpus_per_replica is 4",
+        ),
+        (
+            {"tensor_parallel_size": 4, "pipeline_parallel_size": 2},
+            "tensor_parallel_size 4 x pipeline_parallel_size 2 = 8, but deployment.gpus_per_replica is 4",
+        ),
+        ({"tensor_parallel_size": 0}, "inference.vllm_config.tensor_parallel_size must be a positive integer"),
+        ({"pipeline_parallel_size": 2.0}, "inference.vllm_config.pipeline_parallel_size must be a positive integer"),
+        ({"tensor_parallel_size": True}, "inference.vllm_config.tensor_parallel_size must be a positive integer"),
+        ({"max_model_len": 4096}, "inference.vllm_config.max_model_len 4096 must equal inference.max_seq_len 8192"),
+        ({"max_model_len": "8192"}, "inference.vllm_config.max_model_len must be a positive integer"),
+    ],
+)
+def test_engine_options_that_contradict_the_spec_are_refused(vllm_config, error):
+    with pytest.raises(ValueError, match=re.escape(error)):
+        engine_spec(vllm_config)
+
+
+def test_inference_still_refuses_unknown_keys():
+    value = deployment_spec()
+    value["inference"]["engine"] = {}
+    with pytest.raises(ValueError, match="inference contains unsupported field"):
+        ModelDeploymentSpec.from_dict(value)
+
+
+def test_engine_options_round_trip_through_the_public_spec_and_are_not_shared():
+    raw = {"speculative_config": {"method": "ngram", "num_speculative_tokens": 4}, "tensor_parallel_size": 4}
+    value = deployment_spec(gpus=4)
+    value["inference"]["vllm_config"] = raw
+    spec = ModelDeploymentSpec.from_dict(value)
+    raw["speculative_config"]["num_speculative_tokens"] = 9
+    public = spec.to_public_spec()
+    assert public["inference"]["vllm_config"] == {
+        "speculative_config": {"method": "ngram", "num_speculative_tokens": 4},
+        "tensor_parallel_size": 4,
+    }
+    public["inference"]["vllm_config"]["speculative_config"]["method"] = "mtp"
+    spec._to_deployments_body()["inference"]["vllm_config"]["speculative_config"]["method"] = "suffix"
+    assert spec.vllm_config["speculative_config"]["method"] == "ngram"
+    assert ModelDeploymentSpec.from_dict(spec.to_public_spec()) == spec
+    hash(spec)
+
+
+def test_a_spec_without_engine_options_is_unchanged():
+    spec = ModelDeploymentSpec.from_dict(deployment_spec(gpus=2))
+    assert spec.vllm_config is None
+    assert "vllm_config" not in spec.to_public_spec()["inference"]
+    assert spec._to_deployments_body()["inference"]["vllm_config"] == {"tensor_parallel_size": 2, "max_model_len": 8192}
 
 
 def test_failed_deployment_metadata_reports_every_design_doc_list_field():

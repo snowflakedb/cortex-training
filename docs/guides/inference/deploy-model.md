@@ -43,10 +43,25 @@ the stage folder and the base model they were trained from:
 "source": {"type": "external", "model": "Qwen/Qwen3-8B", "stage_path": "@MY_DB.MY_SCHEMA.MODEL_IMPORT/qwen-sft-run7"}
 ```
 
-`gpus_per_replica` (1, 2, 4, or 8) is each replica's tensor-parallel size, and
+`gpus_per_replica` (1, 2, 4, or 8) is the number of GPUs in each replica, and
 `min_replicas * gpus_per_replica` must be at most 8 or a multiple of 8. Which
-models can be deployed is decided by the server. Check a spec without creating
-anything:
+models can be deployed is decided by the server.
+
+To set engine options, add `inference.vllm_config`. For example, speculative
+decoding with prompt lookup, which needs no draft model:
+
+```json
+"inference": {"max_seq_len": 8192,
+              "vllm_config": {"speculative_config": {"method": "ngram", "num_speculative_tokens": 4}}}
+```
+
+Each replica runs with tensor parallelism across its GPUs. To split it
+differently, set `tensor_parallel_size` and `pipeline_parallel_size`: their
+product must equal `gpus_per_replica`, so `{"tensor_parallel_size": 2,
+"pipeline_parallel_size": 2}` needs `gpus_per_replica` 4. A `max_model_len`
+must equal `max_seq_len`. `describe` and `list` don't show engine options.
+
+Check a spec without creating anything:
 
 ```bash
 cortex-training model-deployment create --spec deployment.json --dry-run
