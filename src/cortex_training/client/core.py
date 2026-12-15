@@ -1962,8 +1962,8 @@ def _model_deployment_metadata(
     )
     vllm_location = f"{WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG}"
     if vllm_config is None:
-        # A PRODUCTION deployment or a registered version made by an older client stores
-        # no engine options, so GPUs per replica come from the totals.
+        # An older client stored no engine options for a PRODUCTION deployment or a
+        # registered version, so GPUs per replica come from the totals.
         vllm_config = {}
         if total_gpus % replicas:
             raise ValueError(

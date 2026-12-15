@@ -211,6 +211,7 @@ def test_a_deployment_with_engine_options_but_no_sizes_runs_one_gpu_per_replica(
     [
         ({"pipeline_parallel_size": 2.0}, 2.0, 4.0, 2),
         ({"tensor_parallel_size": 2.0, "pipeline_parallel_size": 2.0}, 1.0, 4.0, 4),
+        ({"tensor_parallel_size": None, "pipeline_parallel_size": 2.0}, 1.0, 2.0, 2),
     ],
 )
 def test_gpus_per_replica_is_tensor_times_pipeline_parallel_size(vllm_config, replicas, n_gpus, gpus_per_replica):

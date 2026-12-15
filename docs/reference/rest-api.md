@@ -4303,12 +4303,14 @@ than hidden by a fallback.
 The client reports what the server stored and does not re-check admission rules,
 so a deployment using a model or GPU shape this client does not know about is
 still listed. Each replica uses `tensor_parallel_size * pipeline_parallel_size`
-GPUs, where an unset size is 1, as the service runs it. An older record with no
-`vllm_config` is still read from its totals, as `n_gpus / num_replicas`. A record is
-rejected only if it is malformed: a count or size that isn't a positive whole
-number, a `vllm_config` that isn't an object, GPUs per replica that don't fill
-`n_gpus` across `num_replicas`, or a stored `max_model_len` that differs from
-`max_seq_len`. `list_model_deployments` leaves out, with a
+GPUs, where an unset or null size is 1, as the service runs it. A record that an
+older client made for a PRODUCTION deployment or a registered version stores no
+`vllm_config`; it is still read from its totals, as `n_gpus / num_replicas`. A
+record is rejected only if it is malformed: a count or size that isn't a
+positive whole number, a `vllm_config` that isn't an object, GPUs per replica
+that don't fill `n_gpus` across `num_replicas` (for a record with no
+`vllm_config`, an `n_gpus` that `num_replicas` doesn't divide evenly), or a
+stored `max_model_len` that differs from `max_seq_len`. `list_model_deployments` leaves out, with a
 warning, a record whose sub-job isn't a deployment configuration this client
 reads (a single `SAMPLING` sub-job whose `inference_config.deployment_class` is
 `EVALUATION` or `PRODUCTION`), so one such record doesn't fail the whole list. Reading that record by ID still
