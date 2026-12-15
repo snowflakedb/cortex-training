@@ -62,6 +62,7 @@ EXPECTED_FILES = {
     "Qwen/Qwen3-1.7B": _TRAINABLE_STANDARD + _b300(_TRAINABLE_STANDARD),
     "Qwen/Qwen3-4B-Instruct-2507": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
     "Qwen/Qwen3-8B": _TRAINABLE_STANDARD + _b300(_TRAINABLE_STANDARD),
+    "Qwen/Qwen3-TTS-12Hz-0.6B-Base": ["standard/h200-training-full"],
     "Qwen/Qwen3.5-2B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _b300(_TRAINABLE_LONG + _TRAINABLE_STANDARD),
     "Qwen/Qwen3.5-4B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _b300(_TRAINABLE_LONG + _TRAINABLE_STANDARD),
     "Qwen/Qwen3.5-9B": _TRAINABLE_STANDARD
@@ -133,9 +134,9 @@ def _config(body: dict) -> dict:
 
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
-        "models": 24,
-        "files": 170,
-        "training": 81,
+        "models": 25,
+        "files": 171,
+        "training": 82,
         "inference": 89,
         "rl": 78,
         "distillation": 1,
@@ -169,6 +170,7 @@ def test_catalog_models_include_license_links():
         "Qwen/Qwen3-0.6B": "Apache 2.0",
         "Qwen/Qwen3-1.7B": "Apache 2.0",
         "Qwen/Qwen3-8B": "Apache 2.0",
+        "Qwen/Qwen3-TTS-12Hz-0.6B-Base": "Apache 2.0",
         "Qwen/Qwen3.5-2B": "Apache 2.0",
         "Qwen/Qwen3.5-4B": "Apache 2.0",
         "Qwen/Qwen3.5-9B": "Apache 2.0",
@@ -298,6 +300,7 @@ def test_files_keep_their_source_sequence_lengths():
         ("Qwen/Qwen3-1.7B", "standard", "training"): 32768,
         ("Qwen/Qwen3-8B", "standard", "inference"): 32768,
         ("Qwen/Qwen3-8B", "standard", "training"): 32768,
+        ("Qwen/Qwen3-TTS-12Hz-0.6B-Base", "standard", "training"): 4096,
         ("Qwen/Qwen3.5-2B", "long", "inference"): 262144,
         ("Qwen/Qwen3.5-2B", "long", "training"): 262144,
         ("Qwen/Qwen3.5-2B", "standard", "inference"): 65536,
@@ -725,7 +728,7 @@ def _invalid(catalog_dir: Path, match: str) -> str:
 
 
 def test_copied_catalog_is_valid(catalog):
-    assert validate_catalog(catalog)["models"] == 24
+    assert validate_catalog(catalog)["models"] == 25
 
 
 def test_distillation_jobs_build_with_make_distillation_config(catalog):
