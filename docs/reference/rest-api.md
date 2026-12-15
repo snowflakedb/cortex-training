@@ -4305,9 +4305,10 @@ so a deployment using a model or GPU shape this client does not know about is
 still listed. Each replica uses `tensor_parallel_size * pipeline_parallel_size`
 GPUs, where an unset size is 1, as the service runs it. For a record with no
 `vllm_config`, GPUs per replica are `n_gpus / num_replicas`. A record is
-rejected only if it is malformed: non-positive counts, GPUs per replica that
-don't fill `n_gpus` across `num_replicas`, or a stored `max_model_len` that
-differs from `max_seq_len`. `list_model_deployments` leaves out, with a
+rejected only if it is malformed: a count or size that isn't a positive whole
+number, a `vllm_config` that isn't an object, GPUs per replica that don't fill
+`n_gpus` across `num_replicas`, or a stored `max_model_len` that differs from
+`max_seq_len`. `list_model_deployments` leaves out, with a
 warning, a record whose sub-job isn't a deployment configuration this client
 reads (a single `SAMPLING` sub-job whose `inference_config.deployment_class` is
 `EVALUATION` or `PRODUCTION`), so one such record doesn't fail the whole list. Reading that record by ID still

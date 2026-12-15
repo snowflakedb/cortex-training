@@ -1144,7 +1144,7 @@ def _broken(**changes):
         (_broken(pipeline_parallel_size=0), "pipeline_parallel_size must be a positive integer"),
         (_broken(pipeline_parallel_size=True), "pipeline_parallel_size must be a positive integer"),
         (_broken(n_gpus=7.0), "inconsistent replica GPU totals"),
-        (_broken(max_model_len=4096.0), "inconsistent sequence lengths"),
+        (_broken(max_model_len=4096.0), r"inconsistent sequence lengths \(max_model_len 4096 != max_seq_len 8192\)"),
         (_broken(model_name=""), "model_name must be a non-empty string"),
         (
             _broken(source_checkpoint_info={"source_job_id": "J", "checkpoint_id": ""}),

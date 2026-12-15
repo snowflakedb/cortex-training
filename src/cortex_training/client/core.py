@@ -1982,10 +1982,15 @@ def _model_deployment_metadata(
             for key in (WIRE_TENSOR_PARALLEL_SIZE, WIRE_PIPELINE_PARALLEL_SIZE)
             if vllm_config.get(key) is not None
         )
-    if vllm_config.get(WIRE_MAX_MODEL_LEN) is not None and _deployment_int(
-        vllm_config[WIRE_MAX_MODEL_LEN], location=f"{vllm_location}.{WIRE_MAX_MODEL_LEN}"
-    ) != max_seq_len:
-        raise ValueError("invalid marked deployment: inconsistent sequence lengths")
+    if vllm_config.get(WIRE_MAX_MODEL_LEN) is not None:
+        max_model_len = _deployment_int(
+            vllm_config[WIRE_MAX_MODEL_LEN], location=f"{vllm_location}.{WIRE_MAX_MODEL_LEN}"
+        )
+        if max_model_len != max_seq_len:
+            raise ValueError(
+                f"invalid marked deployment: inconsistent sequence lengths ({WIRE_MAX_MODEL_LEN} "
+                f"{max_model_len} != {WIRE_MAX_SEQ_LEN} {max_seq_len})"
+            )
     if total_gpus != replicas * gpus_per_replica:
         raise ValueError(
             f"invalid marked deployment: inconsistent replica GPU totals ({WIRE_NUM_REPLICAS} "
