@@ -1960,25 +1960,32 @@ def _model_deployment_metadata(
         _deployment_int(inference_config.get(key), location=f"{WIRE_INFERENCE_CONFIG}.{key}")
         for key in (WIRE_NUM_REPLICAS, WIRE_N_GPUS, WIRE_MAX_SEQ_LEN)
     )
+    vllm_location = f"{WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG}"
     if vllm_config is None:
+        # A PRODUCTION deployment or a registered version made by an older client stores
+        # no engine options, so GPUs per replica come from the totals.
         vllm_config = {}
+        gpus_per_replica = total_gpus // replicas
     elif not isinstance(vllm_config, dict):
         raise ValueError(
-            f"invalid marked deployment: {WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG} must be an object"
+            f"invalid marked deployment: {vllm_location} must be an object"
         )
-    vllm_location = f"{WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG}"
-    # The server runs each replica on tensor x pipeline parallel GPUs; an unset size is 1.
-    gpus_per_replica = math.prod(
-        _deployment_int(vllm_config[key], location=f"{vllm_location}.{key}")
-        for key in (WIRE_TENSOR_PARALLEL_SIZE, WIRE_PIPELINE_PARALLEL_SIZE)
-        if vllm_config.get(key) is not None
-    )
+    else:
+        # The server runs each replica on tensor x pipeline parallel GPUs; an unset size is 1.
+        gpus_per_replica = math.prod(
+            _deployment_int(vllm_config[key], location=f"{vllm_location}.{key}")
+            for key in (WIRE_TENSOR_PARALLEL_SIZE, WIRE_PIPELINE_PARALLEL_SIZE)
+            if vllm_config.get(key) is not None
+        )
     if vllm_config.get(WIRE_MAX_MODEL_LEN) is not None and _deployment_int(
         vllm_config[WIRE_MAX_MODEL_LEN], location=f"{vllm_location}.{WIRE_MAX_MODEL_LEN}"
     ) != max_seq_len:
         raise ValueError("invalid marked deployment: inconsistent sequence lengths")
     if total_gpus != replicas * gpus_per_replica:
-        raise ValueError("invalid marked deployment: inconsistent replica GPU totals")
+        raise ValueError(
+            f"invalid marked deployment: inconsistent replica GPU totals ({replicas} replicas x "
+            f"{gpus_per_replica} GPUs per replica != {WIRE_N_GPUS} {total_gpus})"
+        )
 
     # The server already admitted this deployment, so admission rules (supported
     # models, GPU minimums and shapes) are not re-checked here: a model or shape

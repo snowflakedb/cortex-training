@@ -163,7 +163,7 @@ def test_a_deployments_route_job_can_be_listed_and_described():
 
 
 
-def sized_job(vllm_config: dict, *, replicas: float, n_gpus: float) -> dict:
+def sized_job(vllm_config: dict | None, *, replicas: float, n_gpus: float) -> dict:
     return {
         "job_id": DEPLOYMENT_JOB_ID,
         "status": "JOB_STATE_RUNNING",
@@ -183,6 +183,13 @@ def sized_job(vllm_config: dict, *, replicas: float, n_gpus: float) -> dict:
             }
         ],
     }
+
+
+def test_a_deployment_without_engine_options_reads_its_shape_from_the_totals():
+    job = sized_job(None, replicas=1.0, n_gpus=2.0)
+    job["sub_jobs"][0]["inference_config"].pop("vllm_config")
+    out = client_module._model_deployment_metadata(job, f"sf-ct-{DEPLOYMENT_JOB_ID}")
+    assert (out["gpus_per_replica"], out["replicas"]) == (2, 1)
 
 
 def test_a_deployment_with_engine_options_but_no_sizes_runs_one_gpu_per_replica():
