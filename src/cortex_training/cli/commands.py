@@ -392,7 +392,10 @@ registry_model source and a "name" in "deployment" (letters, digits, _ and $,
 not starting with a digit); a checkpoint source is
 registered first (JOB_<job>/CP_<checkpoint>, or --model / --version). gpu_type
 is H200, B200, or B300; gpus_per_replica is 1, 2, 4, or 8; and
-min_replicas * gpus_per_replica must be at most 8 or a multiple of 8. Use
+min_replicas * gpus_per_replica must be at most 8 or a multiple of 8.
+"inference" may also carry "vllm_config" (engine options); its
+tensor_parallel_size x pipeline_parallel_size (each 1 if unset) must equal
+gpus_per_replica, and a max_model_len must equal max_seq_len. Use
 --dry-run to check a spec without creating anything.
 """
 

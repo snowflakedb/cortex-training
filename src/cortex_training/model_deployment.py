@@ -39,7 +39,7 @@ PRODUCTION_DEPLOYMENT_CLASS = "PRODUCTION"
 MODEL_DEPLOYMENT_CLASSES = (MODEL_DEPLOYMENT_CLASS, PRODUCTION_DEPLOYMENT_CLASS)
 # Public deployment IDs are sf-ct-<backing job UUID>.
 MODEL_DEPLOYMENT_ID_PREFIX = "sf-ct-"
-# Allowed GPUs per replica (the replica's tensor-parallel size). This copies a
+# Allowed GPUs per replica (tensor x pipeline parallel size). This copies a
 # server hardware-placement rule so a bad GPU shape fails in the CLI; update it
 # together with the server. Which models are supported, and the GPUs each
 # needs, is left to the server.
@@ -278,8 +278,8 @@ class ModelDeploymentSpec:
         vllm_config: Engine options sent with the deployment, or `None`. Its
             `tensor_parallel_size` times `pipeline_parallel_size` (each 1 if unset) is
             `gpus_per_replica`, and its `max_model_len`, if set, is `max_seq_len`.
-        debug: Internal debug directives (`job` and `sub_job`, each mapping a name to a
-            string), or `None`. The server refuses them unless they're enabled for the account.
+        debug: Internal directives sent as the request's `debug`, or `None`. The server
+            refuses them unless they're enabled for the account.
     """
 
     # None for a checkpoint source until create reads it from the source job.
@@ -328,7 +328,10 @@ class ModelDeploymentSpec:
                 holds them. PRODUCTION needs a checkpoint or registered source and a
                 `deployment.name`. The name is a letter or
                 underscore, then letters, digits, underscores, or `$`, at most 255
-                characters, with no quotes.
+                characters, with no quotes. `inference.vllm_config` holds engine options:
+                its `tensor_parallel_size` times `pipeline_parallel_size` (each 1 if unset)
+                must equal `gpus_per_replica`, and its `max_model_len`, if set, must equal
+                `max_seq_len`.
 
         Returns:
             The validated spec.
@@ -581,7 +584,8 @@ class ModelDeploymentSpec:
         """Return the spec in the JSON form that `from_dict` accepts.
 
         Returns:
-            A dictionary with `deployment`, `source`, and `inference` fields.
+            A dictionary with `deployment`, `source`, and `inference` fields, and `debug`
+                when set.
         """
         deployment = {
             DEPLOYMENT_CLASS: self.deployment_class,

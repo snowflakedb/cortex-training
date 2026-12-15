@@ -1098,18 +1098,18 @@ def test_a_spec_without_engine_options_is_unchanged():
 
 
 def test_debug_options_are_sent_and_round_trip():
-    debug = {"job": {"image_tag": "release_20261105_230535_36b89b20959"}, "sub_job": {"x": "1"}}
+    debug = {"job": {"image_tag": "TAG"}, "sub_job": {"x": "1"}}
     value = deployment_spec()
     value["debug"] = debug
     spec = ModelDeploymentSpec.from_dict(value)
     debug["job"]["image_tag"] = "changed"
     assert spec._to_deployments_body()["debug"] == {
-        "job": {"image_tag": "release_20261105_230535_36b89b20959"},
+        "job": {"image_tag": "TAG"},
         "sub_job": {"x": "1"},
     }
     spec._to_deployments_body()["debug"]["job"]["image_tag"] = "changed"
     assert ModelDeploymentSpec.from_dict(spec.to_public_spec()) == spec
-    assert spec.debug["job"]["image_tag"] == "release_20261105_230535_36b89b20959"
+    assert spec.debug["job"]["image_tag"] == "TAG"
     hash(spec)
 
 

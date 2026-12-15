@@ -4113,7 +4113,7 @@ Client-side checks (all others are left to the server):
 
 | Field | Rule |
 |---|---|
-| every object | no unknown keys; an error names both unknown and missing keys, so a typo such as `min_replica` is reported as such |
+| every object except `inference.vllm_config` | no unknown keys; an error names both unknown and missing keys, so a typo such as `min_replica` is reported as such |
 | `deployment.class` | `"EVALUATION"` or `"PRODUCTION"`; `PRODUCTION` needs a `checkpoint` or `registry_model` source |
 | `deployment.name` | required for `PRODUCTION`, refused for `EVALUATION`; an unquoted identifier (a letter or `_`, then letters, digits, `_` or `$`), at most 255 characters. Checked before a checkpoint source is registered |
 | `source.type` | `base_model`, `checkpoint`, `registry_model`, or `external`; every source field a non-empty string |
