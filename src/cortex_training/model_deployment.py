@@ -697,6 +697,7 @@ def _engine_options(value: Any, *, gpus_per_replica: int, max_seq_len: int) -> d
             if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
                 raise ValueError(f"{location}.{key} must be a positive integer")
             sizes[key] = size
+    # The same TP x PP rule as _job_config._sampling_replica_width and the deployment reader in core.py.
     if WIRE_TENSOR_PARALLEL_SIZE in sizes or WIRE_PIPELINE_PARALLEL_SIZE in sizes:
         tensor = sizes.get(WIRE_TENSOR_PARALLEL_SIZE, 1)
         pipeline = sizes.get(WIRE_PIPELINE_PARALLEL_SIZE, 1)
