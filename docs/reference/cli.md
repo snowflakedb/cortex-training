@@ -1415,8 +1415,8 @@ only when the version it asked for (`--version`, or the default
 `CP_<checkpoint>`) came from this checkpoint. If the
 deployment request then fails, the error names the registered version, and
 says the next `create` reuses it, except for the refusals listed below. A
-`PRODUCTION` deployment needs `deployment.name`, uses `gpus_per_replica` 1,
-and cannot use a `base_model` source. The name is an unquoted identifier: a
+`PRODUCTION` deployment needs `deployment.name`, and cannot use a
+`base_model` or `external` source. The name is an unquoted identifier: a
 letter or underscore, then letters, digits, underscores, or `$`, at most 255
 characters (`SUPPORT_BOT`, not `support-bot` or `"Support Bot"`). `create`
 checks it before it registers anything, and also asks the service whether a

@@ -137,7 +137,7 @@ def test_create_from_a_registered_version_posts_to_the_deployments_route():
 
 
 def test_a_deployments_route_job_can_be_listed_and_described():
-    """A PRODUCTION deployment, or a registered version deployed by an older client, stores no vllm_config."""
+    """A PRODUCTION deployment or a registered version made by an older client stores no vllm_config."""
     job = {
         "job_id": DEPLOYMENT_JOB_ID,
         "status": "JOB_STATE_RUNNING",
@@ -235,6 +235,7 @@ def test_production_checkpoint_is_registered_then_deployed_from_the_version():
     assert instance._session.post.call_args.args[0].endswith("/deployments")
     assert body["deployment"] == {"class": "PRODUCTION", "min_replicas": 2, "gpu_type": "H200", "name": "SUPPORT_BOT"}
     assert body["source"]["registry_model"] == {"name": "DB.SCH.JOB_X", "version": "CP_1"}
+    assert body["inference"] == {"max_seq_len": 8192, "vllm_config": {"tensor_parallel_size": 1, "max_model_len": 8192}}
     assert out["deployment_class"] == "PRODUCTION"
 
 
@@ -463,8 +464,7 @@ def test_evaluation_checkpoint_still_deploys_straight_from_the_checkpoint():
 def test_production_spec_rules():
     with pytest.raises(ValueError, match="needs a 'checkpoint' or 'registry_model' source"):
         ModelDeploymentSpec.from_dict({**production_checkpoint_spec(), "source": {"type": "base_model", "model": "Q"}})
-    with pytest.raises(ValueError, match="must be 1"):
-        ModelDeploymentSpec.from_dict(production_checkpoint_spec(gpus_per_replica=2))
+    assert ModelDeploymentSpec.from_dict(production_checkpoint_spec(gpus_per_replica=2)).gpus_per_replica == 2
     evaluation = production_checkpoint_spec(name="X")
     evaluation["deployment"]["class"] = "EVALUATION"
     with pytest.raises(ValueError, match="name is only for PRODUCTION"):

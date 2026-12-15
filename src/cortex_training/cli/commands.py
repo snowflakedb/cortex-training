@@ -389,7 +389,7 @@ For weights imported from a stage (EVALUATION only), use:
 
 class is EVALUATION or PRODUCTION. A PRODUCTION deployment needs a checkpoint or
 registry_model source and a "name" in "deployment" (letters, digits, _ and $,
-not starting with a digit), and uses gpus_per_replica 1; a checkpoint source is
+not starting with a digit); a checkpoint source is
 registered first (JOB_<job>/CP_<checkpoint>, or --model / --version). gpu_type
 is H200, B200, or B300; gpus_per_replica is 1, 2, 4, or 8; and
 min_replicas * gpus_per_replica must be at most 8 or a multiple of 8. Use

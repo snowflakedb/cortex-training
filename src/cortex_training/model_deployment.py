@@ -313,8 +313,8 @@ class ModelDeploymentSpec:
                 checkpoint must be a completed `weights-only` checkpoint. A `registry_model`
                 source has `model` and `version`. An `external` source has `model`, the base
                 model the weights were trained from, and `stage_path`, the stage folder that
-                holds them. PRODUCTION needs a checkpoint or registered source, a
-                `deployment.name`, and `gpus_per_replica` 1. The name is a letter or
+                holds them. PRODUCTION needs a checkpoint or registered source and a
+                `deployment.name`. The name is a letter or
                 underscore, then letters, digits, underscores, or `$`, at most 255
                 characters, with no quotes.
 
@@ -491,10 +491,6 @@ class ModelDeploymentSpec:
         # shape fails before anything is sent.
         if gpus_per_replica not in MODEL_DEPLOYMENT_GPU_WIDTHS:
             raise ValueError(f"{gpus_per_replica_location} must be one of 1, 2, 4, or 8")
-        if production and gpus_per_replica != 1:
-            raise ValueError(
-                f"{gpus_per_replica_location} must be 1 for a {PRODUCTION_DEPLOYMENT_CLASS} deployment"
-            )
         total_gpus = min_replicas * gpus_per_replica
         if total_gpus > 8 and total_gpus % 8 != 0:
             raise ValueError(
@@ -608,14 +604,13 @@ class ModelDeploymentSpec:
         }
         if self.deployment_name:
             deployment[DEPLOYMENT_NAME] = self.deployment_name
-        inference: dict[str, Any] = {INFERENCE_MAX_SEQ_LEN: self.max_seq_len}
-        if self.deployment_class != PRODUCTION_DEPLOYMENT_CLASS:
-            # Sized as a create-job deployment is. PRODUCTION is always one GPU per
-            # replica, the server's default, so its body names no engine settings.
-            inference[WIRE_VLLM_CONFIG] = {
+        inference = {
+            INFERENCE_MAX_SEQ_LEN: self.max_seq_len,
+            WIRE_VLLM_CONFIG: {
                 WIRE_TENSOR_PARALLEL_SIZE: self.gpus_per_replica,
                 WIRE_MAX_MODEL_LEN: self.max_seq_len,
-            }
+            },
+        }
         return {SPEC_DEPLOYMENT: deployment, SPEC_SOURCE: source, SPEC_INFERENCE: inference}
 
 

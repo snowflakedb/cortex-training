@@ -1968,8 +1968,8 @@ def _model_deployment_metadata(
         if max_model_len != max_seq_len:
             raise ValueError("invalid marked deployment: inconsistent sequence lengths")
     elif vllm_config is None:
-        # A PRODUCTION deployment, or a registered version deployed by an older
-        # client, stores no engine settings, so GPUs per replica come from the totals.
+        # A PRODUCTION deployment or a registered version made by an older client
+        # stores no engine settings, so GPUs per replica come from the totals.
         if total_gpus % replicas:
             raise ValueError("invalid marked deployment: inconsistent replica GPU totals")
         gpus_per_replica = total_gpus // replicas

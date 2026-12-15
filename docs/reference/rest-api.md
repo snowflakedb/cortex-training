@@ -4101,7 +4101,7 @@ Client-side checks (all others are left to the server):
 | Field | Rule |
 |---|---|
 | every object | no unknown keys; an error names both unknown and missing keys, so a typo such as `min_replica` is reported as such |
-| `deployment.class` | `"EVALUATION"` or `"PRODUCTION"`; `PRODUCTION` needs a `checkpoint` or `registry_model` source and `gpus_per_replica` 1 |
+| `deployment.class` | `"EVALUATION"` or `"PRODUCTION"`; `PRODUCTION` needs a `checkpoint` or `registry_model` source |
 | `deployment.name` | required for `PRODUCTION`, refused for `EVALUATION`; an unquoted identifier (a letter or `_`, then letters, digits, `_` or `$`), at most 255 characters. Checked before a checkpoint source is registered |
 | `source.type` | `base_model`, `checkpoint`, `registry_model`, or `external`; every source field a non-empty string |
 | `registry_model` source | `model` and `version` required |
@@ -4134,8 +4134,7 @@ except that a checkpoint source becomes
 `{"type": "checkpoint", "model": <the source job's model>, "checkpoint": {"job_id", "checkpoint_id"}}`
 and a `registry_model` source becomes
 `{"type": "registry_model", "registry_model": {"name", "version"}}`. A
-`PRODUCTION` body also has `deployment.name`, and its `inference` is only
-`{"max_seq_len"}`. The response is `{"job_id", "model_id": "sf-ct-<UUID>"}`,
+`PRODUCTION` body also has `deployment.name`. The response is `{"job_id", "model_id": "sf-ct-<UUID>"}`,
 plus `name` for `PRODUCTION`.
 
 The deployments route is on by default. Where an account has turned it off,
