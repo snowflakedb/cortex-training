@@ -1959,24 +1959,29 @@ def _model_deployment_metadata(
         _deployment_int(inference_config.get(key), location=f"{WIRE_INFERENCE_CONFIG}.{key}")
         for key in (WIRE_NUM_REPLICAS, WIRE_N_GPUS, WIRE_MAX_SEQ_LEN)
     )
-    if isinstance(vllm_config, dict):
-        vllm_location = f"{WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG}"
-        gpus_per_replica, max_model_len = (
-            _deployment_int(vllm_config.get(key), location=f"{vllm_location}.{key}")
-            for key in (WIRE_TENSOR_PARALLEL_SIZE, WIRE_MAX_MODEL_LEN)
+    if vllm_config is None:
+        vllm_config = {}
+    elif not isinstance(vllm_config, dict):
+        raise ValueError(
+            f"invalid marked deployment: {WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG} must be an object"
         )
-        if max_model_len != max_seq_len:
-            raise ValueError("invalid marked deployment: inconsistent sequence lengths")
-    elif vllm_config is None:
-        # A PRODUCTION deployment or a registered version made by an older client
-        # stores no engine settings, so GPUs per replica come from the totals.
+    vllm_location = f"{WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG}"
+    if vllm_config.get(WIRE_TENSOR_PARALLEL_SIZE) is None:
+        # Engine sizes are optional: a PRODUCTION deployment, a registered version made by
+        # an older client, or one created with only other engine options stores none, so
+        # GPUs per replica come from the totals.
         if total_gpus % replicas:
             raise ValueError("invalid marked deployment: inconsistent replica GPU totals")
         gpus_per_replica = total_gpus // replicas
     else:
-        raise ValueError(
-            f"invalid marked deployment: {WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG} must be an object"
+        gpus_per_replica = _deployment_int(
+            vllm_config[WIRE_TENSOR_PARALLEL_SIZE],
+            location=f"{vllm_location}.{WIRE_TENSOR_PARALLEL_SIZE}",
         )
+    if vllm_config.get(WIRE_MAX_MODEL_LEN) is not None and _deployment_int(
+        vllm_config[WIRE_MAX_MODEL_LEN], location=f"{vllm_location}.{WIRE_MAX_MODEL_LEN}"
+    ) != max_seq_len:
+        raise ValueError("invalid marked deployment: inconsistent sequence lengths")
     if total_gpus != replicas * gpus_per_replica:
         raise ValueError("invalid marked deployment: inconsistent replica GPU totals")
 

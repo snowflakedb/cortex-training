@@ -163,6 +163,31 @@ def test_a_deployments_route_job_can_be_listed_and_described():
 
 
 
+def test_a_deployment_with_engine_options_but_no_sizes_reads_its_shape_from_the_totals():
+    """Engine options without tensor_parallel_size or max_model_len, as another tool may send."""
+    job = {
+        "job_id": DEPLOYMENT_JOB_ID,
+        "status": "JOB_STATE_RUNNING",
+        "hardware": "H200",
+        "sub_jobs": [
+            {
+                "sub_job_id": f"{DEPLOYMENT_JOB_ID}:sampling:0",
+                "job_type": "SAMPLING",
+                "model_name": "Qwen/Qwen3-8B",
+                "inference_config": {
+                    "deployment_class": "EVALUATION",
+                    "max_seq_len": 4096.0,
+                    "n_gpus": 4.0,
+                    "num_replicas": 2.0,
+                    "vllm_config": {"speculative_config": {"method": "draft_model", "model": "Qwen/Qwen3-0.6B"}},
+                },
+            }
+        ],
+    }
+    out = client_module._model_deployment_metadata(job, f"sf-ct-{DEPLOYMENT_JOB_ID}")
+    assert (out["gpus_per_replica"], out["replicas"], out["max_seq_len"]) == (2, 2, 4096)
+
+
 def checkpoint_spec_file(tmp_path: Path, deployment_class: str = "EVALUATION") -> Path:
     path = tmp_path / "spec.json"
     deployment = {"class": deployment_class, "min_replicas": 1, "gpus_per_replica": 1, "gpu_type": "H200"}
