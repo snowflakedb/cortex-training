@@ -59,4 +59,14 @@ The loss conditions as generation does. Qwen3-TTS's own `finetuning/sft_12hz.py`
 
 ## Results
 
-Not yet validated on GPUs.
+A run with the defaults took about 8 minutes on one H200, at 1.2 seconds a step. The intelligibility check below uses the 16 held-out lines and Whisper small.en. Speaker similarity is the cosine between speaker-encoder embeddings of the generated speech and of the reference clip.
+
+| Voice | Word error rate | Speaker similarity |
+|---|---|---|
+| Base model, reference voice inserted, untrained | 0.017 | 0.990 |
+| Step 100 | 0.026 | 0.988 |
+| Step 200 (end of epoch 1) | 0.040 | 0.988 |
+| Step 374 (end of epoch 2) | 0.069 | 0.989 |
+| Real LJSpeech recordings | | 0.989 |
+
+The base model already clones LJSpeech's voice from the one reference clip, so fine-tuning has little to gain on this dataset. Speaker similarity stays at the level of real recordings, while intelligibility on new text drops the longer the run goes. In the second epoch the training loss falls sharply, which suggests the model is memorizing the 1,500 clips. Treat the defaults as a check that the path works, not as tuned settings. Decoding samples randomly, so 16 lines give a noisy word error rate.
