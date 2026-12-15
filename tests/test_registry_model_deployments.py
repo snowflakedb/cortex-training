@@ -192,6 +192,13 @@ def test_a_deployment_without_engine_options_reads_its_shape_from_the_totals():
     assert (out["gpus_per_replica"], out["replicas"]) == (2, 1)
 
 
+def test_a_deployment_without_engine_options_rejects_an_uneven_gpu_split():
+    job = sized_job(None, replicas=2.0, n_gpus=1.0)
+    job["sub_jobs"][0]["inference_config"].pop("vllm_config")
+    with pytest.raises(ValueError, match="n_gpus 1 isn't divisible by num_replicas 2"):
+        client_module._model_deployment_metadata(job, f"sf-ct-{DEPLOYMENT_JOB_ID}")
+
+
 def test_a_deployment_with_engine_options_but_no_sizes_runs_one_gpu_per_replica():
     """Engine options without tensor_parallel_size or max_model_len, as another tool may send."""
     job = sized_job(

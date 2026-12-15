@@ -1965,6 +1965,11 @@ def _model_deployment_metadata(
         # A PRODUCTION deployment or a registered version made by an older client stores
         # no engine options, so GPUs per replica come from the totals.
         vllm_config = {}
+        if total_gpus % replicas:
+            raise ValueError(
+                f"invalid marked deployment: {WIRE_N_GPUS} {total_gpus} isn't divisible by "
+                f"{WIRE_NUM_REPLICAS} {replicas}"
+            )
         gpus_per_replica = total_gpus // replicas
     elif not isinstance(vllm_config, dict):
         raise ValueError(
@@ -1983,8 +1988,8 @@ def _model_deployment_metadata(
         raise ValueError("invalid marked deployment: inconsistent sequence lengths")
     if total_gpus != replicas * gpus_per_replica:
         raise ValueError(
-            f"invalid marked deployment: inconsistent replica GPU totals ({replicas} replicas x "
-            f"{gpus_per_replica} GPUs per replica != {WIRE_N_GPUS} {total_gpus})"
+            f"invalid marked deployment: inconsistent replica GPU totals ({WIRE_NUM_REPLICAS} "
+            f"{replicas} x GPUs per replica {gpus_per_replica} != {WIRE_N_GPUS} {total_gpus})"
         )
 
     # The server already admitted this deployment, so admission rules (supported
