@@ -4305,8 +4305,8 @@ so a deployment using a model or GPU shape this client does not know about is
 still listed. Each replica uses `tensor_parallel_size * pipeline_parallel_size`
 GPUs, where an unset or null size is 1, as the service runs it. A record that an
 older client made for a PRODUCTION deployment or a registered version stores no
-`vllm_config`; it is still read from its totals, as `n_gpus / num_replicas`. A
-record is rejected only if it is malformed: a count or size that isn't a
+`vllm_config`; it is still read from its totals, as `n_gpus / num_replicas`.
+The shape fields are rejected only if they are malformed: a count or size that isn't a
 positive whole number, a `vllm_config` that isn't an object, GPUs per replica
 that don't fill `n_gpus` across `num_replicas` (for a record with no
 `vllm_config`, an `n_gpus` that `num_replicas` doesn't divide evenly), or a

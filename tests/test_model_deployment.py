@@ -1158,6 +1158,51 @@ def test_metadata_rejects_a_broken_stored_deployment(job, error):
         client_module._model_deployment_metadata(job, DEPLOYMENT_ID)
 
 
+def _sized(vllm_config: dict | None, *, replicas: float, n_gpus: float) -> dict:
+    """A marked job with the given engine sizes and totals; None stores no vllm_config."""
+    job = marked_job()
+    config = job["sub_jobs"][0]["inference_config"]
+    config.update(num_replicas=replicas, n_gpus=n_gpus)
+    if vllm_config is None:
+        config.pop("vllm_config")
+    else:
+        config["vllm_config"] = vllm_config
+    return job
+
+
+@pytest.mark.parametrize(
+    ("vllm_config", "replicas", "n_gpus", "gpus_per_replica"),
+    [
+        ({"speculative_config": {"method": "draft_model", "model": "Qwen/Qwen3-0.6B"}}, 2.0, 2.0, 1),
+        ({"pipeline_parallel_size": 2.0}, 2.0, 4.0, 2),
+        ({"tensor_parallel_size": 2.0, "pipeline_parallel_size": 2.0}, 1.0, 4.0, 4),
+        ({"tensor_parallel_size": None, "pipeline_parallel_size": 2.0}, 1.0, 2.0, 2),
+        (None, 1.0, 2.0, 2),
+    ],
+)
+def test_gpus_per_replica_is_tensor_times_pipeline_parallel_size(vllm_config, replicas, n_gpus, gpus_per_replica):
+    """An unset size is 1; a record with no vllm_config is read from its totals."""
+    out = client_module._model_deployment_metadata(
+        _sized(vllm_config, replicas=replicas, n_gpus=n_gpus), DEPLOYMENT_ID
+    )
+    assert (out["gpus_per_replica"], out["replicas"]) == (gpus_per_replica, int(replicas))
+
+
+@pytest.mark.parametrize(
+    "job,error",
+    [
+        (
+            _sized({"tensor_parallel_size": 2.0, "pipeline_parallel_size": 2.0}, replicas=1.0, n_gpus=2.0),
+            "inconsistent replica GPU totals",
+        ),
+        (_sized(None, replicas=2.0, n_gpus=1.0), "n_gpus 1 isn't divisible by num_replicas 2"),
+    ],
+)
+def test_metadata_rejects_engine_sizes_that_do_not_fill_the_gpu_total(job, error):
+    with pytest.raises(ValueError, match=error):
+        client_module._model_deployment_metadata(job, DEPLOYMENT_ID)
+
+
 def test_metadata_rejects_a_job_that_is_not_a_deployment():
     with pytest.raises(ValueError, match="not a model deployment"):
         client_module._model_deployment_metadata({"sub_jobs": []}, DEPLOYMENT_ID)
