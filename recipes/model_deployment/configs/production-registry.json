@@ -1,0 +1,17 @@
+{
+  "deployment": {
+    "class": "PRODUCTION",
+    "name": "SUPPORT_BOT",
+    "min_replicas": 1,
+    "gpus_per_replica": 1,
+    "gpu_type": "H200"
+  },
+  "source": {
+    "type": "registry_model",
+    "model": "MY_DB.MY_SCHEMA.MY_MODEL",
+    "version": "V1"
+  },
+  "inference": {
+    "max_seq_len": 8192
+  }
+}

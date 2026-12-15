@@ -1,7 +1,8 @@
 # Deploy a Model for Streaming Inference
 
-A model deployment serves a base model or a training checkpoint as an
-OpenAI-compatible chat endpoint, for real-time (streaming) inference: each
+A model deployment serves a base model, a training checkpoint, a registered
+model version, or weights imported from a stage as an OpenAI-compatible chat
+endpoint, for real-time (streaming) inference: each
 request gets its reply token by token as it is generated. Deployments are
 managed with `cortex-training model-deployment`, and you call them with any
 OpenAI-compatible client, `requests`, or `curl`.
@@ -11,8 +12,19 @@ For a runnable version of this page, see the
 generate through the Cortex Training generate API instead, see
 [Serve a Training Checkpoint](serve-checkpoint.md).
 
-Only `EVALUATION` deployments are supported today. They are ephemeral: a
-deployment holds its GPUs until you drop it.
+A deployment's `class` decides how it is used:
+
+| | `EVALUATION` | `PRODUCTION` |
+|---|---|---|
+| For | Trying a model or checkpoint yourself | Serving a model to applications |
+| Source | A base model, a checkpoint, weights in a stage, or a registered version | A registered version |
+| Name | None: called by its ID, `sf-ct-<UUID>` | Required, such as `SUPPORT_BOT`; called by its full name `DB.SCHEMA.SUPPORT_BOT` |
+| Called through | The schema's `.../cortex-training/inference/v1` URL | The account's default AI Gateway, `SNOWFLAKE` |
+| Sign-in for calls | Your profile's session, or a PAT | A bearer token: OAuth, a key-pair JWT, or a PAT |
+
+Both hold their GPUs until you drop them. Sections 1 to 5 use an `EVALUATION`
+deployment; [section 6](#6-deploy-for-production) covers `PRODUCTION`, and
+[section 7](#7-tune-the-engine) the engine options both accept.
 
 ## 1. Write a spec
 
@@ -46,20 +58,6 @@ the stage folder and the base model they were trained from:
 `gpus_per_replica` (1, 2, 4, or 8) is the number of GPUs in each replica, and
 `min_replicas * gpus_per_replica` must be at most 8 or a multiple of 8. Which
 models can be deployed is decided by the server.
-
-To set engine options, add `inference.vllm_config`. For example, speculative
-decoding with prompt lookup, which needs no draft model:
-
-```json
-"inference": {"max_seq_len": 8192,
-              "vllm_config": {"speculative_config": {"method": "ngram", "num_speculative_tokens": 4}}}
-```
-
-Each replica runs with tensor parallelism across its GPUs. To split it
-differently, set `tensor_parallel_size` and `pipeline_parallel_size`: their
-product must equal `gpus_per_replica`, so `{"tensor_parallel_size": 2,
-"pipeline_parallel_size": 2}` needs `gpus_per_replica` 4. A `max_model_len`
-must equal `max_seq_len`. `describe` and `list` don't show engine options.
 
 Check a spec without creating anything:
 
@@ -105,9 +103,9 @@ base_url = ready["base_url"]
 Pass the deployment ID as `model`. On this schema route (an `EVALUATION`
 deployment's `base_url`), a deployment accepts your profile's Snowflake session
 token, which `cortex_training.credentials` provides for any profile (a PAT, a
-key pair, SSO), and signs in again when it expires. A `PRODUCTION` deployment
-is called through AI Gateway instead, which hasn't been checked with a session
-token yet; use a PAT there:
+key pair, SSO), and signs in again when it expires. (A `PRODUCTION`
+deployment is called through AI Gateway, which refuses a session token; see
+[section 6](#6-deploy-for-production).)
 
 ```python
 import requests
@@ -208,6 +206,137 @@ cortex-training model-deployment drop sf-ct-DEPLOYMENT_UUID
 `drop` by ID is safe to retry, and also ends a deployment that already failed or
 terminated. Some older failed or terminated deployments can't be ended; they hold
 no GPUs, so `drop` reports `"dropped": false` with their status.
+
+## 6. Deploy for production
+
+A `PRODUCTION` deployment serves a registered model version. Register the
+checkpoint first, naming the model and version, and wait until it prints
+`"status": "SUCCEEDED"`:
+
+```bash
+cortex-training model register --job TRAINING_JOB_UUID --checkpoint CHECKPOINT_ID \
+  --model SUPPORT_MODELS --version V1 --wait
+```
+
+Then name the deployment and point `source` at the `--model` and `--version`
+you registered:
+
+```json
+{
+  "deployment": {"class": "PRODUCTION", "name": "SUPPORT_BOT", "min_replicas": 1,
+                 "gpus_per_replica": 1, "gpu_type": "H200"},
+  "source": {"type": "registry_model", "model": "SUPPORT_MODELS", "version": "V1"},
+  "inference": {"max_seq_len": 8192}
+}
+```
+
+```bash
+cortex-training model-deployment create --spec production.json --wait
+```
+
+The name is an unquoted identifier: a letter or `_`, then letters, digits, `_`
+or `$` (`SUPPORT_BOT`, not `support-bot`). The service refuses a name that a
+deployment, model, service, or bundle instance in the schema already has
+(HTTP 409), so give the deployment and the registered model different names.
+
+`create` prints `model`, the full name to call the deployment by:
+
+```json
+{
+  "deployment": "sf-ct-DEPLOYMENT_UUID",
+  "model": "MY_DB.MY_SCHEMA.SUPPORT_BOT",
+  "note": "Call this deployment through an AI Gateway that allows it, with model set as shown. ...",
+  "status": "READY"
+}
+```
+
+Call it through the account's default AI Gateway, `SNOWFLAKE`, with that name
+as `model`. AI Gateway takes a bearer token: OAuth, a key-pair JWT, or a PAT,
+which the examples below send. It refuses your profile's session token (HTTP 401).
+The request and the streamed reply are as in section 3:
+
+```python
+from openai import OpenAI
+
+openai = OpenAI(
+    base_url="https://ACCOUNT.snowflakecomputing.com/api/v2/aigateways/snowflake/v1",
+    api_key=PAT,
+    default_headers={"X-Snowflake-Authorization-Token-Type": "PROGRAMMATIC_ACCESS_TOKEN"},
+)
+stream = openai.chat.completions.create(
+    model="MY_DB.MY_SCHEMA.SUPPORT_BOT",
+    messages=[{"role": "user", "content": "Write a haiku about snow."}],
+    max_completion_tokens=256,
+    stream=True,
+)
+```
+
+```bash
+curl -N "https://ACCOUNT.snowflakecomputing.com/api/v2/aigateways/snowflake/v1/chat/completions" \
+  -H "Authorization: Bearer $PAT" \
+  -H "X-Snowflake-Authorization-Token-Type: PROGRAMMATIC_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "MY_DB.MY_SCHEMA.SUPPORT_BOT", "stream": true, "max_completion_tokens": 256,
+       "messages": [{"role": "user", "content": "Write a haiku about snow."}]}'
+```
+
+On an account with private connectivity, the gateway is on another host:
+`DESCRIBE AI GATEWAY SNOWFLAKE` returns its address.
+
+A caller needs USAGE on the database, schema and deployment, and the gateway
+must allow the deployment's name. The default gateway allows every name
+(`models: ['*']`); an admin who narrows its specification must list the
+deployment's full name. A name the caller can't use, or one that isn't fully
+qualified, is refused. The schema's
+`.../inference/v1` URL refuses a `PRODUCTION` deployment with HTTP 403
+(`deployment_class_not_served`).
+
+`describe`, `wait` and `drop` also take the name:
+
+```bash
+cortex-training model-deployment describe SUPPORT_BOT
+cortex-training model-deployment drop SUPPORT_BOT
+```
+
+Only a role that owns the deployment can drop it. A registered model that a
+deployment still serves can't be dropped: drop the deployment first.
+
+## 7. Tune the engine
+
+`inference.vllm_config` sets engine options, for either class. For example,
+speculative decoding with prompt lookup, which needs no draft model:
+
+```json
+"inference": {"max_seq_len": 8192,
+              "vllm_config": {"speculative_config": {"method": "ngram", "num_speculative_tokens": 4}}}
+```
+
+Or with a smaller base model as the draft:
+
+```json
+"vllm_config": {"speculative_config": {"method": "draft_model", "model": "Qwen/Qwen3-0.6B",
+                                       "num_speculative_tokens": 4}}
+```
+
+Each replica runs with tensor parallelism across its GPUs. To split it
+differently, set `tensor_parallel_size` and `pipeline_parallel_size`: their
+product must equal `gpus_per_replica`, so `{"tensor_parallel_size": 2,
+"pipeline_parallel_size": 2}` needs `gpus_per_replica` 4. A `max_model_len`
+must equal `max_seq_len`.
+
+Other vLLM options go in by name, such as `reasoning_parser`,
+`tool_call_parser`, `max_num_seqs`, `gpu_memory_utilization` and
+`enable_prefix_caching`. `extra_engine_kwargs` passes other vLLM arguments,
+and `extra_env` sets engine environment variables:
+
+```json
+"vllm_config": {"reasoning_parser": "qwen3", "max_num_seqs": 64,
+                "extra_engine_kwargs": {"seed": 0},
+                "extra_env": {"VLLM_LOGGING_LEVEL": "INFO"}}
+```
+
+The service checks these options and refuses one it doesn't accept when you
+create the deployment. `describe` and `list` don't show engine options.
 
 ## Reference
 

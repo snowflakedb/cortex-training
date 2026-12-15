@@ -1,8 +1,8 @@
 # Deploy a Model and Stream Chat Completions
 
-Deploy a base model, a weights-only training checkpoint, or weights imported
-from a stage as an OpenAI-compatible endpoint, then stream a chat completion from it token by
-token. The example uses `cortex-training model-deployment` through the Python
+Deploy a base model, a weights-only training checkpoint, weights imported
+from a stage, or a registered model version as an OpenAI-compatible endpoint,
+then stream a chat completion from it token by token. The example uses `cortex-training model-deployment` through the Python
 client and is the runnable counterpart of the
 [model deployment guide](../../docs/guides/inference/deploy-model.md).
 
@@ -34,7 +34,8 @@ in again once if the session expires. It uses the profile `login` saved; pass
 `connection=NAME` for another. With no profile, `CORTEX_TRAINING_HOST` and
 `CORTEX_TRAINING_PAT` send the PAT itself, and an older `config=FILE` still
 sends the PAT in that file. If it can't sign in, it stops before it creates a
-deployment.
+deployment. A `PRODUCTION` spec sends the profile's PAT instead (see
+[For production](#for-production)).
 Inference is not yet available on all accounts: until it is enabled for yours,
 chat calls return HTTP 403.
 
@@ -77,6 +78,49 @@ python -m recipes.model_deployment.deploy \
   spec=/path/to/external.json
 ```
 
+### With engine options
+
+A spec's `inference.vllm_config` sets engine options. Each of these runs a
+base model with one change:
+
+| Spec | What it changes |
+|---|---|
+| `configs/speculative-ngram.json` | Speculative decoding with prompt lookup (`ngram`), which needs no draft model |
+| `configs/speculative-draft.json` | Speculative decoding with a smaller base model, `Qwen/Qwen3-0.6B`, as the draft |
+| `configs/pipeline-parallel.json` | 4 GPUs per replica, split as tensor parallel 2 × pipeline parallel 2 |
+| `configs/engine-tuning.json` | Reasoning and tool-call parsers, `max_num_seqs`, GPU memory share, prefix caching, another vLLM argument (`extra_engine_kwargs`) and an engine environment variable (`extra_env`) |
+
+```bash
+python -m recipes.model_deployment.deploy spec=configs/speculative-ngram.json
+```
+
+### For production
+
+A `PRODUCTION` deployment serves a registered model version, for applications
+to call, under a name such as `SUPPORT_BOT`. Register the checkpoint first,
+naming the model and version, and wait until it prints `"status": "SUCCEEDED"`:
+
+```bash
+cortex-training model register --job TRAINING_JOB_UUID --checkpoint CHECKPOINT_ID \
+  --model SUPPORT_MODELS --version V1 --wait
+```
+
+Copy `configs/production-registry.json`, fill in the `model` and `version` you
+registered, set `deployment.name` (a name the schema doesn't already use), and pass it as `spec=`:
+
+```bash
+python -m recipes.model_deployment.deploy spec=/path/to/production-registry.json
+```
+
+The example calls it through the account's default AI Gateway, `SNOWFLAKE`, at
+`https://<account host>/api/v2/aigateways/snowflake/v1`, by its full name
+(`DB.SCHEMA.NAME`), which it reads from `create`. AI Gateway takes a bearer
+token (OAuth, a key-pair JWT, or a PAT) but refuses your profile's session, so
+the example sends your profile's PAT, as the Tinker and SkyRL examples do. A
+profile that signs in another way stops before anything is created; run
+`cortex-training setup-pat`, or use the PAT variables. Like an `EVALUATION`
+run, the example drops the deployment at the end unless `keep_deployment=True`.
+
 ## Expected output
 
 Status lines are logged to stderr, and the reply streams to stdout:
@@ -97,7 +141,7 @@ minutes; the timings above are only illustrative.
 | Option | Default | Meaning |
 |---|---|---|
 | `spec` | `configs/base-model.json` | Deployment spec JSON. A relative path is also looked up in this directory |
-| `deployment` | none | Call a running `sf-ct-<UUID>` deployment instead of creating one. It is never dropped |
+| `deployment` | none | Call a running `EVALUATION` deployment, `sf-ct-<UUID>`, instead of creating one. It is never dropped |
 | `keep_deployment` | `False` | Leave the created deployment running for more calls |
 | `timeout` | connection `poll_timeout` | Seconds to wait for `READY` |
 | `prompt` | a short question | User message |
@@ -126,9 +170,14 @@ cortex-training model-deployment drop sf-ct-DEPLOYMENT_UUID
 }
 ```
 
-Only `EVALUATION` deployments are supported today. `gpus_per_replica` is 1, 2,
-4, or 8, and `min_replicas * gpus_per_replica` must be at most 8 or a multiple
-of 8. Check a spec without creating anything:
+`class` is `EVALUATION` or `PRODUCTION`. A `PRODUCTION` deployment needs
+`deployment.name` (a letter or `_`, then letters, digits, `_` or `$`, such as
+`SUPPORT_BOT`) and a `registry_model` source. `gpus_per_replica`
+is 1, 2, 4, or 8, and `min_replicas * gpus_per_replica` must be at most 8 or a
+multiple of 8. If `vllm_config` sets `tensor_parallel_size` or
+`pipeline_parallel_size`, their product must equal `gpus_per_replica`, and a
+`max_model_len` must equal `max_seq_len`. Check a spec without creating
+anything:
 
 ```bash
 cortex-training model-deployment create --spec recipes/model_deployment/configs/base-model.json --dry-run
@@ -157,10 +206,20 @@ for every rule.
 - **Waiting times out or is interrupted.** The example still drops a deployment
   it created. With `keep_deployment=True`, or after the process is killed, run
   `cortex-training model-deployment list` and `drop` what is left.
+- **A `PRODUCTION` name is refused as taken (HTTP 409).** A deployment, model,
+  service, or bundle instance in the schema has that name; pick another
+  `deployment.name`, or drop the deployment that has it.
+- **A `PRODUCTION` chat call can't connect, on an account with private
+  connectivity.** The example calls the gateway on the public account host;
+  such an account reaches it on another host, which
+  `DESCRIBE AI GATEWAY SNOWFLAKE` returns.
+- **`... is a PRODUCTION deployment` with `deployment=`.** That option calls
+  `EVALUATION` deployments only; call a `PRODUCTION` deployment through AI
+  Gateway as in the [guide](../../docs/guides/inference/deploy-model.md).
 - **A checkpoint source is shown as `base_model`.** The server does not echo
   the checkpoint source yet
   ([known limitation 5](../../docs/reference/rest-api.md#15-known-limitations)).
 
 `last_validated` in `example.yaml` is the date of the last end-to-end run
-against a live account, with the default spec. The live checks of the endpoint
+against a live account, with every spec in `configs/`. The live checks of the endpoint
 are `test_tc6_*` in `tests/test_model_deployment_e2e.py`.

@@ -1,0 +1,28 @@
+{
+  "deployment": {
+    "class": "EVALUATION",
+    "min_replicas": 1,
+    "gpus_per_replica": 1,
+    "gpu_type": "H200"
+  },
+  "source": {
+    "type": "base_model",
+    "model": "Qwen/Qwen3-1.7B"
+  },
+  "inference": {
+    "max_seq_len": 8192,
+    "vllm_config": {
+      "reasoning_parser": "qwen3",
+      "tool_call_parser": "hermes",
+      "max_num_seqs": 64,
+      "gpu_memory_utilization": 0.85,
+      "enable_prefix_caching": true,
+      "extra_engine_kwargs": {
+        "seed": 0
+      },
+      "extra_env": {
+        "VLLM_LOGGING_LEVEL": "INFO"
+      }
+    }
+  }
+}

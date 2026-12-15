@@ -1,0 +1,19 @@
+{
+  "deployment": {
+    "class": "EVALUATION",
+    "min_replicas": 1,
+    "gpus_per_replica": 4,
+    "gpu_type": "H200"
+  },
+  "source": {
+    "type": "base_model",
+    "model": "Qwen/Qwen3-1.7B"
+  },
+  "inference": {
+    "max_seq_len": 8192,
+    "vllm_config": {
+      "tensor_parallel_size": 2,
+      "pipeline_parallel_size": 2
+    }
+  }
+}

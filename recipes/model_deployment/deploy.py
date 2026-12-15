@@ -16,10 +16,11 @@
 """Deploy a model and stream a chat completion from its OpenAI-compatible endpoint.
 
 Creates a model deployment from a spec (a base model, a weights-only
-checkpoint, or weights imported from a stage), waits until it is READY,
-streams one reply, and drops the deployment unless ``keep_deployment=True``.
-Pass ``deployment=sf-ct-<UUID>`` to call a deployment that is already running
-instead of creating one.
+checkpoint, weights imported from a stage, or a registered model version),
+waits until it is READY, streams one reply, and drops the deployment unless
+``keep_deployment=True``. A PRODUCTION deployment is called through the
+account's default AI Gateway, SNOWFLAKE. Pass ``deployment=sf-ct-<UUID>`` to call an
+EVALUATION deployment that is already running instead of creating one.
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ logging.getLogger("urllib3").setLevel(logging.WARN)
 
 _EXAMPLE_DIR = Path(__file__).resolve().parent
 DEFAULT_SPEC = "configs/base-model.json"
+DEFAULT_GATEWAY = "snowflake"
 
 
 @chz.chz
@@ -57,7 +59,7 @@ class Config:
     # A deployment spec JSON file; relative paths are also looked up in this
     # example's directory.
     spec: str = DEFAULT_SPEC
-    # Call a running deployment instead of creating one. It is never dropped.
+    # Call a running EVALUATION deployment instead of creating one. It is never dropped.
     deployment: str | None = None
     keep_deployment: bool = False
     # Seconds to wait for READY; defaults to the connection's poll_timeout.
@@ -113,17 +115,41 @@ def _deploy_and_chat(
     client = resolved.client
 
     created = config.deployment is None
+    endpoint: dict[str, Any] = {}
     if created:
         spec = load_spec(config.spec)
-        deployment_id = client.create_model_deployment(spec)["deployment"]
+        if spec.get("deployment", {}).get("class") == "PRODUCTION":
+            # AI Gateway refuses a session token (HTTP 401), so the PAT is sent as is.
+            if not resolved.pat:
+                raise ValueError(
+                    "this example calls a PRODUCTION deployment through AI Gateway with your profile's "
+                    "programmatic access token (PAT), and this profile has none: use one that signs in "
+                    "with a PAT (cortex-training setup-pat)"
+                )
+            headers, refresh = (lambda: pat_headers(resolved.pat)), None
+        endpoint = client.create_model_deployment(spec)
+        deployment_id = endpoint["deployment"]
         logger.info("Created %s; waiting for READY (this pulls the model and starts vLLM)", deployment_id)
     else:
         deployment_id = config.deployment
+        # Refused before the READY wait, which can take up to poll_timeout.
+        found = client.get_model_deployment(deployment_id)
+        if found.get("deployment_class") == "PRODUCTION":
+            raise ValueError(
+                f"{deployment_id} is a PRODUCTION deployment: call it through AI Gateway with model "
+                f"{found.get('model') or deployment_id}, as in the model deployment guide"
+            )
         logger.info("Using running deployment %s", deployment_id)
 
     try:
         ready = client.wait_for_model_deployment(deployment_id)
-        base_url = ready.get("base_url") or client.model_deployment_base_url
+        if "model" in endpoint:
+            # PRODUCTION: called by its full name through the default AI Gateway.
+            base_url = f"{client.base_url}/api/v2/aigateways/{DEFAULT_GATEWAY}/v1"
+            model = endpoint["model"]
+        else:
+            base_url = ready.get("base_url") or client.model_deployment_base_url
+            model = deployment_id
         logger.info("%s is READY at %s", deployment_id, base_url)
 
         call = stream_chat if config.stream else complete_chat
@@ -133,7 +159,7 @@ def _deploy_and_chat(
             # Fetched now, after the READY wait (up to half an hour), not before it.
             headers(),
             refresh=refresh,
-            model=deployment_id,
+            model=model,
             messages=chat_messages(config.prompt, config.system),
             max_completion_tokens=config.max_completion_tokens,
             temperature=config.temperature,

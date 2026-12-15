@@ -15,6 +15,7 @@ DEPLOYMENT_ID = "sf-ct-00000000-0000-4000-8000-000000000000"
 PAT_AUTH = streaming.pat_headers("PAT")
 SESSION_AUTH = {"Authorization": 'Snowflake Token="SESSION-1"'}
 BASE_URL = "https://ACCOUNT.snowflakecomputing.com/api/v2/databases/DB/schemas/PUBLIC/cortex-training/inference/v1"
+GATEWAY_URL = "https://ACCOUNT.snowflakecomputing.com/api/v2/aigateways/snowflake/v1"
 
 
 def sse(*chunks: dict, done: bool = True) -> list[str]:
@@ -66,7 +67,7 @@ class FakeSession:
         return self.responses[min(len(self.calls), len(self.responses)) - 1]
 
 
-@pytest.mark.parametrize("name", ["base-model.json", "checkpoint.json", "external.json"])
+@pytest.mark.parametrize("name", sorted(p.name for p in (EXAMPLE_DIR / "configs").glob("*.json")))
 def test_shipped_specs_are_valid(name):
     spec = json.loads((EXAMPLE_DIR / "configs" / name).read_text())
     assert ModelDeploymentSpec.from_dict(spec).to_public_spec() == spec
@@ -224,22 +225,37 @@ def test_http_errors_raise_with_status(status, message):
 
 
 class FakeClient:
+    base_url = "https://ACCOUNT.snowflakecomputing.com"
     model_deployment_base_url = BASE_URL
 
-    def __init__(self, wait_error=None, drop_error=None):
+    def __init__(self, wait_error=None, drop_error=None, deployment_class="EVALUATION"):
         self.wait_error = wait_error
         self.drop_error = drop_error
+        self.deployment_class = deployment_class
         self.created = []
+        self.waited = False
         self.dropped = []
 
     def create_model_deployment(self, spec):
         self.created.append(spec)
+        if spec["deployment"]["class"] == "PRODUCTION":
+            return {"deployment": DEPLOYMENT_ID, "status": "PENDING", "model": "DB.PUBLIC.SUPPORT_BOT"}
         return {"deployment": DEPLOYMENT_ID, "status": "PENDING"}
 
+    def get_model_deployment(self, deployment_id):
+        found = {"deployment": deployment_id, "status": "INITIALIZING", "deployment_class": self.deployment_class}
+        if self.deployment_class == "PRODUCTION":
+            found["model"] = "DB.PUBLIC.SUPPORT_BOT"
+        return found
+
     def wait_for_model_deployment(self, deployment_id):
+        self.waited = True
         if self.wait_error:
             raise self.wait_error
-        return {"deployment": deployment_id, "status": "READY", "base_url": BASE_URL}
+        if self.deployment_class == "PRODUCTION":
+            return {"deployment": deployment_id, "status": "READY", "deployment_class": "PRODUCTION",
+                    "model": "DB.PUBLIC.SUPPORT_BOT"}
+        return {"deployment": deployment_id, "status": "READY", "deployment_class": "EVALUATION", "base_url": BASE_URL}
 
     def drop_model_deployment(self, deployment_id):
         self.dropped.append(deployment_id)
@@ -363,6 +379,41 @@ def test_deploy_existing_deployment_is_not_created_or_dropped(deploy):
     assert deploy["client"].created == []
     assert deploy["client"].dropped == []
     assert deploy["calls"][0][2]["model"] == DEPLOYMENT_ID
+
+
+def test_a_production_spec_streams_through_the_default_gateway(deploy):
+    deploy["client"] = FakeClient(deployment_class="PRODUCTION")
+    deploy["main"](deploy["config"](spec="configs/production-registry.json"))
+
+    client = deploy["client"]
+    base_url, _, kwargs = deploy["calls"][0]
+    assert (base_url, kwargs["model"]) == (GATEWAY_URL, "DB.PUBLIC.SUPPORT_BOT")
+    assert client.dropped == [DEPLOYMENT_ID]
+
+
+def test_a_production_spec_sends_the_profiles_pat_not_its_session(deploy):
+    deploy["client"] = FakeClient(deployment_class="PRODUCTION")
+    deploy["main"](deploy["module"].Config(connection="prof", spec="configs/production-registry.json"))
+
+    base_url, sent, kwargs = deploy["calls"][0]
+    assert (base_url, sent, kwargs["refresh"]) == (GATEWAY_URL, PAT_AUTH, None)
+
+
+def test_a_production_spec_without_a_pat_creates_nothing(deploy):
+    deploy["pat"] = None
+    deploy["client"] = FakeClient(deployment_class="PRODUCTION")
+    with pytest.raises(ValueError, match="this profile has none"):
+        deploy["main"](deploy["module"].Config(connection="prof", spec="configs/production-registry.json"))
+    assert deploy["client"].created == []
+
+
+def test_a_running_production_deployment_is_refused_and_not_dropped(deploy):
+    deploy["client"] = FakeClient(deployment_class="PRODUCTION")
+    with pytest.raises(ValueError, match="through AI Gateway with model DB.PUBLIC.SUPPORT_BOT"):
+        deploy["main"](deploy["config"](deployment=DEPLOYMENT_ID))
+    assert not deploy["client"].waited
+    assert deploy["client"].dropped == []
+    assert deploy["calls"] == []
 
 
 def test_load_spec_resolves_relative_to_example(deploy, monkeypatch, tmp_path):
