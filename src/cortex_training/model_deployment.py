@@ -27,12 +27,14 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from cortex_training import model_registry as _registry
+
 __all__ = [
     "ModelDeploymentSpec",
 ]
 
 # The default deployment class. EVALUATION serves any source; PRODUCTION serves
-# a registered Model Registry version (a checkpoint source is registered first).
+# a registered Model Registry version (register a checkpoint first).
 MODEL_DEPLOYMENT_CLASS = "EVALUATION"
 PRODUCTION_DEPLOYMENT_CLASS = "PRODUCTION"
 MODEL_DEPLOYMENT_CLASSES = (MODEL_DEPLOYMENT_CLASS, PRODUCTION_DEPLOYMENT_CLASS)
@@ -59,7 +61,7 @@ DEPLOYMENT_GPU_TYPE = "gpu_type"
 # The name of a PRODUCTION deployment (its MODEL DEPLOYMENT record), which
 # every PRODUCTION deployment needs. The server takes only an unquoted SQL
 # identifier of at most 255 characters; this copies that rule so a bad name
-# fails before a checkpoint source is registered.
+# fails before any request is sent.
 DEPLOYMENT_NAME = "name"
 DEPLOYMENT_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 MAX_DEPLOYMENT_NAME_LENGTH = 255
@@ -314,10 +316,9 @@ class ModelDeploymentSpec:
                 checkpoint must be a completed `weights-only` checkpoint. A `registry_model`
                 source has `model` and `version`. An `external` source has `model`, the base
                 model the weights were trained from, and `stage_path`, the stage folder that
-                holds them. PRODUCTION needs a checkpoint or registered source and a
-                `deployment.name`. The name is a letter or
-                underscore, then letters, digits, underscores, or `$`, at most 255
-                characters, with no quotes.
+                holds them. PRODUCTION needs a registered source and a `deployment.name`.
+                The name is a letter or underscore, then letters, digits, underscores, or
+                `$`, at most 255 characters, with no quotes.
 
         Returns:
             The validated spec.
@@ -429,10 +430,20 @@ class ModelDeploymentSpec:
                 raise ValueError(f"{SPEC_SOURCE}.{key} must be a non-empty string")
         # The base model comes from the checkpoint's job or from the version.
         registry = source_type == SOURCE_TYPE_REGISTRY_MODEL
-        if production and source_type not in (SOURCE_TYPE_CHECKPOINT, SOURCE_TYPE_REGISTRY_MODEL):
+        if production and source_type != SOURCE_TYPE_REGISTRY_MODEL:
+            hint = ""
+            if source_type == SOURCE_TYPE_CHECKPOINT:
+                job_id, checkpoint_id = string_fields[SOURCE_JOB_ID], string_fields[SOURCE_CHECKPOINT_ID]
+                hint = (
+                    ": register the checkpoint first with `cortex-training model register "
+                    f"--job {job_id} --checkpoint {checkpoint_id} --wait`, then use source "
+                    f'{{"type": "{SOURCE_TYPE_REGISTRY_MODEL}", '
+                    f'"model": "{_registry.default_model_name(job_id)}", '
+                    f'"version": "{_registry.default_version_name(checkpoint_id)}"}}'
+                )
             raise ValueError(
                 f"a {PRODUCTION_DEPLOYMENT_CLASS} deployment needs a "
-                f"'{SOURCE_TYPE_CHECKPOINT}' or '{SOURCE_TYPE_REGISTRY_MODEL}' source"
+                f"'{SOURCE_TYPE_REGISTRY_MODEL}' source{hint}"
             )
         if production and deployment_name is None:
             raise ValueError(
@@ -619,20 +630,3 @@ def _check_gateway_option(spec: ModelDeploymentSpec, gateway: str | None) -> Non
     """Refuse a gateway for a deployment that isn't ``PRODUCTION`` (raises ValueError)."""
     if gateway is not None and spec.deployment_class != PRODUCTION_DEPLOYMENT_CLASS:
         raise ValueError(f"gateway is only for {PRODUCTION_DEPLOYMENT_CLASS} deployments")
-
-
-def _check_registration_options(
-    spec: ModelDeploymentSpec, *, register: bool, model: str | None, version: str | None
-) -> None:
-    """Refuse registration options ``spec`` can't use (raises ValueError)."""
-    registers = spec.source_type == SOURCE_TYPE_CHECKPOINT and (
-        register or spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS
-    )
-    if register and not registers:
-        raise ValueError("register needs a spec whose source.type is 'checkpoint'")
-    if (model is not None or version is not None) and not registers:
-        raise ValueError(
-            "model and version name the version a checkpoint is registered as, so they need a "
-            f"'checkpoint' source that is registered: a {PRODUCTION_DEPLOYMENT_CLASS} deployment, "
-            "or register"
-        )

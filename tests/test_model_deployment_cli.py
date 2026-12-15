@@ -28,7 +28,7 @@ class DeploymentClient:
         self.log_request = None
         self.metrics_request = None
 
-    def create_model_deployment(self, spec, _progress=None):
+    def create_model_deployment(self, spec, **options):
         self.created_spec = spec
         return {
             "deployment": DEPLOYMENT_ID,

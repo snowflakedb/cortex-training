@@ -1,4 +1,4 @@
-"""Tests for deployments from registered models and production checkpoints."""
+"""Tests for deployments from registered models, and PRODUCTION deployments."""
 
 from __future__ import annotations
 
@@ -36,7 +36,6 @@ def client() -> CortexTrainingClient:
     return instance
 
 
-
 def http_response(status_code: int, body) -> MagicMock:
     response = MagicMock()
     response.status_code = status_code
@@ -46,18 +45,12 @@ def http_response(status_code: int, body) -> MagicMock:
     return response
 
 
-
 def error_response(status_code: int, body: dict) -> requests.Response:
     response = requests.Response()
     response.status_code = status_code
     response.headers["Content-Type"] = "application/json"
     response._content = json.dumps(body).encode()
     return response
-
-
-def name_is_free() -> requests.Response:
-    """What the deployments route answers for a name no visible deployment has."""
-    return error_response(404, {"code": "517601", "message": "Deployment SUPPORT_BOT is not found or not authorized in SCH"})
 
 
 def run_cli(fake, *arguments):
@@ -71,26 +64,12 @@ def run_cli(fake, *arguments):
     return code, stdout.getvalue(), stderr.getvalue()
 
 
-
-class DeploymentClient:
-    model_deployment_base_url = "http://test.local/api/v2/databases/DB/schemas/SCH/cortex-training/inference/v1"
-
-    def __init__(self):
-        self.calls = []
-
-    def create_model_deployment(self, spec, *, _progress=None, **registration):
-        assert callable(_progress)
-        self.calls.append(("create", spec, registration))
-        return {"deployment": "sf-ct-x", "status": "PENDING", "base_url": self.model_deployment_base_url}
-
-
 def registry_spec(gpus: int = 1) -> dict:
     return {
         "deployment": {"class": "EVALUATION", "min_replicas": 2, "gpus_per_replica": gpus, "gpu_type": "h200"},
         "source": {"type": "registry_model", "model": "DB.SCH.M", "version": "V1"},
         "inference": {"max_seq_len": 4096},
     }
-
 
 
 def test_registry_spec_round_trips_and_builds_the_deployments_body():
@@ -103,7 +82,6 @@ def test_registry_spec_round_trips_and_builds_the_deployments_body():
     }
 
 
-
 def test_registry_spec_needs_model_and_version():
     missing = registry_spec()
     del missing["source"]["version"]
@@ -114,7 +92,6 @@ def test_registry_spec_needs_model_and_version():
 def test_an_evaluation_registry_spec_sends_its_gpus_per_replica():
     body = ModelDeploymentSpec.from_dict(registry_spec(gpus=4))._to_deployments_body()
     assert body["inference"]["vllm_config"]["tensor_parallel_size"] == 4
-
 
 
 def test_create_from_a_registered_version_posts_to_the_deployments_route():
@@ -133,7 +110,6 @@ def test_create_from_a_registered_version_posts_to_the_deployments_route():
     assert metadata_out["deployment"] == f"sf-ct-{DEPLOYMENT_JOB_ID}"
     assert metadata_out["model_source"]["type"] == "registry_model"
     instance.get_job.assert_not_called()
-
 
 
 def test_a_deployments_route_job_can_be_listed_and_described():
@@ -162,47 +138,6 @@ def test_a_deployments_route_job_can_be_listed_and_described():
     assert out["model_source"] == {"type": "registry_model", "model": "Qwen/Qwen3-0.6B"}
 
 
-
-def checkpoint_spec_file(tmp_path: Path, deployment_class: str = "EVALUATION") -> Path:
-    path = tmp_path / "spec.json"
-    deployment = {"class": deployment_class, "min_replicas": 1, "gpus_per_replica": 1, "gpu_type": "H200"}
-    if deployment_class == "PRODUCTION":
-        deployment["name"] = "SUPPORT_BOT"
-    path.write_text(
-        json.dumps(
-            {
-                "deployment": deployment,
-                "source": {"type": "checkpoint", "job_id": JOB_ID, "checkpoint_id": "cp-1"},
-                "inference": {"max_seq_len": 2048},
-            }
-        )
-    )
-    return path
-
-
-
-def test_cli_deployment_create_passes_register_and_names(tmp_path):
-    fake = DeploymentClient()
-    code, _, _ = run_cli(
-        fake, "model-deployment", "create", "--spec", str(checkpoint_spec_file(tmp_path)),
-        "--register", "--model", "SUPPORT_BOT", "--version", "V3",
-    )
-    assert code == 0
-    assert fake.calls[-1][2] == {"register": True, "model": "SUPPORT_BOT", "version": "V3"}
-
-
-
-def test_cli_deployment_create_production_needs_no_flag(tmp_path):
-    fake = DeploymentClient()
-    code, _, _ = run_cli(
-        fake, "model-deployment", "create", "--spec", str(checkpoint_spec_file(tmp_path, "PRODUCTION"))
-    )
-    assert code == 0
-    spec, registration = fake.calls[-1][1], fake.calls[-1][2]
-    assert spec["deployment"]["class"] == "PRODUCTION" and registration == {}
-
-
-
 def production_checkpoint_spec(**deployment) -> dict:
     return {
         "deployment": {
@@ -218,46 +153,10 @@ def production_checkpoint_spec(**deployment) -> dict:
     }
 
 
-
-def test_production_checkpoint_is_registered_then_deployed_from_the_version():
-    instance = client()
-    instance.register_checkpoint_for_deployment = MagicMock(return_value=("DB.SCH.JOB_X", "CP_1"))
-    instance._session = MagicMock()
-    instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID})
-    instance._session.get.return_value = name_is_free()
-
-    out = instance.create_model_deployment(production_checkpoint_spec(), model="M", version="V3")
-
-    instance.register_checkpoint_for_deployment.assert_called_once_with(
-        JOB_ID, "cp-1", model="M", version="V3", _progress=None
-    )
-    body = instance._session.post.call_args.kwargs["json"]
-    assert instance._session.post.call_args.args[0].endswith("/deployments")
-    assert body["deployment"] == {"class": "PRODUCTION", "min_replicas": 2, "gpu_type": "H200", "name": "SUPPORT_BOT"}
-    assert body["source"]["registry_model"] == {"name": "DB.SCH.JOB_X", "version": "CP_1"}
-    assert body["inference"] == {"max_seq_len": 8192, "vllm_config": {"tensor_parallel_size": 1, "max_model_len": 8192}}
-    assert out["deployment_class"] == "PRODUCTION"
-
-
-
-@pytest.mark.parametrize("register", [False, True], ids=["registry_model", "registered_checkpoint"])
-def test_a_route_off_refusal_of_a_registered_version_keeps_the_registration_note(register):
-    instance = client()
-    instance.register_checkpoint_for_deployment = MagicMock(return_value=("DB.SCH.JOB_X", "CP_1"))
-    instance._session = MagicMock()
-    instance._session.post.return_value = error_response(
-        403, {"code": "517600", "message": "Neutrino deployments API is not enabled for this account"}
-    )
-    if register:
-        spec = production_checkpoint_spec(**{"class": "EVALUATION"})
-        del spec["deployment"]["name"]
-    else:
-        spec = registry_spec()
-
-    with pytest.raises(RuntimeError, match="517600") as raised:
-        instance.create_model_deployment(spec, register=register)
-
-    assert ("registered as version CP_1 of DB.SCH.JOB_X" in str(raised.value)) == register
+def production_spec(**deployment) -> dict:
+    spec = production_checkpoint_spec(**deployment)
+    spec["source"] = {"type": "registry_model", "model": "DB.SCH.M", "version": "V1"}
+    return spec
 
 
 def production_registry_spec(name: str = "SUPPORT_BOT") -> dict:
@@ -338,13 +237,11 @@ def test_an_unknown_gateway_fails_before_anything_is_created(rows):
     instance = client()
     instance._session = MagicMock()
     instance._sql_rows = MagicMock(return_value=rows)
-    instance.register_checkpoint_for_deployment = MagicMock()
 
     with pytest.raises(ValueError, match="AI Gateway my_gw not found, or not visible to the current role") as raised:
-        instance.create_model_deployment(production_checkpoint_spec(), gateway="my_gw")
+        instance.create_model_deployment(production_spec(), gateway="my_gw")
 
     assert "Run SHOW AI GATEWAYS" in str(raised.value)
-    instance.register_checkpoint_for_deployment.assert_not_called()
     instance._session.post.assert_not_called()
 
 
@@ -435,7 +332,7 @@ def test_cli_create_wait_prints_an_evaluation_summary_unchanged(tmp_path):
 
 def test_evaluation_checkpoint_still_deploys_straight_from_the_checkpoint():
     instance = client()
-    instance.register_checkpoint_for_deployment = MagicMock()
+    instance.register_checkpoint = MagicMock()
     instance.get_job = MagicMock(
         return_value={"sub_jobs": [{"job_type": "JOB_TYPE_TRAINING", "model_name": "Qwen/Qwen3-1.7B"}]}
     )
@@ -447,7 +344,7 @@ def test_evaluation_checkpoint_still_deploys_straight_from_the_checkpoint():
 
     instance.create_model_deployment(spec)
 
-    instance.register_checkpoint_for_deployment.assert_not_called()
+    instance.register_checkpoint.assert_not_called()
     assert instance._session.post.call_args.args[0].endswith("/cortex-training/deployments")
     assert instance._session.post.call_args.kwargs["json"] == {
         "deployment": {"class": "EVALUATION", "min_replicas": 2, "gpu_type": "H200"},
@@ -460,28 +357,27 @@ def test_evaluation_checkpoint_still_deploys_straight_from_the_checkpoint():
     }
 
 
-
 def test_production_spec_rules():
-    with pytest.raises(ValueError, match="needs a 'checkpoint' or 'registry_model' source"):
-        ModelDeploymentSpec.from_dict({**production_checkpoint_spec(), "source": {"type": "base_model", "model": "Q"}})
-    assert ModelDeploymentSpec.from_dict(production_checkpoint_spec(gpus_per_replica=2)).gpus_per_replica == 2
-    evaluation = production_checkpoint_spec(name="X")
+    with pytest.raises(ValueError, match="needs a 'registry_model' source$"):
+        ModelDeploymentSpec.from_dict({**production_spec(), "source": {"type": "base_model", "model": "Q"}})
+    assert ModelDeploymentSpec.from_dict(production_spec(gpus_per_replica=2)).gpus_per_replica == 2
+    evaluation = production_spec(name="X")
     evaluation["deployment"]["class"] = "EVALUATION"
     with pytest.raises(ValueError, match="name is only for PRODUCTION"):
         ModelDeploymentSpec.from_dict(evaluation)
-    assert ModelDeploymentSpec.from_dict(production_checkpoint_spec(name="SUPPORT_BOT")).to_public_spec()[
+    assert ModelDeploymentSpec.from_dict(production_spec(name="SUPPORT_BOT")).to_public_spec()[
         "deployment"
     ]["name"] == "SUPPORT_BOT"
 
 
 @pytest.mark.parametrize("name", ["SUPPORT_BOT", "_bot", "bot$2", "B" * 255])
 def test_a_production_name_is_an_unquoted_identifier(name):
-    spec = ModelDeploymentSpec.from_dict(production_checkpoint_spec(name=name))
+    spec = ModelDeploymentSpec.from_dict(production_spec(name=name))
     assert spec.deployment_name == name
 
 
 def test_a_production_deployment_needs_a_name():
-    spec = production_checkpoint_spec()
+    spec = production_spec()
     del spec["deployment"]["name"]
     with pytest.raises(ValueError, match="deployment.name is required for PRODUCTION"):
         ModelDeploymentSpec.from_dict(spec)
@@ -492,283 +388,62 @@ def test_a_production_deployment_needs_a_name():
 )
 def test_a_production_name_must_be_an_unquoted_identifier(name):
     with pytest.raises(ValueError, match="deployment.name must be an unquoted identifier"):
-        ModelDeploymentSpec.from_dict(production_checkpoint_spec(name=name))
+        ModelDeploymentSpec.from_dict(production_spec(name=name))
 
 
 @pytest.mark.parametrize("name", [None, "support-bot", "B" * 256])
-def test_a_bad_production_name_fails_before_registration(name):
+def test_a_bad_production_name_fails_before_anything_is_sent(name):
     instance = client()
     instance._session = MagicMock()
-    instance.register_checkpoint = MagicMock()
-    spec = production_checkpoint_spec(name=name)
+    spec = production_spec(name=name)
     if name is None:
         del spec["deployment"]["name"]
 
     with pytest.raises(ValueError, match="deployment.name"):
         instance.create_model_deployment(spec)
 
+    instance._session.post.assert_not_called()
+
+
+def test_a_production_checkpoint_is_refused_with_how_to_register_it():
+    instance = client()
+    instance._session = MagicMock()
+    instance.register_checkpoint = MagicMock()
+
+    with pytest.raises(ValueError, match="needs a 'registry_model' source: register the checkpoint first") as raised:
+        instance.create_model_deployment(production_checkpoint_spec())
+
+    assert f"model register --job {JOB_ID} --checkpoint cp-1 --wait" in str(raised.value)
+    assert f'"model": "{registry.default_model_name(JOB_ID)}", "version": "CP_CP1"' in str(raised.value)
+
     instance.register_checkpoint.assert_not_called()
     instance._session.post.assert_not_called()
 
 
+def test_cli_dry_run_refuses_a_production_checkpoint(tmp_path):
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(production_checkpoint_spec()))
+    code, _, stderr = run_cli(None, "model-deployment", "create", "--spec", str(path), "--dry-run")
+    assert code == 1
+    assert "cortex-training model register" in stderr
+
+
+@pytest.mark.parametrize("flag", [["--register"], ["--model", "M"], ["--version", "V1"]])
+def test_create_has_no_registration_flags(tmp_path, flag):
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(registry_spec()))
+    with pytest.raises(SystemExit):
+        run_cli(None, "model-deployment", "create", "--spec", str(path), *flag)
+
+
 def test_cli_dry_run_refuses_a_production_spec_without_a_name(tmp_path):
     path = tmp_path / "spec.json"
-    spec = production_checkpoint_spec()
+    spec = production_spec()
     del spec["deployment"]["name"]
     path.write_text(json.dumps(spec))
     code, _, stderr = run_cli(None, "model-deployment", "create", "--spec", str(path), "--dry-run")
     assert code == 1
     assert "deployment.name is required for PRODUCTION" in stderr
-
-
-
-def test_register_for_deployment_waits_then_finds_the_version():
-    instance = client()
-    instance.register_checkpoint = MagicMock(return_value={"operation": OPERATION, "status": "RUNNING"})
-    instance.wait_for_registration = MagicMock(return_value={"operation": OPERATION, "status": "SUCCEEDED"})
-    instance.find_registered_version = MagicMock(return_value="CP_1")
-
-    assert instance.register_checkpoint_for_deployment(JOB_ID, "cp-1") == (
-        f"DB.SCH.{registry.default_model_name(JOB_ID)}",
-        "CP_1",
-    )
-
-
-
-def version_row(name: str, checkpoint: str = "cp-1") -> dict:
-    return {"name": name, "metadata": json.dumps({"source_job": JOB_ID, "source_checkpoint": checkpoint})}
-
-
-def test_register_for_deployment_deploys_the_version_asked_for():
-    """The checkpoint already made CP_1; --version v2 makes V2, and V2 is what gets deployed."""
-    instance = client()
-    instance.register_checkpoint = MagicMock(return_value={"operation": OPERATION, "status": "RUNNING"})
-    instance.wait_for_registration = MagicMock(return_value={"operation": OPERATION, "status": "SUCCEEDED"})
-    instance._sql_rows = MagicMock(return_value=[version_row("CP_1"), version_row("V2")])
-
-    assert instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="v2") == (
-        "DB.SCH.M",
-        "V2",
-    )
-    instance._sql_rows.assert_called_once_with("SHOW VERSIONS IN MODEL DB.SCH.M")
-
-
-def test_register_for_deployment_refuses_a_named_version_from_another_checkpoint():
-    instance = client()
-    instance.register_checkpoint = MagicMock(return_value={"status": "ALREADY_REGISTERED"})
-    instance._sql_rows = MagicMock(return_value=[version_row("CP_1"), version_row("V2", checkpoint="cp-0")])
-
-    with pytest.raises(RuntimeError, match="version V2 of DB.SCH.M was not found, or was not registered from checkpoint cp-1"):
-        instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="V2")
-
-
-def registering_client() -> CortexTrainingClient:
-    """A client whose checkpoint registration starts and, once waited for, succeeds as V2 of M."""
-    instance = client()
-    instance.register_checkpoint = MagicMock(return_value={"operation": OPERATION, "status": "RUNNING"})
-    instance.wait_for_registration = MagicMock(return_value={"operation": OPERATION, "status": "SUCCEEDED"})
-    instance._sql_rows = MagicMock(return_value=[version_row("V2")])
-    instance._session = MagicMock()
-    instance._session.get.return_value = name_is_free()
-    return instance
-
-
-def test_register_for_deployment_names_the_operation_before_it_waits():
-    instance = registering_client()
-    lines = []
-    instance.wait_for_registration.side_effect = lambda operation: (
-        lines.append("<wait>") or {"operation": operation, "status": "SUCCEEDED"}
-    )
-
-    instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="V2", _progress=lines.append)
-
-    assert lines == [
-        f"registering checkpoint cp-1 into version V2 of DB.SCH.M; operation {OPERATION}\n",
-        "<wait>",
-        "checkpoint cp-1 is registered as version V2 of DB.SCH.M\n",
-    ]
-
-
-def production_spec_file(tmp_path: Path) -> Path:
-    path = tmp_path / "production.json"
-    path.write_text(json.dumps(production_checkpoint_spec()))
-    return path
-
-
-def test_cli_create_names_the_registration_on_stderr_and_keeps_stdout_json(tmp_path):
-    instance = registering_client()
-    instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID})
-
-    code, stdout, stderr = run_cli(
-        instance, "model-deployment", "create", "--spec", str(production_spec_file(tmp_path)),
-        "--model", "M", "--version", "V2",
-    )
-
-    assert code == 0
-    assert f"registering checkpoint cp-1 into version V2 of DB.SCH.M; operation {OPERATION}" in stderr
-    assert "checkpoint cp-1 is registered as version V2 of DB.SCH.M" in stderr
-    assert json.loads(stdout)["deployment"] == f"sf-ct-{DEPLOYMENT_JOB_ID}"
-
-
-def test_cli_ctrl_c_during_registration_names_the_operation(tmp_path):
-    instance = registering_client()
-    instance.wait_for_registration.side_effect = KeyboardInterrupt
-
-    code, stdout, stderr = run_cli(
-        instance, "model-deployment", "create", "--spec", str(production_spec_file(tmp_path)),
-        "--model", "M", "--version", "V2",
-    )
-
-    assert code == 130
-    assert json.loads(stdout) == {"operation": OPERATION, "status": "RUNNING", "model": "DB.SCH.M", "version": "V2"}
-    assert f"registration {OPERATION} keeps running" in stderr
-    assert f"`cortex-training model wait {OPERATION}`" in stderr
-    assert f"`cortex-training model cancel {OPERATION}`" in stderr
-    assert "run this command again to deploy the registered version" in stderr
-    instance._session.post.assert_not_called()
-
-
-def failing_create(status_code: int, body: dict) -> MagicMock:
-    """A _send whose name check finds the name free, and whose deployment create fails."""
-    refused = requests.exceptions.HTTPError(response=error_response(status_code, body))
-
-    def send(method, url, **_kwargs):
-        if method == "GET":
-            raise requests.exceptions.HTTPError(response=name_is_free())
-        raise refused
-
-    return MagicMock(side_effect=send)
-
-
-def test_a_failed_deploy_after_registration_names_the_registered_version():
-    instance = registering_client()
-    instance._send = failing_create(503, {"code": "517604", "message": "Cortex training create deployment failed: busy"})
-
-    with pytest.raises(RuntimeError) as raised:
-        instance.create_model_deployment(production_checkpoint_spec(), model="M", version="V2")
-
-    message = str(raised.value)
-    assert "HTTP 503" in message and "busy" in message
-    assert "checkpoint cp-1 is registered as version V2 of DB.SCH.M; creating the deployment again reuses it" in message
-
-
-@pytest.mark.parametrize(
-    ("status_code", "body"),
-    [
-        (403, {"code": "517600", "message": "Model deployments served by Cortex Training are not enabled for this account"}),
-        (400, {"code": "517604", "message": 'Cortex training create deployment failed: sub_jobs[0]: source_checkpoint_info is not supported for PRODUCTION deployments on backend "BACKEND"'}),
-        (409, {"code": "517602", "message": "Model deployment SUPPORT_BOT already exists"}),
-        (409, {"code": "517602", "message": "Name SUPPORT_BOT is already used by a model, service or bundle instance in the schema"}),
-    ],
-)
-def test_a_refusal_a_retry_cannot_fix_names_the_version_without_the_reuse_advice(status_code, body):
-    instance = registering_client()
-    instance._send = failing_create(status_code, body)
-
-    with pytest.raises(RuntimeError) as raised:
-        instance.create_model_deployment(production_checkpoint_spec(), model="M", version="V2")
-
-    message = str(raised.value)
-    assert f"HTTP {status_code}" in message and body["code"] in message
-    assert message.endswith("checkpoint cp-1 is registered as version V2 of DB.SCH.M")
-    assert "creating the deployment again reuses it" not in message
-
-
-def test_register_for_deployment_stops_on_a_failed_registration():
-    instance = client()
-    instance.register_checkpoint = MagicMock(return_value={"operation": OPERATION, "status": "RUNNING"})
-    instance.wait_for_registration = MagicMock(
-        return_value={"operation": OPERATION, "status": "FAILED", "error": "517614: copied 5 of 6"}
-    )
-    instance.find_registered_version = MagicMock(return_value=None)
-    with pytest.raises(RuntimeError, match="failed: 517614"):
-        instance.register_checkpoint_for_deployment(JOB_ID, "cp-1")
-
-
-def test_register_for_deployment_accepts_an_already_registered_wait():
-    instance = registering_client()
-    instance.wait_for_registration.return_value = {"operation": OPERATION, "status": "ALREADY_REGISTERED"}
-
-    assert instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="V2") == (
-        "DB.SCH.M",
-        "V2",
-    )
-
-
-LOST_RACE = {"operation": OPERATION, "status": "FAILED", "error": "002002 (42710): Object 'V2' already exists."}
-
-
-def test_register_for_deployment_deploys_the_version_a_lost_race_left():
-    """A rerun's registration loses to the first one, which made V2 from this checkpoint."""
-    instance = registering_client()
-    instance.wait_for_registration.return_value = LOST_RACE
-    instance._sql_rows.return_value = [version_row("CP_1"), version_row("V2")]
-
-    assert instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="V2") == (
-        "DB.SCH.M",
-        "V2",
-    )
-
-
-def test_register_for_deployment_deploys_the_default_version_after_a_lost_race_without_a_name():
-    instance = registering_client()
-    instance.wait_for_registration.return_value = LOST_RACE
-    instance._sql_rows.return_value = [version_row("V1"), version_row("CP_CP1")]
-
-    assert instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M") == ("DB.SCH.M", "CP_CP1")
-
-
-def test_register_for_deployment_does_not_take_an_older_version_after_a_lost_race_without_a_name():
-    """The default CP_<checkpoint> lost a race to another checkpoint; this checkpoint's V1 is not it."""
-    instance = registering_client()
-    instance.wait_for_registration.return_value = LOST_RACE
-    instance._sql_rows.return_value = [version_row("V1"), version_row("CP_CP1", checkpoint="cp-0")]
-
-    with pytest.raises(RuntimeError, match="registering checkpoint cp-1 failed: 002002"):
-        instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M")
-
-
-def test_register_for_deployment_raises_a_real_failure_even_when_an_older_version_exists():
-    """The reviewer's example: V1 is this checkpoint's, no version is named, and CP_<checkpoint> fails."""
-    instance = registering_client()
-    instance.wait_for_registration.return_value = {
-        "operation": OPERATION,
-        "status": "FAILED",
-        "error": "517614 (22000): copied 5 of 6 files",
-    }
-    instance._sql_rows.return_value = [version_row("V1")]
-
-    with pytest.raises(RuntimeError, match="registering checkpoint cp-1 failed: 517614"):
-        instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M")
-    instance._sql_rows.assert_not_called()
-
-
-def test_register_for_deployment_raises_a_failure_whose_version_is_from_another_checkpoint():
-    instance = registering_client()
-    instance.wait_for_registration.return_value = LOST_RACE
-    instance._sql_rows.return_value = [version_row("V2", checkpoint="cp-0")]
-
-    with pytest.raises(RuntimeError, match="registering checkpoint cp-1 failed: 002002"):
-        instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="V2")
-
-
-def test_register_for_deployment_keeps_the_failure_when_the_lookup_fails():
-    instance = registering_client()
-    instance.wait_for_registration.return_value = LOST_RACE
-    instance._sql_rows.side_effect = RuntimeError("SHOW VERSIONS refused")
-
-    with pytest.raises(RuntimeError, match="registering checkpoint cp-1 failed: 002002"):
-        instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="V2")
-
-
-def test_register_for_deployment_does_not_look_up_a_cancelled_registration():
-    instance = registering_client()
-    instance.wait_for_registration.return_value = {"operation": OPERATION, "status": "CANCELLED"}
-
-    with pytest.raises(RuntimeError, match="registering checkpoint cp-1 cancelled"):
-        instance.register_checkpoint_for_deployment(JOB_ID, "cp-1", model="M", version="V2")
-    instance._sql_rows.assert_not_called()
-
 
 
 def test_dropping_a_production_deployment_uses_the_deployments_route():
@@ -792,7 +467,6 @@ def test_dropping_a_production_deployment_uses_the_deployments_route():
     assert instance.drop_model_deployment(f"sf-ct-{DEPLOYMENT_JOB_ID}")["dropped"] is True
     instance.cancel_job.assert_not_called()
     assert instance._session.delete.call_args.args[0].endswith(f"/deployments/sf-ct-{DEPLOYMENT_JOB_ID}")
-
 
 
 def production_job() -> dict:
@@ -859,7 +533,6 @@ def test_an_external_stage_deployment_can_be_listed():
     }
     out = client_module._model_deployment_metadata(job, f"sf-ct-{DEPLOYMENT_JOB_ID}")
     assert out["model_source"] == {"type": "external", "model": "Qwen/Qwen3-1.7B"}
-
 
 
 @pytest.mark.parametrize("status", ["JOB_STATE_FAILED", "JOB_STATE_TERMINATED", "JOB_STATE_CANCELLED"])
@@ -1121,64 +794,7 @@ def test_cli_create_wait_drops_the_gateway_address_once_the_deployment_failed(tm
     assert printed["status"] == "FAILED" and "base_url" not in printed
 
 
-# ─── the PRODUCTION name is checked before registration ─────────────────
-
-
-def test_a_taken_production_name_fails_before_anything_is_registered():
-    instance = client()
-    instance.register_checkpoint = MagicMock()
-    instance._session = MagicMock()
-    instance._session.get.return_value = http_response(200, deployment_record())
-
-    with pytest.raises(ValueError) as raised:
-        instance.create_model_deployment(production_checkpoint_spec())
-
-    assert str(raised.value) == (
-        f"model deployment SUPPORT_BOT (sf-ct-{DEPLOYMENT_JOB_ID}) already exists in DB.SCH: "
-        "choose another deployment.name, or drop that deployment first"
-    )
-    assert instance._session.get.call_args.args[0].endswith("/cortex-training/deployments/SUPPORT_BOT")
-    instance.register_checkpoint.assert_not_called()
-    instance._session.post.assert_not_called()
-
-
-def test_a_free_production_name_is_looked_up_once_then_registered():
-    instance = registering_client()
-    instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID})
-
-    instance.create_model_deployment(production_checkpoint_spec(), model="M", version="V2")
-
-    instance._session.get.assert_called_once()
-    instance.register_checkpoint.assert_called_once()
-
-
-def test_a_failed_name_lookup_stops_create_before_registration(monkeypatch):
-    monkeypatch.setattr(client_module.time, "sleep", lambda *_: None)
-    instance = client()
-    instance.register_checkpoint = MagicMock()
-    instance._session = MagicMock()
-    instance._session.get.return_value = error_response(
-        403, {"code": "517600", "message": "Model deployments are not enabled for this account"}
-    )
-
-    with pytest.raises(requests.exceptions.HTTPError, match="517600"):
-        instance.create_model_deployment(production_checkpoint_spec())
-    instance.register_checkpoint.assert_not_called()
-
-
-def test_an_evaluation_registration_has_no_name_to_check():
-    instance = registering_client()
-    instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID})
-    spec = production_checkpoint_spec()
-    spec["deployment"]["class"] = "EVALUATION"
-    del spec["deployment"]["name"]
-
-    instance.create_model_deployment(spec, register=True, model="M", version="V2")
-
-    instance._session.get.assert_not_called()
-
-
-# ─── --model and --version need a registration ──────────────────────────
+# ─── EVALUATION checkpoints ──────────────────────────────────────────────
 
 
 def evaluation_checkpoint_spec() -> dict:
@@ -1194,82 +810,20 @@ def base_model_spec() -> dict:
     return spec
 
 
-@pytest.mark.parametrize("spec", [evaluation_checkpoint_spec(), registry_spec(), production_registry_spec(), base_model_spec()])
-@pytest.mark.parametrize("names", [{"model": "SUPPORT_BOT"}, {"version": "V3"}, {"model": "SUPPORT_BOT", "version": "V3"}])
-def test_model_or_version_without_a_registration_is_refused(spec, names):
-    instance = client()
-    instance._session = MagicMock()
-    instance.register_checkpoint = MagicMock()
-
-    with pytest.raises(ValueError, match="model and version name the version a checkpoint is registered as"):
-        instance.create_model_deployment(spec, **names)
-
-    instance._session.post.assert_not_called()
-    instance._session.get.assert_not_called()
-
-
-@pytest.mark.parametrize("spec", [evaluation_checkpoint_spec(), registry_spec()])
-def test_cli_dry_run_refuses_model_or_version_without_a_registration(tmp_path, spec):
-    path = tmp_path / "spec.json"
-    path.write_text(json.dumps(spec))
-
-    code, stdout, stderr = run_cli(
-        None, "model-deployment", "create", "--spec", str(path), "--dry-run", "--model", "SUPPORT_BOT", "--version", "V3"
-    )
-
-    assert code == 1
-    assert stdout == ""
-    assert "model and version name the version a checkpoint is registered as" in stderr
-
-
-def registered_checkpoint_spec_with_4_gpus_per_replica() -> dict:
+def evaluation_checkpoint_spec_with_4_gpus_per_replica() -> dict:
     spec = evaluation_checkpoint_spec()
     spec["deployment"]["gpus_per_replica"] = 4
     return spec
 
 
-def test_a_registered_evaluation_checkpoint_keeps_its_gpus_per_replica():
-    instance = registering_client()
-    instance._session.post.return_value = http_response(200, {"job_id": DEPLOYMENT_JOB_ID})
-
-    metadata = instance.create_model_deployment(registered_checkpoint_spec_with_4_gpus_per_replica(), register=True)
-
-    assert metadata["gpus_per_replica"] == 4
-    body = instance._session.post.call_args.kwargs["json"]
-    assert body["source"]["type"] == "registry_model"
-    assert body["inference"]["vllm_config"]["tensor_parallel_size"] == 4
-
-
-def test_cli_dry_run_accepts_more_than_one_gpu_per_replica_with_register(tmp_path):
+def test_an_evaluation_checkpoint_keeps_its_gpus_per_replica(tmp_path):
     path = tmp_path / "spec.json"
-    path.write_text(json.dumps(registered_checkpoint_spec_with_4_gpus_per_replica()))
-
-    code, stdout, _ = run_cli(None, "model-deployment", "create", "--spec", str(path), "--dry-run", "--register")
-
-    assert code == 0
-    assert json.loads(stdout)["deployment"]["gpus_per_replica"] == 4
-
-
-def test_an_evaluation_checkpoint_without_register_keeps_its_gpus_per_replica(tmp_path):
-    path = tmp_path / "spec.json"
-    path.write_text(json.dumps(registered_checkpoint_spec_with_4_gpus_per_replica()))
+    path.write_text(json.dumps(evaluation_checkpoint_spec_with_4_gpus_per_replica()))
 
     code, stdout, _ = run_cli(None, "model-deployment", "create", "--spec", str(path), "--dry-run")
 
     assert code == 0
     assert json.loads(stdout)["deployment"]["gpus_per_replica"] == 4
-
-
-def test_cli_dry_run_accepts_model_and_version_when_the_checkpoint_is_registered(tmp_path):
-    path = tmp_path / "spec.json"
-    path.write_text(json.dumps(evaluation_checkpoint_spec()))
-
-    code, stdout, _ = run_cli(
-        None, "model-deployment", "create", "--spec", str(path), "--dry-run", "--register", "--model", "M", "--version", "V3"
-    )
-
-    assert code == 0
-    assert json.loads(stdout)["source"]["type"] == "checkpoint"
 
 
 def test_cli_dry_run_refuses_a_gateway_for_an_evaluation_deployment(tmp_path):
@@ -1306,18 +860,6 @@ def test_a_bad_gateway_name_says_it_is_not_a_gateway_name():
 
     with pytest.raises(ValueError, match=r"^not an AI Gateway name: 'my gw; drop'$"):
         instance.create_model_deployment(production_registry_spec(), gateway="my gw; drop")
-
-
-def test_cli_ctrl_c_during_registration_without_a_version_shows_the_default_version(tmp_path):
-    instance = registering_client()
-    instance.wait_for_registration.side_effect = KeyboardInterrupt
-
-    code, stdout, _ = run_cli(
-        instance, "model-deployment", "create", "--spec", str(production_spec_file(tmp_path)), "--model", "M"
-    )
-
-    assert code == 130
-    assert json.loads(stdout)["version"] == registry.default_version_name("cp-1") == "CP_CP1"
 
 
 def test_create_help_covers_both_classes(capsys):
