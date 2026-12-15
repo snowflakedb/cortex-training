@@ -1097,6 +1097,45 @@ def test_a_spec_without_engine_options_is_unchanged():
     assert spec._to_deployments_body()["inference"]["vllm_config"] == {"tensor_parallel_size": 2, "max_model_len": 8192}
 
 
+def test_debug_options_are_sent_and_round_trip():
+    debug = {"job": {"image_tag": "release_20261105_230535_36b89b20959"}, "sub_job": {"x": "1"}}
+    value = deployment_spec()
+    value["debug"] = debug
+    spec = ModelDeploymentSpec.from_dict(value)
+    debug["job"]["image_tag"] = "changed"
+    assert spec._to_deployments_body()["debug"] == {
+        "job": {"image_tag": "release_20261105_230535_36b89b20959"},
+        "sub_job": {"x": "1"},
+    }
+    spec._to_deployments_body()["debug"]["job"]["image_tag"] = "changed"
+    assert ModelDeploymentSpec.from_dict(spec.to_public_spec()) == spec
+    assert spec.debug["job"]["image_tag"] == "release_20261105_230535_36b89b20959"
+    hash(spec)
+
+
+def test_a_spec_without_debug_options_sends_none():
+    spec = ModelDeploymentSpec.from_dict(deployment_spec())
+    assert "debug" not in spec._to_deployments_body()
+    assert "debug" not in spec.to_public_spec()
+
+
+@pytest.mark.parametrize(
+    ("debug", "error"),
+    [
+        ([], "debug must be an object"),
+        ({"jobs": {}}, "debug contains unsupported field(s): jobs"),
+        ({"job": "image_tag"}, "debug.job must be an object of strings"),
+        ({"job": {"image_tag": 1}}, "debug.job must be an object of strings"),
+        ({"sub_job": {"x": None}}, "debug.sub_job must be an object of strings"),
+    ],
+)
+def test_malformed_debug_options_are_refused(debug, error):
+    value = deployment_spec()
+    value["debug"] = debug
+    with pytest.raises(ValueError, match=re.escape(error)):
+        ModelDeploymentSpec.from_dict(value)
+
+
 def test_failed_deployment_metadata_reports_every_design_doc_list_field():
     """Design doc: list returns ID, status, model source, resource configuration,
     creation time, creator, owner role, and failure information when applicable."""

@@ -52,6 +52,7 @@ MODEL_DEPLOYMENT_GPU_TYPES = ("H200", "B200", "B300")
 SPEC_DEPLOYMENT = "deployment"
 SPEC_SOURCE = "source"
 SPEC_INFERENCE = "inference"
+SPEC_DEBUG = "debug"
 # Keys inside spec.deployment: the deployment's class and capacity.
 DEPLOYMENT_CLASS = "class"
 DEPLOYMENT_MIN_REPLICAS = "min_replicas"
@@ -277,6 +278,8 @@ class ModelDeploymentSpec:
         vllm_config: Engine options sent with the deployment, or `None`. Its
             `tensor_parallel_size` times `pipeline_parallel_size` (each 1 if unset) is
             `gpus_per_replica`, and its `max_model_len`, if set, is `max_seq_len`.
+        debug: Internal debug directives (`job` and `sub_job`, each mapping a name to a
+            string), or `None`. The server refuses them unless they're enabled for the account.
     """
 
     # None for a checkpoint source until create reads it from the source job.
@@ -297,6 +300,7 @@ class ModelDeploymentSpec:
     # An external source's stage folder.
     stage_path: str | None = None
     vllm_config: dict[str, Any] | None = field(default=None, hash=False)
+    debug: dict[str, dict[str, str]] | None = field(default=None, hash=False)
 
     @classmethod
     def from_dict(cls, value: Any) -> "ModelDeploymentSpec":
@@ -338,6 +342,7 @@ class ModelDeploymentSpec:
             value,
             location="deployment specification",
             required={SPEC_DEPLOYMENT, SPEC_SOURCE, SPEC_INFERENCE},
+            allowed={SPEC_DEPLOYMENT, SPEC_SOURCE, SPEC_INFERENCE, SPEC_DEBUG},
         )
         deployment = _strict_object(
             spec[SPEC_DEPLOYMENT],
@@ -513,6 +518,7 @@ class ModelDeploymentSpec:
                 gpus_per_replica=gpus_per_replica,
                 max_seq_len=max_seq_len,
             )
+        debug = _debug_options(spec[SPEC_DEBUG]) if SPEC_DEBUG in spec else None
 
         return cls(
             model_name=model_name,
@@ -529,6 +535,7 @@ class ModelDeploymentSpec:
             deployment_name=deployment_name,
             stage_path=stage_path,
             vllm_config=vllm_config,
+            debug=debug,
         )
 
     @property
@@ -587,11 +594,14 @@ class ModelDeploymentSpec:
         inference: dict[str, Any] = {INFERENCE_MAX_SEQ_LEN: self.max_seq_len}
         if self.vllm_config is not None:
             inference[INFERENCE_VLLM_CONFIG] = copy.deepcopy(self.vllm_config)
-        return {
+        public = {
             SPEC_DEPLOYMENT: deployment,
             SPEC_SOURCE: self.source_to_wire(),
             SPEC_INFERENCE: inference,
         }
+        if self.debug is not None:
+            public[SPEC_DEBUG] = copy.deepcopy(self.debug)
+        return public
 
     def _to_deployments_body(self) -> dict[str, Any]:
         """Build the ``POST /deployments`` body."""
@@ -628,7 +638,10 @@ class ModelDeploymentSpec:
             INFERENCE_MAX_SEQ_LEN: self.max_seq_len,
             WIRE_VLLM_CONFIG: self._engine_options_to_wire(),
         }
-        return {SPEC_DEPLOYMENT: deployment, SPEC_SOURCE: source, SPEC_INFERENCE: inference}
+        body = {SPEC_DEPLOYMENT: deployment, SPEC_SOURCE: source, SPEC_INFERENCE: inference}
+        if self.debug is not None:
+            body[SPEC_DEBUG] = copy.deepcopy(self.debug)
+        return body
 
     def _engine_options_to_wire(self) -> dict[str, Any]:
         """The caller's engine options, with the sizes ``gpus_per_replica`` and ``max_seq_len`` imply."""
@@ -637,6 +650,24 @@ class ModelDeploymentSpec:
             options[WIRE_TENSOR_PARALLEL_SIZE] = self.gpus_per_replica
         options[WIRE_MAX_MODEL_LEN] = self.max_seq_len
         return options
+
+
+def _debug_options(value: Any) -> dict[str, dict[str, str]]:
+    """Check the spec's ``debug`` directives.
+
+    Returns:
+        A copy of `value`.
+
+    Raises:
+        ValueError: If `value` isn't an object of `job` and `sub_job`, each an object of strings.
+    """
+    _strict_object(value, location=SPEC_DEBUG, required=set(), allowed={"job", "sub_job"})
+    for key, directives in value.items():
+        if not isinstance(directives, dict) or not all(
+            isinstance(v, str) for v in directives.values()
+        ):
+            raise ValueError(f"{SPEC_DEBUG}.{key} must be an object of strings")
+    return copy.deepcopy(value)
 
 
 def _engine_options(value: Any, *, gpus_per_replica: int, max_seq_len: int) -> dict[str, Any]:
