@@ -1202,7 +1202,7 @@ def test_gpus_per_replica_is_tensor_times_pipeline_parallel_size(vllm_config, re
         (_sized(None, replicas=2.0, n_gpus=1.0), "n_gpus 1 isn't divisible by num_replicas 2"),
     ],
 )
-def test_metadata_rejects_engine_sizes_that_do_not_fill_the_gpu_total(job, error):
+def test_metadata_rejects_gpu_totals_that_do_not_split_across_replicas(job, error):
     with pytest.raises(ValueError, match=error):
         client_module._model_deployment_metadata(job, DEPLOYMENT_ID)
 
