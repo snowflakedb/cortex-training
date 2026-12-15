@@ -4303,8 +4303,8 @@ than hidden by a fallback.
 The client reports what the server stored and does not re-check admission rules,
 so a deployment using a model or GPU shape this client does not know about is
 still listed. Each replica uses `tensor_parallel_size * pipeline_parallel_size`
-GPUs, where an unset size is 1, as the service runs it. For a record with no
-`vllm_config`, GPUs per replica are `n_gpus / num_replicas`. A record is
+GPUs, where an unset size is 1, as the service runs it. An older record with no
+`vllm_config` is still read from its totals, as `n_gpus / num_replicas`. A record is
 rejected only if it is malformed: a count or size that isn't a positive whole
 number, a `vllm_config` that isn't an object, GPUs per replica that don't fill
 `n_gpus` across `num_replicas`, or a stored `max_model_len` that differs from

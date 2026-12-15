@@ -178,7 +178,7 @@ def sized_job(vllm_config: dict | None, *, replicas: float, n_gpus: float) -> di
                     "max_seq_len": 4096.0,
                     "n_gpus": n_gpus,
                     "num_replicas": replicas,
-                    "vllm_config": vllm_config,
+                    **({} if vllm_config is None else {"vllm_config": vllm_config}),
                 },
             }
         ],
@@ -187,14 +187,12 @@ def sized_job(vllm_config: dict | None, *, replicas: float, n_gpus: float) -> di
 
 def test_a_deployment_without_engine_options_reads_its_shape_from_the_totals():
     job = sized_job(None, replicas=1.0, n_gpus=2.0)
-    job["sub_jobs"][0]["inference_config"].pop("vllm_config")
     out = client_module._model_deployment_metadata(job, f"sf-ct-{DEPLOYMENT_JOB_ID}")
     assert (out["gpus_per_replica"], out["replicas"]) == (2, 1)
 
 
 def test_a_deployment_without_engine_options_rejects_an_uneven_gpu_split():
     job = sized_job(None, replicas=2.0, n_gpus=1.0)
-    job["sub_jobs"][0]["inference_config"].pop("vllm_config")
     with pytest.raises(ValueError, match="n_gpus 1 isn't divisible by num_replicas 2"):
         client_module._model_deployment_metadata(job, f"sf-ct-{DEPLOYMENT_JOB_ID}")
 
