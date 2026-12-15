@@ -15,9 +15,9 @@
 
 """Deploy a model and stream a chat completion from its OpenAI-compatible endpoint.
 
-Creates a model deployment from a spec (a base model, a weights-only
-checkpoint, weights imported from a stage, or a registered model version),
-waits until it is READY, streams one reply, and drops the deployment unless
+Creates a model deployment from a spec (EVALUATION: a base model, a
+weights-only checkpoint, or weights imported from a stage; PRODUCTION: a
+registered model version), waits until it is READY, streams one reply, and drops the deployment unless
 ``keep_deployment=True``. A PRODUCTION deployment is called through the
 account's default AI Gateway, SNOWFLAKE. Pass ``deployment=sf-ct-<UUID>`` to call an
 EVALUATION deployment that is already running instead of creating one.

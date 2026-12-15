@@ -1,8 +1,8 @@
 # Deploy a Model and Stream Chat Completions
 
-Deploy a base model, a weights-only training checkpoint, weights imported
-from a stage, or a registered model version as an OpenAI-compatible endpoint,
-then stream a chat completion from it token by token. The example uses `cortex-training model-deployment` through the Python
+Deploy a base model, a weights-only training checkpoint, or weights imported
+from a stage for evaluation, or a registered model version for production, as
+an OpenAI-compatible endpoint, then stream a chat completion from it token by token. The example uses `cortex-training model-deployment` through the Python
 client and is the runnable counterpart of the
 [model deployment guide](../../docs/guides/inference/deploy-model.md).
 
@@ -170,7 +170,8 @@ cortex-training model-deployment drop sf-ct-DEPLOYMENT_UUID
 }
 ```
 
-`class` is `EVALUATION` or `PRODUCTION`. A `PRODUCTION` deployment needs
+`class` is `EVALUATION` or `PRODUCTION`. An `EVALUATION` deployment serves a
+`base_model`, `checkpoint`, or `external` source. A `PRODUCTION` deployment needs
 `deployment.name` (a letter or `_`, then letters, digits, `_` or `$`, such as
 `SUPPORT_BOT`) and a `registry_model` source. `gpus_per_replica`
 is 1, 2, 4, or 8, and `min_replicas * gpus_per_replica` must be at most 8 or a

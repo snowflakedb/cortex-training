@@ -1,9 +1,10 @@
 # Deploy a Model for Streaming Inference
 
-A model deployment serves a base model, a training checkpoint, a registered
-model version, or weights imported from a stage as an OpenAI-compatible chat
-endpoint, for real-time (streaming) inference: each
-request gets its reply token by token as it is generated. Deployments are
+A model deployment serves a model as an OpenAI-compatible chat endpoint:
+a base model, a training checkpoint, or weights imported from a stage to try
+it yourself, or a registered model version for applications. It is for
+real-time (streaming) inference: each request gets its reply token by token as
+it is generated. Deployments are
 managed with `cortex-training model-deployment`, and you call them with any
 OpenAI-compatible client, `requests`, or `curl`.
 
@@ -17,7 +18,7 @@ A deployment's `class` decides how it is used:
 | | `EVALUATION` | `PRODUCTION` |
 |---|---|---|
 | For | Trying a model or checkpoint yourself | Serving a model to applications |
-| Source | A base model, a checkpoint, weights in a stage, or a registered version | A registered version |
+| Source | A base model, a checkpoint, or weights in a stage | A registered version |
 | Name | None: called by its ID, `sf-ct-<UUID>` | Required, such as `SUPPORT_BOT`; called by its full name `DB.SCHEMA.SUPPORT_BOT` |
 | Called through | The schema's `.../cortex-training/inference/v1` URL | The account's default AI Gateway, `SNOWFLAKE` |
 | Sign-in for calls | Your profile's session, or a PAT | A bearer token: OAuth, a key-pair JWT, or a PAT |
