@@ -1,0 +1,13 @@
+{
+  "_comment": "Qwen3-TTS voice fine-tuning overrides: names the voice the saved checkpoints speak as, LJSpeech's single speaker.",
+  "sub_job_configs": [
+    {
+      "job_type": "training",
+      "training_config": {
+        "qwen3_tts": {
+          "speaker_name": "lj_speech"
+        }
+      }
+    }
+  ]
+}

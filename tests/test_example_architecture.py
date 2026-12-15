@@ -34,6 +34,7 @@ EXAMPLE_FOLDERS = (
     "model_deployment",
     "distillation",
     "dflash2",
+    "qwen3_tts",
     "skyrl/gsm8k_grpo",
     "trl/gsm8k_grpo",
 )
@@ -454,6 +455,7 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
     inference = EXAMPLES / "inference" / "overrides.json"
     distillation_overrides = EXAMPLES / "distillation" / "overrides.json"
     dflash2_overrides = EXAMPLES / "dflash2" / "overrides.json"
+    qwen3_tts_overrides = EXAMPLES / "qwen3_tts" / "overrides.json"
     assert set(EXAMPLES.rglob("overrides.json")) == {
         sft,
         RL_OVERRIDES,
@@ -463,6 +465,7 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
         CAPTAIN_OVERRIDES,
         GEOMETRY_OVERRIDES,
         dflash2_overrides,
+        qwen3_tts_overrides,
     }
 
     for path in (sft, inference):
@@ -476,6 +479,7 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
         CAPTAIN_OVERRIDES,
         GEOMETRY_OVERRIDES,
         dflash2_overrides,
+        qwen3_tts_overrides,
     ):
         assert isinstance(json.loads(path.read_text()).get("_comment"), str)
 

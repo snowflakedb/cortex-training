@@ -1,0 +1,14 @@
+id: qwen3-tts-voice
+title: Qwen3-TTS custom voice
+status: experimental
+task: tts
+methods:
+  - full-parameter
+datasets:
+  - keithito/lj_speech
+precision:
+  - bfloat16
+provenance:
+  project: QwenLM/Qwen3-TTS
+  recipe: finetuning/sft_12hz.py (single-speaker fine-tuning), with the loss aligned to generation
+last_validated: null

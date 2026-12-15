@@ -1,0 +1,12 @@
+{
+  "$schema": "../../schema.json",
+  "model_id": "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+  "license": {
+    "name": "Apache 2.0",
+    "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+  },
+  "architecture": "dense",
+  "last_validated": {
+    "standard/h200-training-full": null
+  }
+}

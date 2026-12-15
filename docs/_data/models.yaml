@@ -94,6 +94,10 @@ models:
       - inference-endpoint
       - math-grpo
     last_validated: null
+  - id: Qwen/Qwen3-TTS-12Hz-0.6B-Base
+    training: true
+    inference: false
+    last_validated: null
   - id: Qwen/Qwen3.5-2B
     training: true
     inference: true
