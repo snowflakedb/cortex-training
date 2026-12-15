@@ -1195,6 +1195,10 @@ def test_gpus_per_replica_is_tensor_times_pipeline_parallel_size(vllm_config, re
             _sized({"tensor_parallel_size": 2.0, "pipeline_parallel_size": 2.0}, replicas=1.0, n_gpus=2.0),
             "inconsistent replica GPU totals",
         ),
+        (
+            _sized({"speculative_config": {"method": "draft_model"}}, replicas=1.0, n_gpus=2.0),
+            r"num_replicas 1 x GPUs per replica 1 != n_gpus 2",
+        ),
         (_sized(None, replicas=2.0, n_gpus=1.0), "n_gpus 1 isn't divisible by num_replicas 2"),
     ],
 )

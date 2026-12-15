@@ -1977,6 +1977,7 @@ def _model_deployment_metadata(
         )
     else:
         # The server runs each replica on tensor x pipeline parallel GPUs; an unset size is 1.
+        # _job_config._sampling_replica_width applies the same rule to request ints.
         gpus_per_replica = math.prod(
             _deployment_int(vllm_config[key], location=f"{vllm_location}.{key}")
             for key in (WIRE_TENSOR_PARALLEL_SIZE, WIRE_PIPELINE_PARALLEL_SIZE)
