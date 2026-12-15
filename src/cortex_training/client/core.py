@@ -1967,20 +1967,12 @@ def _model_deployment_metadata(
             f"invalid marked deployment: {WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG} must be an object"
         )
     vllm_location = f"{WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG}"
-    engine_sizes = [
+    # The server runs each replica on tensor x pipeline parallel GPUs; an unset size is 1.
+    gpus_per_replica = math.prod(
         _deployment_int(vllm_config[key], location=f"{vllm_location}.{key}")
         for key in (WIRE_TENSOR_PARALLEL_SIZE, WIRE_PIPELINE_PARALLEL_SIZE)
         if vllm_config.get(key) is not None
-    ]
-    if engine_sizes:
-        # The server runs each replica on tensor x pipeline parallel GPUs; an unset size is 1.
-        gpus_per_replica = math.prod(engine_sizes)
-    else:
-        # A PRODUCTION deployment or a registered version made by an older client, or one
-        # created with only other engine options, stores no sizes.
-        if total_gpus % replicas:
-            raise ValueError("invalid marked deployment: inconsistent replica GPU totals")
-        gpus_per_replica = total_gpus // replicas
+    )
     if vllm_config.get(WIRE_MAX_MODEL_LEN) is not None and _deployment_int(
         vllm_config[WIRE_MAX_MODEL_LEN], location=f"{vllm_location}.{WIRE_MAX_MODEL_LEN}"
     ) != max_seq_len:
