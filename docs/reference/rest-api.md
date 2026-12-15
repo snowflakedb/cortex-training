@@ -4302,10 +4302,11 @@ than hidden by a fallback.
 
 The client reports what the server stored and does not re-check admission rules,
 so a deployment using a model or GPU shape this client does not know about is
-still listed. A record is rejected only if
-it is malformed: non-positive counts,
-`n_gpus != num_replicas * tensor_parallel_size`, or
-`max_seq_len != max_model_len`. `list_model_deployments` leaves out, with a
+still listed. Each replica uses `tensor_parallel_size * pipeline_parallel_size`
+GPUs, where an unset size is 1; a record that stores neither size reads it as
+`n_gpus / num_replicas`. A record is rejected only if it is malformed:
+non-positive counts, GPUs per replica that don't fill `n_gpus` across
+`num_replicas`, or a stored `max_model_len` that differs from `max_seq_len`. `list_model_deployments` leaves out, with a
 warning, a record whose sub-job isn't a deployment configuration this client
 reads (a single `SAMPLING` sub-job whose `inference_config.deployment_class` is
 `EVALUATION` or `PRODUCTION`), so one such record doesn't fail the whole list. Reading that record by ID still

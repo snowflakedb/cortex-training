@@ -188,6 +188,48 @@ def test_a_deployment_with_engine_options_but_no_sizes_reads_its_shape_from_the_
     assert (out["gpus_per_replica"], out["replicas"], out["max_seq_len"]) == (2, 2, 4096)
 
 
+def sized_job(vllm_config: dict, *, replicas: float, n_gpus: float) -> dict:
+    return {
+        "job_id": DEPLOYMENT_JOB_ID,
+        "status": "JOB_STATE_RUNNING",
+        "hardware": "H200",
+        "sub_jobs": [
+            {
+                "sub_job_id": f"{DEPLOYMENT_JOB_ID}:sampling:0",
+                "job_type": "SAMPLING",
+                "model_name": "Qwen/Qwen3-8B",
+                "inference_config": {
+                    "deployment_class": "EVALUATION",
+                    "max_seq_len": 4096.0,
+                    "n_gpus": n_gpus,
+                    "num_replicas": replicas,
+                    "vllm_config": vllm_config,
+                },
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("vllm_config", "replicas", "n_gpus", "gpus_per_replica"),
+    [
+        ({"pipeline_parallel_size": 2.0}, 2.0, 4.0, 2),
+        ({"tensor_parallel_size": 2.0, "pipeline_parallel_size": 2.0}, 1.0, 4.0, 4),
+    ],
+)
+def test_gpus_per_replica_is_tensor_times_pipeline_parallel_size(vllm_config, replicas, n_gpus, gpus_per_replica):
+    out = client_module._model_deployment_metadata(
+        sized_job(vllm_config, replicas=replicas, n_gpus=n_gpus), f"sf-ct-{DEPLOYMENT_JOB_ID}"
+    )
+    assert (out["gpus_per_replica"], out["replicas"]) == (gpus_per_replica, int(replicas))
+
+
+def test_engine_sizes_that_do_not_fill_the_gpu_total_are_rejected():
+    job = sized_job({"tensor_parallel_size": 2.0, "pipeline_parallel_size": 2.0}, replicas=1.0, n_gpus=2.0)
+    with pytest.raises(ValueError, match="inconsistent replica GPU totals"):
+        client_module._model_deployment_metadata(job, f"sf-ct-{DEPLOYMENT_JOB_ID}")
+
+
 def checkpoint_spec_file(tmp_path: Path, deployment_class: str = "EVALUATION") -> Path:
     path = tmp_path / "spec.json"
     deployment = {"class": deployment_class, "min_replicas": 1, "gpus_per_replica": 1, "gpu_type": "H200"}
