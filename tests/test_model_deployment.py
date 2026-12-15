@@ -465,6 +465,24 @@ def test_create_of_a_base_model_posts_the_model_and_its_replica_shape():
     }
 
 
+def test_create_posts_engine_options_and_debug_directives():
+    instance = posting_client()
+    value = deployment_spec(gpus=4)
+    value["inference"]["vllm_config"] = {"pipeline_parallel_size": 2, "tensor_parallel_size": 2, "extra_env": {"A": "1"}}
+    value["debug"] = {"job": {"image_tag": "TAG"}}
+
+    instance.create_model_deployment(value)
+
+    body = instance._session.post.call_args.kwargs["json"]
+    assert body["inference"]["vllm_config"] == {
+        "pipeline_parallel_size": 2,
+        "tensor_parallel_size": 2,
+        "extra_env": {"A": "1"},
+        "max_model_len": 8192,
+    }
+    assert body["debug"] == {"job": {"image_tag": "TAG"}}
+
+
 def external_spec() -> dict:
     value = deployment_spec()
     value["source"] = {"type": "external", "model": "Qwen/Qwen3-8B", "stage_path": "@DB.SCH.IMPORT/run7"}

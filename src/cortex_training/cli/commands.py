@@ -393,9 +393,10 @@ not starting with a digit); a checkpoint source is
 registered first (JOB_<job>/CP_<checkpoint>, or --model / --version). gpu_type
 is H200, B200, or B300; gpus_per_replica is 1, 2, 4, or 8; and
 min_replicas * gpus_per_replica must be at most 8 or a multiple of 8.
-"inference" may also carry "vllm_config" (engine options); its
-tensor_parallel_size x pipeline_parallel_size (each 1 if unset) must equal
-gpus_per_replica, and a max_model_len must equal max_seq_len. Use
+"inference" may also carry "vllm_config" (engine options). If it sets
+tensor_parallel_size or pipeline_parallel_size, their product (the other 1 if
+unset) must equal gpus_per_replica; if it sets neither, tensor_parallel_size is
+gpus_per_replica. A max_model_len must equal max_seq_len. Use
 --dry-run to check a spec without creating anything.
 """
 

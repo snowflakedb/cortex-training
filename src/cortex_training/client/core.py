@@ -262,7 +262,8 @@ _EXPERIMENT_RUNS_KEPT = 256
 # Env var that unlocks create-job debug options. These are an internal-only
 # capability and are deliberately not documented for external use: the client
 # refuses to forward a create-job request carrying a `debug` block unless this
-# is set to a truthy value. The server gates them independently.
+# is set to a truthy value. The server gates them independently. A deployment
+# spec's `debug` relies on the server's per-account gate alone.
 DEBUG_OPTIONS_ENV = "CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS"
 DISABLE_TELEMETRY_ENV = "CORTEX_TRAINING_DISABLE_TELEMETRY"
 ENABLE_SUCCESS_TELEMETRY_ENV = "CORTEX_TRAINING_ENABLE_SUCCESS_TELEMETRY"

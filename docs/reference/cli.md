@@ -1198,8 +1198,9 @@ for a checkpoint or registered-version source; see
 [Registered Models](#registered-models)), `min_replicas`, `gpus_per_replica` (1, 2, 4, or 8), and `gpu_type`
 (`H200`, `B200`, or `B300`, in any case); `min_replicas * gpus_per_replica`
 must be at most 8 or a multiple of 8. `inference` may also carry `vllm_config`,
-engine options whose `tensor_parallel_size` times `pipeline_parallel_size` must
-equal `gpus_per_replica`
+engine options. If it sets `tensor_parallel_size` or `pipeline_parallel_size`,
+their product must equal `gpus_per_replica`; if it sets neither, each replica
+runs with tensor parallelism across its GPUs
 ([REST API reference section 14.2](rest-api.md#142-deployment-spec)). `create --help` shows a full example
 spec, and `create --dry-run` checks a spec and prints it without connecting.
 
