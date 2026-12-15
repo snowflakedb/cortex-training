@@ -379,7 +379,7 @@ For a checkpoint (EVALUATION only), use:
   "source": {"type": "checkpoint", "job_id": "TRAINING_JOB_UUID",
              "checkpoint_id": "CHECKPOINT_ID"}
 
-For a registered Model Registry version, use:
+For a registered Model Registry version (PRODUCTION), use:
   "source": {"type": "registry_model", "model": "DB.SCHEMA.MODEL", "version": "V1"}
 
 For weights imported from a stage (EVALUATION only), use:

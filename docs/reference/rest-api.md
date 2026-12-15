@@ -4143,7 +4143,8 @@ The deployments route is on by default. Where an account has turned it off,
 that refusal for every class and source.
 
 A `registry_model` source, `{"type": "registry_model", "model": "[[db.]schema.]name", "version": "V1"}`,
-serves a registered Model Registry version ([section 16](#16-registered-model-versions)).
+serves a registered Model Registry version ([section 16](#16-registered-model-versions)) in a
+`PRODUCTION` deployment.
 The client sends the model fully qualified: a name without a database or schema gets the
 client's `database` and `schema` (the CLI's `--database` and `--schema`) filled in.
 The server reads the version's base model and folders. Read back, such a

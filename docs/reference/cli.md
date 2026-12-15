@@ -1193,8 +1193,8 @@ instead, and weights imported from a stage use
 `{"type": "external", "model": "Qwen/Qwen3-8B", "stage_path": "@MY_DB.MY_SCHEMA.MODEL_IMPORT/qwen-sft-run7"}`,
 where `model` is the base model they were trained from (see
 [Start a Job From Your Own Weights](../guides/training/external-weights.md)).
-The `deployment` object sets `class` (`EVALUATION`, or `PRODUCTION`
-for a checkpoint or registered-version source; see
+The `deployment` object sets `class` (`EVALUATION` for a base model,
+checkpoint, or stage source, or `PRODUCTION` for a registered version; see
 [Registered Models](#registered-models)), `min_replicas`, `gpus_per_replica` (1, 2, 4, or 8), and `gpu_type`
 (`H200`, `B200`, or `B300`, in any case); `min_replicas * gpus_per_replica`
 must be at most 8 or a multiple of 8. `create --help` shows a full example
@@ -1397,18 +1397,14 @@ its weights when it starts. After the version is dropped, a new deployment of
 it is refused. Snowflake also refuses to drop a model's only version or its default
 version; drop the whole model, or set another default, instead.
 
-`model-deployment create` also takes a registered version as its source,
-`{"type": "registry_model", "model": "[[database.]schema.]name", "version": "V1"}`.
-The client sends the model fully qualified,
-filling in `--database` and `--schema`.
-
 A `PRODUCTION` deployment serves a registered version, so its source is
-`registry_model`. `create` never registers anything: register a checkpoint
-first with `model register --wait`, then deploy the `--model` and `--version`
-you named, or the defaults `JOB_<job>` and `CP_<checkpoint>` (`model list --job
-JOB_UUID` shows them). A
-`PRODUCTION` spec with a `checkpoint` source is refused, also by `--dry-run`,
-before any request. An `EVALUATION` deployment with a checkpoint source serves
+`{"type": "registry_model", "model": "[[database.]schema.]name", "version": "V1"}`.
+The client sends the model fully qualified, filling in `--database` and
+`--schema`. `create` never registers anything: register a checkpoint first
+with `model register --wait`, then deploy the `--model` and `--version` you
+named, or the defaults `JOB_<job>` and `CP_<checkpoint>` (`model list --job
+JOB_UUID` shows them). A `PRODUCTION` spec with a `checkpoint` source is
+refused, also by `--dry-run`, before any request. An `EVALUATION` deployment with a checkpoint source serves
 the checkpoint directly. A `PRODUCTION` deployment needs `deployment.name`.
 The name is an unquoted identifier: a letter or underscore, then letters,
 digits, underscores, or `$`, at most 255 characters (`SUPPORT_BOT`, not
