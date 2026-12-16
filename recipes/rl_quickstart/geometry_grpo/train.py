@@ -64,6 +64,9 @@ class Config:
     eval_every: int = 5
     eval_temperature: float | None = 0.0
     eval_max_tokens: int | None = None
+    # Request per-token sampler log-probs and send them as old_log_probs_shifted so the server logs
+    # trainer-vs-sampler log-prob agreement and activates GRPO importance weighting / clipping.
+    use_sampler_logprobs: bool = False
     # Full-parameter weight sync format, vllm or hf; None uses the server default.
     # LoRA jobs always sync lora.
     weight_sync_format: str | None = None

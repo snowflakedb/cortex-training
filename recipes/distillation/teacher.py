@@ -34,65 +34,11 @@ from typing import Any
 
 import torch
 
+from recipes.utils import _check_logprobs
+from recipes.utils import _position_logprob
+from recipes.utils import sampled_token_logprobs as sampled_token_logprobs
+
 TEACHER_SCORING_PARAMS = {"max_tokens": 1, "temperature": 1.0, "prompt_logprobs": 0}
-
-
-def _entry_logprob(entry: Any, where: str) -> float:
-    if isinstance(entry, dict):
-        if "logprob" not in entry:
-            raise ValueError(
-                f"{where}: logprob entry has no 'logprob' field: {sorted(entry)[:5]}"
-            )
-        return float(entry["logprob"])
-    if isinstance(entry, (int, float)) and not isinstance(entry, bool):
-        return float(entry)
-    raise ValueError(f"{where}: unexpected logprob entry {type(entry).__name__}")
-
-
-def _position_logprob(position: Any, token_id: int, where: str) -> float:
-    """Logprob of ``token_id`` from one vLLM position (``{token_id: {"logprob": ...}}``)."""
-    if not isinstance(position, dict):
-        raise ValueError(
-            f"{where}: expected a {{token_id: logprob}} mapping, got {type(position).__name__}"
-        )
-    entry = position.get(token_id)
-    if entry is None:
-        entry = position.get(str(token_id))
-    if entry is None:
-        raise ValueError(
-            f"{where}: token {token_id} is missing from the returned logprobs"
-        )
-    return _entry_logprob(entry, where)
-
-
-def _check_logprobs(values: Sequence[float], where: str) -> None:
-    for value in values:
-        if not math.isfinite(value) or value > 0.0:
-            raise ValueError(
-                f"{where}: log-probability {value} is not finite and non-positive"
-            )
-
-
-def sampled_token_logprobs(
-    result: dict[str, Any], where: str = "rollout"
-) -> list[float]:
-    """The sampler's logprob of each generated token, from ``logprobs: 0``."""
-    positions = result.get("logprobs")
-    if positions is None:
-        raise ValueError(
-            f"{where}: generate result has no 'logprobs'; request it with logprobs=0"
-        )
-    token_ids = [int(token) for token in result.get("token_ids") or []]
-    if len(positions) != len(token_ids):
-        raise ValueError(
-            f"{where}: {len(positions)} logprob positions for {len(token_ids)} generated tokens"
-        )
-    values = [
-        _position_logprob(position, token, where)
-        for position, token in zip(positions, token_ids)
-    ]
-    _check_logprobs(values, where)
-    return values
 
 
 def teacher_completion_logprobs(

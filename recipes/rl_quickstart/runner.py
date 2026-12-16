@@ -34,9 +34,12 @@ from recipes.utils import media_batch_inputs
 from recipes.utils import example_connection_args
 from recipes.utils import router_replay_stop_params
 from recipes.utils import running_job
+from recipes.utils import sampled_token_logprobs
 from recipes.utils import sampling_params_with_sample_ids
 from recipes.utils import save_example_checkpoints
 from recipes.utils import sequence_from_rollout
+from recipes.utils import shifted_rollout_logprobs
+from recipes.utils import shifted_tensor
 from recipes.utils import stop_params_for
 from recipes.utils import sync_weights
 
@@ -79,6 +82,7 @@ class Config(Protocol):
     n_test: int | None
     eval_temperature: float | None
     eval_max_tokens: int | None
+    use_sampler_logprobs: bool
     weight_sync_format: str | None
     weight_sync_bucket_size: int | None
     renderer_name: str | None
@@ -301,6 +305,9 @@ def train(config: Config, task: Task) -> None:
         "top_p": config.top_p,
         **stop_params,
     }
+    if config.use_sampler_logprobs:
+        sampling_params["logprobs"] = 0
+        sampling_params["return_sampled_logprobs_only"] = True
 
     evaluator = None
     if config.eval_every > 0:
@@ -410,6 +417,7 @@ def train(config: Config, task: Task) -> None:
             datums_D: list[TrainSequence] = []
             media_D: list[MediaPrompt | None] = []
             trained_sample_ids: list[str] = []
+            sampler_logprobs_D: list[list[float]] = []
             # Rollouts of groups whose rewards are all equal: no signal, but rows to pad a short step with.
             spare_D: list[tuple] = []
             for problem_idx, (
@@ -460,18 +468,30 @@ def train(config: Config, task: Task) -> None:
                     ]
                     if not sampled_tokens:
                         continue
+                    prompt_tokens = rollout_prompt_tokens(prompt, result)
                     datums_D.append(
                         sequence_from_rollout(
-                            rollout_prompt_tokens(prompt, result),
+                            prompt_tokens,
                             sampled_tokens,
                             advantage=advantage,
                         )
                     )
+                    if config.use_sampler_logprobs:
+                        sampler_logprobs_D.append(
+                            shifted_rollout_logprobs(
+                                len(prompt_tokens),
+                                sampled_token_logprobs(result),
+                            )
+                        )
                     media_D.append(prompt if isinstance(prompt, MediaPrompt) else None)
                     trained_sample_ids.append(sample_id)
 
             trained_rows = len(datums_D)
             padding_rows = pad_to_data_parallel(datums_D, media_D, trained_sample_ids, spare_D, dp_size)
+            if config.use_sampler_logprobs and padding_rows:
+                # Padding rows carry an all-zero loss_mask, so their old_log_probs_shifted rows are zeros.
+                for padding in datums_D[trained_rows:]:
+                    sampler_logprobs_D.append([0.0] * len(padding.input_ids))
             train_loss = float("nan")
             if not datums_D:
                 logger.warning(
@@ -485,6 +505,11 @@ def train(config: Config, task: Task) -> None:
                     max_seq_len=max_seq_len,
                     temperature=config.temperature,
                 )
+                if config.use_sampler_logprobs:
+                    context["old_log_probs_shifted"] = shifted_tensor(
+                        sampler_logprobs_D,
+                        context["loss_mask"],
+                    )
                 if any(media is not None for media in media_D):
                     kwargs.update(media_batch_inputs(kwargs["input_ids"], media_D))
                 # Encoded media is preprocessed on the training job with the sampler's media settings, so

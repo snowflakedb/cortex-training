@@ -1,0 +1,167 @@
+# Copyright 2025 Snowflake Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Unit tests for sampler log-prob extraction, shifted_tensor alignment, and RL runner wiring."""
+
+from __future__ import annotations
+
+from contextlib import nullcontext
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from recipes.rl_quickstart import runner
+from recipes.utils import collate
+from recipes.utils import sampled_token_logprobs
+from recipes.utils import sequence_from_rollout
+from recipes.utils import shifted_rollout_logprobs
+from recipes.utils import shifted_tensor
+
+
+def _rl_body(*, dp_gpus: int = 3, sp_size: int = 1, max_seq_len: int = 64) -> dict:
+    return {
+        "sub_job_configs": [
+            {
+                "job_type": "training",
+                "model_name": "Qwen/Qwen3-8B",
+                "seed": 42,
+                "training_config": {
+                    "n_gpus": dp_gpus,
+                    "sp_size": sp_size,
+                    "max_seq_len": max_seq_len,
+                    "optimizer": {"lr": 1e-5},
+                },
+            },
+            {
+                "job_type": "sampling",
+                "model_name": "Qwen/Qwen3-8B",
+                "seed": 42,
+                "inference_config": {"max_seq_len": max_seq_len},
+            },
+        ]
+    }
+
+
+def test_sampled_token_logprobs_accepts_flat_and_dict_formats():
+    assert sampled_token_logprobs({"token_ids": [5, 6], "logprobs": [-0.5, -1.25]}) == [-0.5, -1.25]
+    dict_int = {"token_ids": [5, 6], "logprobs": [{5: {"logprob": -0.2}}, {6: {"logprob": -0.8}}]}
+    assert sampled_token_logprobs(dict_int) == [-0.2, -0.8]
+    dict_str = {"token_ids": [5, 6], "logprobs": [{"5": {"logprob": -0.3}}, {"6": {"logprob": -0.9}}]}
+    assert sampled_token_logprobs(dict_str) == [-0.3, -0.9]
+
+
+def test_sampled_token_logprobs_rejects_malformed_and_invalid_values():
+    with pytest.raises(ValueError, match="no 'logprobs'"):
+        sampled_token_logprobs({"token_ids": [5]})
+    with pytest.raises(ValueError, match="sequence"):
+        sampled_token_logprobs({"token_ids": [5], "logprobs": "bad"})
+    with pytest.raises(ValueError, match="1 logprob positions for 2"):
+        sampled_token_logprobs({"token_ids": [5, 6], "logprobs": [-0.1]})
+    with pytest.raises(ValueError, match="token 6 is missing"):
+        sampled_token_logprobs({"token_ids": [5, 6], "logprobs": [{5: {"logprob": -0.1}}, {9: {"logprob": -0.2}}]})
+    with pytest.raises(ValueError, match="finite and non-positive"):
+        sampled_token_logprobs({"token_ids": [5], "logprobs": [0.1]})
+    with pytest.raises(ValueError, match="finite and non-positive"):
+        sampled_token_logprobs({"token_ids": [5], "logprobs": [float("nan")]})
+
+
+def test_shifted_rollout_logprobs_and_shifted_tensor_alignment():
+    seq_a = sequence_from_rollout([10, 11, 12], [20, 21], advantage=0.5)
+    seq_b = sequence_from_rollout([10, 11], [22], advantage=-0.5)
+    _, context = collate([seq_a, seq_b], pad_token_id=0, max_seq_len=8)
+    rows = [
+        shifted_rollout_logprobs(3, [-0.4, -0.8]),
+        shifted_rollout_logprobs(2, [-1.5]),
+    ]
+    shifted = shifted_tensor(rows, context["loss_mask"])
+    assert shifted.dtype == torch.float32
+    assert shifted.shape == context["loss_mask"].shape
+    assert shifted.tolist() == [
+        pytest.approx([0.0, 0.0, -0.4, -0.8, 0.0]),
+        pytest.approx([0.0, -1.5, 0.0, 0.0, 0.0]),
+    ]
+
+
+def test_runner_wires_sampler_logprobs_and_zeros_padding_rows(monkeypatch):
+    pytest.importorskip("chz")
+    from recipes.rl_quickstart.math_grpo import train as math_train
+
+    body = _rl_body(dp_gpus=3, sp_size=1)
+    logged_metrics: list[tuple[int, dict]] = []
+    generate_calls: list[dict] = []
+    step_calls: list[dict] = []
+
+    class _Client:
+        def generate(self, job_id, *, prompts, sampling_params):
+            generate_calls.append({"prompts": list(prompts), "sampling_params": dict(sampling_params)})
+            return "req-1"
+
+        def poll_request(self, job_id, request_id):
+            return {
+                "results": [
+                    {"text": "good", "token_ids": [20, 21], "logprobs": [-0.2, -0.4]},
+                    {"text": "bad", "token_ids": [22], "logprobs": [-0.9]},
+                    {"text": "tie", "token_ids": [23, 24], "logprobs": [-0.5, -0.6]},
+                    {"text": "tie", "token_ids": [25], "logprobs": [-0.7]},
+                ]
+            }
+
+    class _Task:
+        name = evaluation_name = "synthetic"
+
+        def load(self, *, seed):
+            return SimpleNamespace(train=[("p0", "good"), ("p1", "good")], test=None)
+
+        def build_prompt(self, problem, renderer):
+            return [10, 11]
+
+        def score_response(self, response, answer, *, result, max_tokens):
+            return (1.0 if response == answer else 0.0), {}
+
+    renderer = SimpleNamespace(get_stop_sequences=lambda: ["<|im_end|>"])
+    tokenizer = SimpleNamespace(pad_token_id=0, eos_token_id=0)
+    ml_logger = SimpleNamespace(
+        log_metrics=lambda metrics, step: logged_metrics.append((step, dict(metrics))),
+        close=lambda: None,
+    )
+
+    monkeypatch.setattr(runner, "job_body", lambda config: body)
+    monkeypatch.setattr(runner, "write_job_record", lambda config, body: None)
+    monkeypatch.setattr(runner, "build_renderer", lambda model, renderer_name=None: (tokenizer, renderer, "fake"))
+    monkeypatch.setattr(runner, "make_client", lambda *args, **kwargs: _Client())
+    monkeypatch.setattr(runner, "running_job", lambda client, body, job_id=None: nullcontext("job-1"))
+    monkeypatch.setattr(runner, "setup_logging", lambda *args, **kwargs: ml_logger)
+    monkeypatch.setattr(
+        runner,
+        "forward_backward_step",
+        lambda client, job_id, kwargs, **rest: (
+            step_calls.append({"kwargs": kwargs, **rest})
+            or ({"avg_loss": 0.1, "metrics": {"trainable_logprob_abs_delta_mean_all": 0.01}}, {})
+        ),
+    )
+    monkeypatch.setattr(runner, "sync_weights", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner, "save_example_checkpoints", lambda *args, **kwargs: {})
+    monkeypatch.setattr(runner, "log_saved_checkpoints", lambda **kwargs: None)
+
+    config = math_train.Config(
+        problems_per_batch=2,
+        group_size=2,
+        max_steps=1,
+        eval_every=0,
+        use_sampler_logprobs=True,
+    )
+    runner.train(config, _Task())
+
+    assert generate_calls[0]["sampling_params"]["logprobs"] == 0
+    assert generate_calls[0]["sampling_params"]["return_sampled_logprobs_only"] is True
+    ctx = step_calls[0]["context"]
+    assert ctx["old_log_probs_shifted"].shape == ctx["loss_mask"].shape == (3, 4)
+    # Row 2 is a DP padding row with an all-zero loss_mask and all-zero old_log_probs_shifted.
+    assert ctx["old_log_probs_shifted"].tolist() == [
+        pytest.approx([0.0, -0.2, -0.4, 0.0]),
+        pytest.approx([0.0, -0.9, 0.0, 0.0]),
+        pytest.approx([0.0, 0.0, 0.0, 0.0]),
+    ]
+    assert ctx["loss_mask"][2].tolist() == [0.0, 0.0, 0.0, 0.0]
+    assert logged_metrics[0][1]["trainable_logprob_abs_delta_mean_all"] == pytest.approx(0.01)
