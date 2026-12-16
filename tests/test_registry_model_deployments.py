@@ -744,8 +744,8 @@ def test_describe_of_a_deployment_record_shows_its_stored_engine_options():
     out = instance.describe_model_deployment("SUPPORT_BOT")
 
     assert out["spec"]["inference"]["vllm_config"] == {
-        "tensor_parallel_size": 1.0,
-        "max_model_len": 2048.0,
+        "tensor_parallel_size": 1,
+        "max_model_len": 2048,
     }
     assert "hf_must_not_escape" not in json.dumps(out)
 

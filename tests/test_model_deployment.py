@@ -1584,9 +1584,11 @@ def test_describe_groups_the_configuration_under_spec():
         "source": {"type": "base_model", "model": "Qwen/Qwen3-1.7B"},
         "inference": {
             "max_seq_len": 8192,
-            "vllm_config": {"tensor_parallel_size": 2.0, "max_model_len": 8192.0},
+            "vllm_config": {"tensor_parallel_size": 2, "max_model_len": 8192},
         },
     }
+    # The service stores 2.0 and 8192.0; describe gives the ints create takes.
+    assert all(type(size) is int for size in spec["inference"]["vllm_config"].values())
 
 
 def test_describe_leaves_out_engine_environment_variables():

@@ -148,6 +148,7 @@ from cortex_training.model_deployment import MODEL_DEPLOYMENT_CLASSES
 from cortex_training.model_deployment import PRODUCTION_DEPLOYMENT_CLASS
 from cortex_training.model_deployment import MODEL_DEPLOYMENT_ID_PREFIX
 from cortex_training.model_deployment import ModelDeploymentSpec
+from cortex_training.model_deployment import VLLM_CONFIG_EXTRA_ENV
 from cortex_training.model_deployment import _check_gateway_option
 from cortex_training.model_deployment import OUT_BASE_URL
 from cortex_training.model_deployment import OUT_CREATED_AT
@@ -198,7 +199,6 @@ from cortex_training.model_deployment import WIRE_PIPELINE_PARALLEL_SIZE
 from cortex_training.model_deployment import WIRE_SOURCE_CHECKPOINT_INFO
 from cortex_training.model_deployment import WIRE_SOURCE_JOB_ID
 from cortex_training.model_deployment import WIRE_TENSOR_PARALLEL_SIZE
-from cortex_training.model_deployment import VLLM_CONFIG_EXTRA_ENV
 from cortex_training.model_deployment import WIRE_VLLM_CONFIG
 
 # tenacity renamed wait_exponential_jitter's `initial` to `multiplier` (and warns on
@@ -2108,9 +2108,13 @@ def _model_deployment_metadata(
     ):
         result[OUT_BASE_URL] = base_url
     if engine_options and inference_config.get(WIRE_VLLM_CONFIG) is not None:
-        # extra_env isn't a supported option, and its values can hold tokens.
-        result[WIRE_VLLM_CONFIG] = {
-            key: value
+        # extra_env isn't a supported option, and its values can hold tokens. The sizes read
+        # back as ints, as create takes them.
+        result[INFERENCE_VLLM_CONFIG] = {
+            key: _deployment_int(value, location=f"{vllm_location}.{key}")
+            if key in (WIRE_TENSOR_PARALLEL_SIZE, WIRE_PIPELINE_PARALLEL_SIZE, WIRE_MAX_MODEL_LEN)
+            and value is not None
+            else value
             for key, value in inference_config[WIRE_VLLM_CONFIG].items()
             if key != VLLM_CONFIG_EXTRA_ENV
         }
@@ -2251,8 +2255,8 @@ def _model_deployment_description(
     }
     if OUT_NAME in metadata:
         result[OUT_SPEC][SPEC_DEPLOYMENT][OUT_NAME] = metadata[OUT_NAME]
-    if WIRE_VLLM_CONFIG in metadata:
-        result[OUT_SPEC][SPEC_INFERENCE][INFERENCE_VLLM_CONFIG] = metadata[WIRE_VLLM_CONFIG]
+    if INFERENCE_VLLM_CONFIG in metadata:
+        result[OUT_SPEC][SPEC_INFERENCE][INFERENCE_VLLM_CONFIG] = metadata[INFERENCE_VLLM_CONFIG]
     return result
 
 
@@ -5260,10 +5264,7 @@ class CortexTrainingClient:
                 deployments.append(metadata)
         return deployments
 
-    @_model_deployment_named_operation
-    def get_model_deployment(
-        self, deployment_id: str, *, _engine_options: bool = False
-    ) -> dict[str, Any]:
+    def get_model_deployment(self, deployment_id: str) -> dict[str, Any]:
         """Return the metadata for one deployment.
 
         The metadata includes `deployment`, `status`, `model_source`, and the capacity fields.
@@ -5287,17 +5288,21 @@ class CortexTrainingClient:
             RuntimeError: If a request fails, including when the deployment isn't found. The
                 message keeps the service's error code and message.
         """
+        return self._read_model_deployment(deployment_id, engine_options=False)
+
+    @_model_deployment_named_operation
+    def _read_model_deployment(self, deployment_id: str, *, engine_options: bool) -> dict[str, Any]:
         record = self._read_deployment_record(deployment_id)
         if record is not None:
             return self._deployment_record_metadata(
-                record, include_endpoint=True, engine_options=_engine_options
+                record, include_endpoint=True, engine_options=engine_options
             )
         job = self._get_model_deployment_job(_job_id_from_deployment_id(deployment_id))
         return _model_deployment_metadata(
             job,
             deployment_id,
             base_url=self.model_deployment_base_url,
-            engine_options=_engine_options,
+            engine_options=engine_options,
         )
 
     def describe_model_deployment(self, deployment_id: str) -> dict[str, Any]:
@@ -5307,10 +5312,10 @@ class CortexTrainingClient:
         `inference` fields as the create spec. It's a read view, so it isn't guaranteed to be
         valid input for `create_model_deployment`. The stored deployment name, when available,
         is included under `spec.deployment.name`. `spec.inference.vllm_config` holds the engine
-        options as the service stored them, and is left out when none were stored. `spec.deployment.gpu_type` is `None` when the
-        service doesn't report the hardware, and `failure` is present only when the service
-        gives a reason. A `PRODUCTION` deployment has no `base_url`, since it's called through
-        an AI Gateway. When its name is available,
+        options as the service stored them, and is left out when none were stored.
+        `spec.deployment.gpu_type` is `None` when the service doesn't report the hardware, and
+        `failure` is present only when the service gives a reason. A `PRODUCTION` deployment has
+        no `base_url`, since it's called through an AI Gateway. When its name is available,
         `model` is its fully qualified name, and while the deployment can serve, `note` says
         how to call it. Both are left out when its name isn't available.
 
@@ -5326,7 +5331,7 @@ class CortexTrainingClient:
             RuntimeError: If a request fails, including when the deployment isn't found. The
                 message keeps the service's error code and message.
         """
-        metadata = self.get_model_deployment(deployment_id, _engine_options=True)
+        metadata = self._read_model_deployment(deployment_id, engine_options=True)
         return _model_deployment_description(
             metadata,
             database=self.database,

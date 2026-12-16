@@ -743,9 +743,10 @@ def test_describe_prints_engine_options_without_environment_variables_and_list_d
 
     assert result == 0
     assert json.loads(stdout)["spec"]["inference"]["vllm_config"] == {
-        "tensor_parallel_size": 1.0,
-        "max_model_len": 8192.0,
+        "tensor_parallel_size": 1,
+        "max_model_len": 8192,
     }
+    assert '"max_model_len": 8192.0' not in stdout
     assert "hf_must_not_escape" not in stdout
     assert json.loads(listed) == {"deployments": [{"deployment": DEPLOYMENT_ID, "status": "READY"}]}
 
