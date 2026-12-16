@@ -52,6 +52,16 @@ class Config:
     source_job_id: str | None = None
     # Required with source_job_id. Use the cp_* id.
     checkpoint_id: str | None = None
+    # External primary weights on a stage, e.g. @DB.SCHEMA.STAGE/model.
+    primary_stage_path: str | None = None
+    # Optional speculative-decoding draft (uses source_models; requires account enablement).
+    draft_job_id: str | None = None
+    draft_checkpoint_id: str | None = None
+    draft_stage_path: str | None = None
+    speculative_method: str = "dflash"
+    num_speculative_tokens: int | None = None
+    # Force the source_models wire format even for a single primary source.
+    use_source_models: bool = False
 
 
 def main(config: Config):
@@ -66,10 +76,26 @@ def main(config: Config):
         max_seq_len=config.max_seq_len,
         source_job_id=config.source_job_id,
         checkpoint_id=config.checkpoint_id,
+        primary_stage_path=config.primary_stage_path,
+        draft_job_id=config.draft_job_id,
+        draft_checkpoint_id=config.draft_checkpoint_id,
+        draft_stage_path=config.draft_stage_path,
+        speculative_method=config.speculative_method,
+        num_speculative_tokens=config.num_speculative_tokens,
+        use_source_models=config.use_source_models,
         debug_image_tag=config.debug_image_tag,
+    )
+    sampling = next(
+        (sub for sub in body.get("sub_job_configs") or () if sub.get("job_type") == "sampling"),
+        {},
     )
     if config.job_id is not None:
         logger.info("Attaching to inference endpoint %s", config.job_id)
+    elif sampling.get("source_models"):
+        roles = ", ".join(entry.get("role", "?") for entry in sampling["source_models"])
+        logger.info("Creating inference endpoint with source_models (%s)", roles)
+    elif source is not None and "external_stage_path" in source:
+        logger.info("Creating inference endpoint from external weights (%s)", source["external_stage_path"])
     elif source is not None:
         logger.info(
             "Creating inference endpoint from weights-only checkpoint %s (job %s)",
@@ -79,10 +105,7 @@ def main(config: Config):
     else:
         logger.info(
             "Creating inference endpoint from original weights (%s)",
-            next(
-                (sub.get("model_name") for sub in body.get("sub_job_configs") or () if sub.get("job_type") == "sampling"),
-                None,
-            ),
+            sampling.get("model_name"),
         )
 
     if config.job_config is not None:

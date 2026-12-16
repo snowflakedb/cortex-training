@@ -47,6 +47,12 @@ python -m recipes.dflash2.evaluate prompts=heldout.jsonl \
   draft_job_id=TRAINING_JOB_ID draft_checkpoint_id=cp_...
 ```
 
+On accounts with `source_models` enabled, `evaluate.py` also supports pairing a
+fine-tuned target (`primary_job_id` + `primary_checkpoint_id`, or
+`primary_stage_path`) or an external draft (`draft_stage_path` +
+`num_speculative_tokens`); see
+[Load Multiple Source Models](../../docs/guides/inference/source-models.md).
+
 A smoke run of the whole path, two steps on the bundled sample:
 
 ```bash

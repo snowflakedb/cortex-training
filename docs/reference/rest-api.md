@@ -672,7 +672,11 @@ that experiment as a new run. A model deployment, which can set neither, keeps
 times, `status_history`, `submitted_by`, `owner_role` and `image_tag` (a new job
 runs the current image). A sub-job started from external weights has
 `source_checkpoint_info: {"external_stage_path": null}` to fill in, as the record
-does not say which weights. Whole-number floats become integers. It raises
+does not say which weights. When the record carries `source_models`, each entry
+is preserved (with external entries rewritten to
+`{"role": ..., "external_stage_path": null}`) and `source_checkpoint_info` is
+set to `null` so the relaunch body stays valid on resubmit. Whole-number floats
+become integers. It raises
 `ValueError` for a record with no sub-jobs or no `hardware` (the service could
 not read the job). `cortex-training get JOB_ID` prints the same body, with the
 job's experiment, and adds the record's `status_history` when it has one, which
@@ -2147,7 +2151,8 @@ Exactly one type-specific config is set.
 | `dtype` | string | no | Example: `bfloat16` |
 | `seed` | integer | no | |
 | `model_post_init` | list of strings | no | Server maps to post-init hooks |
-| `source_checkpoint_info` | object | no | Create-time initialization from a saved checkpoint or external weights |
+| `source_checkpoint_info` | object | no | Create-time initialization from a saved checkpoint or external weights (mutually exclusive with `source_models`) |
+| `source_models` | list of objects | no | Role-tagged source model list (`primary`, `draft`) for multi-source initialization (requires account enablement; mutually exclusive with `source_checkpoint_info`) |
 
 Typed factories:
 
@@ -2157,7 +2162,7 @@ SubJobConfig.sampling_job(...)
 ```
 
 The typed client has no `resume_from_checkpoint` field. Use
-`source_checkpoint_info`.
+`source_checkpoint_info` or `source_models`.
 
 ### 8.2 `TrainingConfig`
 
@@ -2790,6 +2795,39 @@ Exactly one source is required:
 The typed client forwards this object without validating its fields. The server
 resolves stage credentials; clients must not provide `stage_info` themselves.
 
+#### `source_models`
+
+On accounts with `source_models` enabled, a sub-job can pass a non-empty list of
+role-tagged source models instead of `source_checkpoint_info`:
+
+```json
+[
+  {
+    "role": "primary",
+    "source_job_id": "source-job-id",
+    "checkpoint_id": "checkpoint-id"
+  },
+  {
+    "role": "draft",
+    "external_stage_path": "@MY_DB.MY_SCHEMA.MODEL_IMPORT/dflash-draft"
+  }
+]
+```
+
+Each entry names a unique `role` (`"primary"` or `"draft"`, up to 64
+characters, without leading or trailing whitespace) and exactly one source
+(`checkpoint_id` + `source_job_id`, or `external_stage_path`). `source_models`
+is mutually exclusive with `source_checkpoint_info` and with
+`vllm_config.speculative_config.from_source_checkpoint` (whether top-level or
+inside `extra_engine_kwargs`), and is not supported on model deployments.
+
+The job owner's primary role alone must be able to read every source listed in
+`source_models`; access granted only through a secondary role is not enough.
+When a listed source cannot be accessed or credential minting fails, jobs report
+the failure reason `source_model_unavailable` or `source_model_mint_failed`. See
+[Load Multiple Source Models (`source_models`)](../guides/inference/source-models.md)
+for SDK, CLI, and recipe examples.
+
 ### 8.5 Memory-diagnostics settings
 
 Training workers expose low-volume, customer-facing memory observability through
@@ -2899,6 +2937,12 @@ The flag is rejected unless all of these hold:
   `external_stage_path`.
 - `speculative_config.model` is not set. A job names its draft either by `model`
   or by this flag, not both.
+
+On accounts with `source_models` enabled, you can instead pass a `"draft"` entry
+in `source_models` (and optionally a `"primary"` entry for fine-tuned target
+weights, from either a checkpoint or an `external_stage_path`) and omit
+`from_source_checkpoint` from `speculative_config`. See
+[Load Multiple Source Models (`source_models`)](../guides/inference/source-models.md).
 
 ---
 

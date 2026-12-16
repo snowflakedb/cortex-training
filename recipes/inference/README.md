@@ -21,6 +21,12 @@ python -m recipes.inference.serve \
   source_job_id=TRAINING_JOB_ID checkpoint_id=CHECKPOINT_ID
 ```
 
+On accounts with `source_models` enabled, `serve` can also pair a primary source
+(`source_job_id` + `checkpoint_id` or `primary_stage_path`) with a speculative
+draft (`draft_job_id` + `draft_checkpoint_id` or `draft_stage_path`, plus
+`num_speculative_tokens`); see
+[Load Multiple Source Models](../../docs/guides/inference/source-models.md).
+
 For a checkpoint, set `model=`, `hardware=` and `lora=` to match the training
 run; `context=` can be any context the model has an inference file in. A LoRA
 checkpoint also needs a sampler with the identical `peft_config`, which the

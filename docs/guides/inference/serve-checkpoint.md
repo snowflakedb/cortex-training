@@ -27,4 +27,6 @@ independent, so the training job can be cancelled once the checkpoint is saved.
 Readiness checks, scaling and teardown are not yet documented.
 
 To serve a checkpoint behind an OpenAI-compatible endpoint and stream replies
-instead, see [Deploy a Model for Streaming Inference](deploy-model.md).
+instead, see [Deploy a Model for Streaming Inference](deploy-model.md). To serve
+a fine-tuned checkpoint together with a speculative-decoding draft model, see
+[Load Multiple Source Models (`source_models`)](source-models.md).

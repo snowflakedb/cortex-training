@@ -23,6 +23,7 @@ from recipes.utils import build_job
 from recipes.utils import make_client
 from recipes.utils import running_job
 from recipes.utils import source_checkpoint_info
+from recipes.utils import source_model_entry
 
 logger = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.WARN)
@@ -45,6 +46,16 @@ class Config:
     job_id: str | None = None
     draft_job_id: str | None = None
     draft_checkpoint_id: str | None = None
+    # External DFlash2 draft on a stage (uses source_models; requires num_speculative_tokens).
+    draft_stage_path: str | None = None
+    # Optional fine-tuned primary weights (checkpoint or stage; uses source_models).
+    primary_job_id: str | None = None
+    primary_checkpoint_id: str | None = None
+    primary_stage_path: str | None = None
+    # Required with draft_stage_path; defaults to checkpoint_block_size - 1 for checkpoint drafts.
+    num_speculative_tokens: int | None = None
+    # Send source_models instead of legacy source_checkpoint_info + from_source_checkpoint.
+    use_source_models: bool = False
 
     model: str = "Qwen/Qwen3.5-4B"
     context: str = "standard"
@@ -82,8 +93,9 @@ def speculative_override(
     gpu_memory_utilization: float = 0.6,
     attention_backend: str | None = "TRITON_ATTN",
     max_num_batched_tokens: int = 8192,
+    from_source_checkpoint: bool = True,
 ) -> dict[str, Any]:
-    """The layer on top of the target's catalog inference file that serves the source checkpoint as the speculator."""
+    """The layer on top of the target's catalog inference file that configures the DFlash2 speculator."""
     max_num_seqs = max_num_batched_tokens // (num_speculative_tokens + 1)
     if max_num_seqs < 1:
         raise ValueError(
@@ -92,8 +104,9 @@ def speculative_override(
     speculative: dict[str, Any] = {
         "method": "dflash",
         "num_speculative_tokens": num_speculative_tokens,
-        "from_source_checkpoint": True,
     }
+    if from_source_checkpoint:
+        speculative["from_source_checkpoint"] = True
     vllm_config: dict[str, Any] = {
         "max_model_len": max_seq_len,
         "gpu_memory_utilization": gpu_memory_utilization,
@@ -111,9 +124,14 @@ def speculative_override(
 def endpoint_body(
     *,
     model: str,
-    draft_job_id: str,
-    draft_checkpoint_id: str,
+    draft_job_id: str | None = None,
+    draft_checkpoint_id: str | None = None,
     num_speculative_tokens: int,
+    draft_stage_path: str | None = None,
+    primary_job_id: str | None = None,
+    primary_checkpoint_id: str | None = None,
+    primary_stage_path: str | None = None,
+    use_source_models: bool = False,
     context: str = "standard",
     hardware: str = "h200",
     job_config: str | None = None,
@@ -123,14 +141,54 @@ def endpoint_body(
     attention_backend: str | None = "TRITON_ATTN",
     debug_image_tag: str | None = None,
 ) -> dict[str, Any]:
-    """Create-job body of an endpoint serving ``model`` with the draft checkpoint as its DFlash2 speculator."""
+    """Create-job body of an endpoint serving ``model`` with a DFlash2 draft speculator.
+
+    When only a checkpoint draft is given (and ``use_source_models`` is false),
+    uses legacy ``source_checkpoint_info`` with ``from_source_checkpoint=True``
+    so accounts without ``source_models`` enabled stay compatible. Passing a
+    primary source, ``draft_stage_path``, or ``use_source_models=True`` uses
+    ``source_models`` instead.
+    """
+    has_primary = primary_job_id is not None or primary_checkpoint_id is not None or primary_stage_path is not None
+    uses_list = use_source_models or has_primary or draft_stage_path is not None
     override = speculative_override(
         num_speculative_tokens,
         max_seq_len=max_seq_len or DEFAULT_MAX_SEQ_LEN,
         n_gpus=n_gpus,
         gpu_memory_utilization=gpu_memory_utilization,
         attention_backend=attention_backend,
+        from_source_checkpoint=not uses_list,
     )
+    if uses_list:
+        sources: list[dict[str, str]] = []
+        if has_primary:
+            sources.append(
+                source_model_entry(
+                    "primary",
+                    source_job_id=primary_job_id,
+                    checkpoint_id=primary_checkpoint_id,
+                    external_stage_path=primary_stage_path,
+                )
+            )
+        sources.append(
+            source_model_entry(
+                "draft",
+                source_job_id=draft_job_id,
+                checkpoint_id=draft_checkpoint_id,
+                external_stage_path=draft_stage_path,
+            )
+        )
+        return build_job(
+            "inference",
+            model=model,
+            context=context,
+            hardware=hardware,
+            job_config=job_config,
+            overrides=[override],
+            max_seq_len=max_seq_len,
+            debug_image_tag=debug_image_tag,
+            source_models=sources,
+        )
     return build_job(
         "inference",
         model=model,
@@ -258,6 +316,12 @@ def evaluate_draft(
     prompts: str,
     draft_job_id: str | None = None,
     draft_checkpoint_id: str | None = None,
+    draft_stage_path: str | None = None,
+    primary_job_id: str | None = None,
+    primary_checkpoint_id: str | None = None,
+    primary_stage_path: str | None = None,
+    num_speculative_tokens: int | None = None,
+    use_source_models: bool = False,
     job_id: str | None = None,
     context: str = "standard",
     hardware: str = "h200",
@@ -271,13 +335,30 @@ def evaluate_draft(
     """Serve the draft (or attach to ``job_id``) and measure its acceptance length on ``prompts`` on specific spec."""
     body = None
     if job_id is None:
-        if not (draft_job_id and draft_checkpoint_id):
-            raise ValueError("pass draft_job_id and draft_checkpoint_id, or job_id of a running endpoint")
+        if draft_stage_path:
+            if num_speculative_tokens is None:
+                raise ValueError("draft_stage_path requires num_speculative_tokens (for example block_size - 1)")
+            spec_tokens = num_speculative_tokens
+        elif draft_job_id and draft_checkpoint_id:
+            spec_tokens = (
+                num_speculative_tokens
+                if num_speculative_tokens is not None
+                else checkpoint_block_size(client, draft_job_id, draft_checkpoint_id) - 1
+            )
+        else:
+            raise ValueError(
+                "pass draft_job_id and draft_checkpoint_id, draft_stage_path, or job_id of a running endpoint"
+            )
         body = endpoint_body(
             model=model,
             draft_job_id=draft_job_id,
             draft_checkpoint_id=draft_checkpoint_id,
-            num_speculative_tokens=checkpoint_block_size(client, draft_job_id, draft_checkpoint_id) - 1,
+            draft_stage_path=draft_stage_path,
+            primary_job_id=primary_job_id,
+            primary_checkpoint_id=primary_checkpoint_id,
+            primary_stage_path=primary_stage_path,
+            num_speculative_tokens=spec_tokens,
+            use_source_models=use_source_models,
             context=context,
             hardware=hardware,
             debug_image_tag=debug_image_tag,
@@ -292,6 +373,13 @@ def evaluate_draft(
             client, endpoint, prompt_ids, max_tokens=max_tokens, temperature=temperature, settle_timeout=settle_timeout
         )
     result.update(endpoint_job_id=endpoint, draft_job_id=draft_job_id, draft_checkpoint_id=draft_checkpoint_id)
+    if draft_stage_path is not None:
+        result["draft_stage_path"] = draft_stage_path
+    if primary_job_id is not None:
+        result["primary_job_id"] = primary_job_id
+        result["primary_checkpoint_id"] = primary_checkpoint_id
+    if primary_stage_path is not None:
+        result["primary_stage_path"] = primary_stage_path
     logger.info(
         "served mean acceptance length %.3f over %d prompts (%d drafts, %.1f tokens each)",
         result["mean_acceptance_length"],
@@ -311,6 +399,12 @@ def main(config: Config) -> dict[str, Any]:
         prompts=config.prompts,
         draft_job_id=config.draft_job_id,
         draft_checkpoint_id=config.draft_checkpoint_id,
+        draft_stage_path=config.draft_stage_path,
+        primary_job_id=config.primary_job_id,
+        primary_checkpoint_id=config.primary_checkpoint_id,
+        primary_stage_path=config.primary_stage_path,
+        num_speculative_tokens=config.num_speculative_tokens,
+        use_source_models=config.use_source_models,
         job_id=config.job_id,
         context=config.context,
         hardware=config.hardware,
