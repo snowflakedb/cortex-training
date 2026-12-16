@@ -468,7 +468,7 @@ def test_create_of_a_base_model_posts_the_model_and_its_replica_shape():
 def test_create_posts_engine_options_and_debug_directives():
     instance = posting_client()
     value = deployment_spec(gpus=4)
-    value["inference"]["vllm_config"] = {"pipeline_parallel_size": 2, "tensor_parallel_size": 2, "extra_env": {"A": "1"}}
+    value["inference"]["vllm_config"] = {"pipeline_parallel_size": 2, "tensor_parallel_size": 2, "extra_engine_kwargs": {"seed": 0}}
     value["debug"] = {"job": {"image_tag": "TAG"}}
 
     instance.create_model_deployment(value)
@@ -477,7 +477,7 @@ def test_create_posts_engine_options_and_debug_directives():
     assert body["inference"]["vllm_config"] == {
         "pipeline_parallel_size": 2,
         "tensor_parallel_size": 2,
-        "extra_env": {"A": "1"},
+        "extra_engine_kwargs": {"seed": 0},
         "max_model_len": 8192,
     }
     assert body["debug"] == {"job": {"image_tag": "TAG"}}
@@ -1076,6 +1076,7 @@ def test_engine_options_are_sent_with_sizes_that_fill_gpus_per_replica(vllm_conf
         ({"tensor_parallel_size": True}, "inference.vllm_config.tensor_parallel_size must be a positive integer"),
         ({"max_model_len": 4096}, "inference.vllm_config.max_model_len 4096 must equal inference.max_seq_len 8192"),
         ({"max_model_len": "8192"}, "inference.vllm_config.max_model_len must be a positive integer"),
+        ({"extra_env": {"A": "1"}}, "inference.vllm_config.extra_env is not supported for model deployments"),
     ],
 )
 def test_engine_options_that_contradict_the_spec_are_refused(vllm_config, error):

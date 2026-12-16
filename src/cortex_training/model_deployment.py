@@ -101,6 +101,8 @@ WIRE_VLLM_CONFIG = "vllm_config"
 WIRE_TENSOR_PARALLEL_SIZE = "tensor_parallel_size"
 WIRE_PIPELINE_PARALLEL_SIZE = "pipeline_parallel_size"
 WIRE_MAX_MODEL_LEN = "max_model_len"
+# Not supported for deployments yet: it would set environment variables on the GPU workers.
+VLLM_CONFIG_EXTRA_ENV = "extra_env"
 WIRE_SOURCE_CHECKPOINT_INFO = "source_checkpoint_info"
 WIRE_SOURCE_JOB_ID = "source_job_id"
 # Set by the server on a deployment that serves a registered Model Registry
@@ -686,12 +688,14 @@ def _engine_options(value: Any, *, gpus_per_replica: int, max_seq_len: int) -> d
         A copy of `value`.
 
     Raises:
-        ValueError: If `value` isn't an object, a size isn't a positive integer, or the sizes
-            contradict `gpus_per_replica` or `max_seq_len`.
+        ValueError: If `value` isn't an object, sets `extra_env`, a size isn't a positive
+            integer, or the sizes contradict `gpus_per_replica` or `max_seq_len`.
     """
     location = f"{SPEC_INFERENCE}.{INFERENCE_VLLM_CONFIG}"
     if not isinstance(value, dict):
         raise ValueError(f"{location} must be an object")
+    if VLLM_CONFIG_EXTRA_ENV in value:
+        raise ValueError(f"{location}.{VLLM_CONFIG_EXTRA_ENV} is not supported for model deployments")
     sizes = {}
     for key in (WIRE_TENSOR_PARALLEL_SIZE, WIRE_PIPELINE_PARALLEL_SIZE, WIRE_MAX_MODEL_LEN):
         if key in value:

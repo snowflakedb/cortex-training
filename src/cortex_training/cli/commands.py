@@ -396,7 +396,8 @@ min_replicas * gpus_per_replica must be at most 8 or a multiple of 8.
 "inference" may also carry "vllm_config" (engine options). If it sets
 tensor_parallel_size or pipeline_parallel_size, their product (the other 1 if
 unset) must equal gpus_per_replica; if it sets neither, tensor_parallel_size is
-gpus_per_replica. A max_model_len must equal max_seq_len. Use
+gpus_per_replica. A max_model_len must equal max_seq_len, and extra_env is not
+supported. Use
 --dry-run to check a spec without creating anything.
 """
 
