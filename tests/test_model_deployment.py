@@ -202,7 +202,7 @@ def test_checkpoint_spec_translates_only_public_checkpoint_identity():
         (lambda value: value.update(extra=True), "unsupported field"),
         (
             lambda value: value["deployment"].update({"class": "PRODUCTION"}),
-            "a PRODUCTION deployment needs a 'checkpoint' or 'registry_model' source",
+            "a PRODUCTION deployment needs a 'registry_model' source",
         ),
         (
             lambda value: value["deployment"].update({"class": "STAGING"}),
@@ -514,7 +514,7 @@ def test_external_spec_round_trips_and_is_evaluation_only():
     assert ModelDeploymentSpec.from_dict(external_spec()).to_public_spec()["source"] == external_spec()["source"]
     production = external_spec()
     production["deployment"].update({"class": "PRODUCTION", "name": "BOT"})
-    with pytest.raises(ValueError, match="needs a 'checkpoint' or 'registry_model' source"):
+    with pytest.raises(ValueError, match="needs a 'registry_model' source"):
         ModelDeploymentSpec.from_dict(production)
 
 

@@ -52,7 +52,6 @@ from cortex_training.model_deployment import PRODUCTION_DEPLOYMENT_CLASS
 from cortex_training.model_deployment import OUT_STATUS
 from cortex_training.model_deployment import ModelDeploymentSpec
 from cortex_training.model_deployment import _check_gateway_option
-from cortex_training.model_deployment import _check_registration_options
 
 logger = logging.getLogger(__name__)
 
@@ -376,29 +375,28 @@ example spec (base model):
     "inference": {"max_seq_len": 8192}
   }
 
-For a checkpoint, use:
+For a checkpoint (EVALUATION only), use:
   "source": {"type": "checkpoint", "job_id": "TRAINING_JOB_UUID",
              "checkpoint_id": "CHECKPOINT_ID"}
 
-For a registered Model Registry version, use:
+For a registered Model Registry version (PRODUCTION), use:
   "source": {"type": "registry_model", "model": "DB.SCHEMA.MODEL", "version": "V1"}
 
 For weights imported from a stage (EVALUATION only), use:
   "source": {"type": "external", "model": "Qwen/Qwen3-8B",
              "stage_path": "@MY_DB.MY_SCHEMA.MODEL_IMPORT/qwen-sft-run7"}
 
-class is EVALUATION or PRODUCTION. A PRODUCTION deployment needs a checkpoint or
+class is EVALUATION or PRODUCTION. A PRODUCTION deployment needs a
 registry_model source and a "name" in "deployment" (letters, digits, _ and $,
-not starting with a digit); a checkpoint source is
-registered first (JOB_<job>/CP_<checkpoint>, or --model / --version). gpu_type
-is H200, B200, or B300; gpus_per_replica is 1, 2, 4, or 8; and
-min_replicas * gpus_per_replica must be at most 8 or a multiple of 8.
-"inference" may also carry "vllm_config" (engine options). If it sets
-tensor_parallel_size or pipeline_parallel_size, their product (the other 1 if
-unset) must equal gpus_per_replica; if it sets neither, tensor_parallel_size is
-gpus_per_replica. A max_model_len must equal max_seq_len, and extra_env is not
-supported. Use
---dry-run to check a spec without creating anything.
+not starting with a digit); register a checkpoint first with
+`cortex-training model register`. gpu_type is H200, B200, or B300;
+gpus_per_replica is 1, 2, 4, or 8; and min_replicas * gpus_per_replica must be
+at most 8 or a multiple of 8. "inference" may also carry "vllm_config" (engine
+options). If it sets tensor_parallel_size or pipeline_parallel_size, their
+product (the other 1 if unset) must equal gpus_per_replica; if it sets neither,
+tensor_parallel_size is gpus_per_replica. A max_model_len must equal
+max_seq_len, and extra_env is not supported. Use --dry-run to check a spec
+without creating anything.
 """
 
 
@@ -1037,27 +1035,6 @@ def build_parser(
         "--dry-run",
         action="store_true",
         help="Validate the spec and print it as it would be sent; create nothing.",
-    )
-    deployment_create.add_argument(
-        "--register",
-        action="store_true",
-        help=(
-            "For an EVALUATION deployment with a checkpoint source: first register "
-            "the checkpoint as a model version, wait for it, then deploy that "
-            "version. A PRODUCTION deployment with a checkpoint source always does."
-        ),
-    )
-    deployment_create.add_argument(
-        "--model",
-        help=(
-            "Model the checkpoint is registered into, [[database.]schema.]name "
-            "(default JOB_<job>). Only when the checkpoint is registered."
-        ),
-    )
-    deployment_create.add_argument(
-        "--version",
-        dest="model_version",
-        help="Version name for the registered checkpoint (default CP_<checkpoint>).",
     )
     deployment_create.add_argument(
         "--gateway",
@@ -2705,51 +2682,16 @@ def _cmd_model_deployment_create(
     stdin: TextIO,
     stderr: TextIO,
 ) -> int:
-    """Run ``model-deployment create``, optionally waiting for ``READY``.
-
-    A checkpoint registered first is named on stderr as soon as its operation
-    starts, so stdout keeps only the deployment summary.
-    """
+    """Run ``model-deployment create``, optionally waiting for ``READY``."""
     raw_spec = _read_json_object(args.spec_file, stdin)
     if args.dry_run:
         spec = ModelDeploymentSpec.from_dict(raw_spec)
-        # The same refusals the real run gives, so a dry run accepts only what create does.
         # The gateway's name is only checked for its class: a dry run sends no request.
-        _check_registration_options(
-            spec,
-            register=args.register,
-            model=args.model or None,
-            version=args.model_version or None,
-        )
         _check_gateway_option(spec, args.gateway or None)
         _print_json(spec.to_public_spec(), stdout, compact=args.compact)
         return 0
-    registration = {
-        key: value
-        for key, value in (
-            ("register", args.register),
-            ("model", args.model),
-            ("version", args.model_version),
-            ("gateway", args.gateway),
-        )
-        if value
-    }
-    try:
-        output = client.create_model_deployment(
-            raw_spec, _progress=_artifact_progress_writer(stderr), **registration
-        )
-    except KeyboardInterrupt as exc:
-        # Ctrl+C during the registration wait: the registration keeps running,
-        # and no deployment was created yet.
-        running = getattr(exc, "registration", None)
-        if not running:
-            raise
-        _print_json(running, stdout, compact=args.compact)
-        stdout.flush()
-        raise _InterruptedCommand(
-            _registration_running_message(running["operation"])
-            + ". Once it succeeds, run this command again to deploy the registered version"
-        ) from None
+    options = {"gateway": args.gateway} if args.gateway else {}
+    output = client.create_model_deployment(raw_spec, **options)
     if args.wait:
         deployment_id = output[OUT_DEPLOYMENT]
         created = output

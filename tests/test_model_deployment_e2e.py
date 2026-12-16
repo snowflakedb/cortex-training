@@ -202,7 +202,16 @@ def test_tc3_list_shows_id_and_status_and_filters(ready_deployment):
     deployment_id = ready_deployment["deployment"]
     listed = run_ok("model-deployment", "list")["deployments"]
     assert {"deployment": deployment_id, "status": "READY"} in listed
-    assert all(set(entry) == {"deployment", "status"} for entry in listed)
+    # PRODUCTION rows also carry class, and name and model when the name is known.
+    base = {"deployment", "status"}
+    production = base | {"class", "name", "model"}
+    extra = [
+        entry
+        for entry in listed
+        if set(entry) != base
+        and not (entry.get("class") == "PRODUCTION" and base | {"class"} <= set(entry) <= production)
+    ]
+    assert not extra, f"list rows with unexpected fields: {extra}"
 
     ready = run_ok("model-deployment", "list", "--status", "ready")["deployments"]
     assert {"deployment": deployment_id, "status": "READY"} in ready
@@ -527,7 +536,7 @@ def test_tc10_errors_are_clear_and_hide_internals(spec_dir):
         ({"min_replicas": 0}, "deployment.min_replicas must be a positive integer"),
         ({"min_replicas": 1.5}, "deployment.min_replicas must be a positive integer"),
         ({"min_replicas": True}, "deployment.min_replicas must be a positive integer"),
-        ({"class": "PRODUCTION"}, "a PRODUCTION deployment needs a 'checkpoint' or 'registry_model' source"),
+        ({"class": "PRODUCTION"}, "a PRODUCTION deployment needs a 'registry_model' source"),
     ],
 )
 def test_tc10_invalid_specs_are_rejected_before_sending(

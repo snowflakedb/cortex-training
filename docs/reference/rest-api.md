@@ -4081,6 +4081,7 @@ and must name a completed `weights-only` checkpoint
 server already knows the source job's model and rejects one that does not
 match it, so `create` reads the training sub-job's `model_name` from
 `GET /{source job_id}` and sends that. `model` is rejected as an unknown key.
+It is `EVALUATION` only: a `PRODUCTION` deployment serves a registered version.
 
 The checkpoint can come from a full fine-tune or a LoRA training job. For a
 LoRA checkpoint, the server copies the source training sub-job's
@@ -4114,8 +4115,8 @@ Client-side checks (all others are left to the server):
 | Field | Rule |
 |---|---|
 | every object except `inference.vllm_config` | no unknown keys; an error names both unknown and missing keys, so a typo such as `min_replica` is reported as such |
-| `deployment.class` | `"EVALUATION"` or `"PRODUCTION"`; `PRODUCTION` needs a `checkpoint` or `registry_model` source |
-| `deployment.name` | required for `PRODUCTION`, refused for `EVALUATION`; an unquoted identifier (a letter or `_`, then letters, digits, `_` or `$`), at most 255 characters. Checked before a checkpoint source is registered |
+| `deployment.class` | `"EVALUATION"` or `"PRODUCTION"`; `PRODUCTION` needs a `registry_model` source: register a checkpoint first ([section 16](#16-registered-model-versions)) |
+| `deployment.name` | required for `PRODUCTION`, refused for `EVALUATION`; an unquoted identifier (a letter or `_`, then letters, digits, `_` or `$`), at most 255 characters |
 | `source.type` | `base_model`, `checkpoint`, `registry_model`, or `external`; every source field a non-empty string |
 | `registry_model` source | `model` and `version` required |
 | `external` source | `model` and `stage_path` required |
@@ -4161,7 +4162,8 @@ The deployments route is on by default. Where an account has turned it off,
 that refusal for every class and source.
 
 A `registry_model` source, `{"type": "registry_model", "model": "[[db.]schema.]name", "version": "V1"}`,
-serves a registered Model Registry version ([section 16](#16-registered-model-versions)).
+serves a registered Model Registry version ([section 16](#16-registered-model-versions)) in a
+`PRODUCTION` deployment.
 The client sends the model fully qualified: a name without a database or schema gets the
 client's `database` and `schema` (the CLI's `--database` and `--schema`) filled in.
 The server reads the version's base model and folders. Read back, such a
@@ -4170,43 +4172,22 @@ version's folders, not its name. An external source reads back, and `create` ret
 it, as `{"type": "external", "model": <base model>}`: the job does not echo the stage
 path back.
 
-A `PRODUCTION` deployment always goes to `POST /deployments` with a
-`registry_model` source. With a `checkpoint` source the client first checks the
-name with `GET /deployments/<NAME>`, which finds a deployment by its
-`sf-ct-<UUID>` ID or its name. A 200 means the name is taken: the client raises
-an error that names the existing deployment, before anything is registered. A
-404 means the name looks free. A name whose deployment belongs to a role the
-caller can't see also answers 404, so it still looks free; the create then
-fails as described below. Any other error stops `create` before registration.
-The client then calls
-`:register` ([section 16](#16-registered-model-versions)), waits for it, and
-finds the version by its `source_job` / `source_checkpoint` metadata: the
-version with the requested name, which that metadata must name, or without a
-name the first version it names. A registration that lost a race to another
-registration (error `002002` or `092917`), such as a rerun, deploys the version
-it asked for when that version came from this checkpoint: the requested name,
-or the default `CP_<checkpoint>` name ([section 16](#16-registered-model-versions)).
-Every other failed registration raises its own error, even when an older
-version of this checkpoint exists. The server does
-not register implicitly. `model` and `version` name the version a checkpoint is
-registered as, so they are refused, before any request, when nothing is
-registered: for an `EVALUATION` checkpoint source without `register`, and for
-a `registry_model`, `base_model`, or `external` source. `create --dry-run` refuses them the
-same way, and also refuses `--register` without a `checkpoint` source and
-`--gateway` for an `EVALUATION` deployment. A dry run doesn't look the gateway
-up, since it sends no request.
+A `PRODUCTION` deployment goes to `POST /deployments` with a `registry_model`
+source. `create` never registers anything: a `PRODUCTION` spec with a
+`checkpoint` source is refused before any request, with a pointer to
+`cortex-training model register` ([section 16](#16-registered-model-versions)).
+An `EVALUATION` checkpoint source is served directly, unregistered.
+`create --dry-run` gives the same refusals, and also refuses `--gateway` for an
+`EVALUATION` deployment. A dry run doesn't look the gateway up, since it sends
+no request.
 
-When the deployment request fails after a registration, the error names the
-registered version. For most failures it also says that creating the
-deployment again reuses that version. It leaves that advice out for refusals
-that sending the same request again cannot fix, which the client can't check
-before registering:
+The service refuses a `PRODUCTION` create with:
 
 | Refusal | HTTP status and code |
 |---|---|
 | MODEL DEPLOYMENT records are off for the account (`Model deployments served by Cortex Training are not enabled for this account`), or another feature the request needs is off | 403, `517600` |
 | The account's `PRODUCTION` backend can't run a registered version (`source_checkpoint_info is not supported for PRODUCTION deployments on backend ...`) | 400, `517604` |
-| The name was taken after the check, or is used by a model, service, or bundle instance in the schema | 409, `517602` |
+| The name is taken by another deployment, or used by a model, service, or bundle instance in the schema | 409, `517602` |
 
 `drop` ends a `PRODUCTION` deployment
 with `DELETE /deployments/sf-ct-<UUID>`, since job cancel refuses it. It sends
@@ -4230,7 +4211,7 @@ as `"my-db"`) and a `note`:
 which `/v1` is added. It returns no `base_url`. With `gateway` given, the client
 runs `SHOW AI GATEWAYS` first and also returns that gateway's `base_url` plus
 `/v1`; a gateway the current role can't see is an error, raised before
-anything is registered or created. `describe`, `list`, and `wait` leave
+anything is created. `describe`, `list`, and `wait` leave
 `base_url` out for a `PRODUCTION` deployment. While the deployment can serve,
 `describe` and `wait` read `GET /deployments/{id_or_name}`, whose top-level
 `class` and `name` identify the deployment. They return `model` and `note`

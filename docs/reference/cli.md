@@ -181,7 +181,7 @@ cortex-training model wait OPERATION_ID
 cortex-training model cancel OPERATION_ID
 cortex-training model list --job JOB_UUID --kind LORA
 cortex-training model drop SUPPORT_BOT/V1
-cortex-training model-deployment create --spec production-checkpoint.json --wait   # registers, then deploys
+cortex-training model-deployment create --spec production.json --wait   # deploys a registered version
 ```
 
 ### [Output And Help](#json-output-and-help)
@@ -1193,8 +1193,8 @@ instead, and weights imported from a stage use
 `{"type": "external", "model": "Qwen/Qwen3-8B", "stage_path": "@MY_DB.MY_SCHEMA.MODEL_IMPORT/qwen-sft-run7"}`,
 where `model` is the base model they were trained from (see
 [Start a Job From Your Own Weights](../guides/training/external-weights.md)).
-The `deployment` object sets `class` (`EVALUATION`, or `PRODUCTION`
-for a checkpoint or registered-version source; see
+The `deployment` object sets `class` (`EVALUATION` for a base model,
+checkpoint, or stage source, or `PRODUCTION` for a registered version; see
 [Registered Models](#registered-models)), `min_replicas`, `gpus_per_replica` (1, 2, 4, or 8), and `gpu_type`
 (`H200`, `B200`, or `B300`, in any case); `min_replicas * gpus_per_replica`
 must be at most 8 or a multiple of 8. `inference` may also carry `vllm_config`,
@@ -1401,59 +1401,39 @@ its weights when it starts. After the version is dropped, a new deployment of
 it is refused. Snowflake also refuses to drop a model's only version or its default
 version; drop the whole model, or set another default, instead.
 
-`model-deployment create` also takes a registered version as its source,
+A `PRODUCTION` deployment serves a registered version, so its source is
 `{"type": "registry_model", "model": "[[database.]schema.]name", "version": "V1"}`.
-The client sends the model fully qualified,
-filling in `--database` and `--schema`.
+The client sends the model fully qualified, filling in `--database` and
+`--schema`. `create` never registers anything: register a checkpoint first
+with `model register --wait`, then deploy the `--model` and `--version` you
+named, or the defaults `JOB_<job>` and `CP_<checkpoint>` (`model list --job
+JOB_UUID` shows them). A `PRODUCTION` spec with a `checkpoint` source is
+refused, also by `--dry-run`, before any request. An `EVALUATION` deployment with a checkpoint source serves
+the checkpoint directly. A `PRODUCTION` deployment needs `deployment.name`.
+The name is an unquoted identifier: a letter or underscore, then letters,
+digits, underscores, or `$`, at most 255 characters (`SUPPORT_BOT`, not
+`support-bot` or `"Support Bot"`).
 
-A `PRODUCTION` deployment with a checkpoint source registers the checkpoint
-first: it registers it as `JOB_<job>/CP_<checkpoint>` (or `--model` /
-`--version`), waits for the registration, and deploys that version, in one
-command. Registering the same checkpoint again reuses its version. While it
-waits, stderr names the model, version, and registration operation; stdout
-keeps only the deployment summary. Ctrl+C during that wait prints the operation
-as JSON and leaves the registration running: check it with `model wait`, stop
-it with `model cancel`, or run `create` again once it succeeds. Without
-`--version`, the printed `version` is the default `CP_<checkpoint>`. A
-registration that fails stops `create` with its own error. Only a registration
-that lost a race to another one (error `002002` or `092917`) still deploys, and
-only when the version it asked for (`--version`, or the default
-`CP_<checkpoint>`) came from this checkpoint. If the
-deployment request then fails, the error names the registered version, and
-says the next `create` reuses it, except for the refusals listed below. A
-`PRODUCTION` deployment needs `deployment.name`, and cannot use a
-`base_model` or `external` source. The name is an unquoted identifier: a
-letter or underscore, then letters, digits, underscores, or `$`, at most 255
-characters (`SUPPORT_BOT`, not `support-bot` or `"Support Bot"`). `create`
-checks it before it registers anything, and also asks the service whether a
-deployment already has that name. A taken name fails right away, naming the
-existing deployment. A deployment that the current role can't see doesn't
-show up there, so its name still looks free. An `EVALUATION` deployment with a
-checkpoint source still serves the checkpoint directly; `--register` makes it
-register first too. `--model` and `--version` are refused, also by
-`--dry-run`, when nothing is registered: an `EVALUATION` checkpoint source
-without `--register`, or a `registry_model`, `base_model`, or `external` source.
-
-Some refusals come only after the registration, because `create` can't check
-them first. The error names the registered version but doesn't suggest
-running `create` again, since the same request is refused again:
+The service refuses a `PRODUCTION` create when:
 
 - MODEL DEPLOYMENT records are off for the account, or another feature the
   request needs is off (HTTP 403, error `517600`).
 - The account's `PRODUCTION` backend can't run a registered version (HTTP 400,
   error `517604`).
-- The name was taken after the check, or a model, service, or bundle instance
-  in the schema uses it (HTTP 409, error `517602`).
+- Another deployment has the name, or a model, service, or bundle instance in
+  the schema uses it (HTTP 409, error `517602`).
 
 ```bash
-cortex-training model-deployment create --spec production-checkpoint.json --wait
+cortex-training model register --job TRAINING_JOB_UUID --checkpoint CHECKPOINT_ID \
+  --model SUPPORT_MODELS --version V1 --wait
+cortex-training model-deployment create --spec production.json --wait
 ```
 
 ```json
 {
   "deployment": {"class": "PRODUCTION", "name": "SUPPORT_BOT", "min_replicas": 2,
                  "gpus_per_replica": 1, "gpu_type": "H200"},
-  "source": {"type": "checkpoint", "job_id": "TRAINING_JOB_UUID", "checkpoint_id": "CHECKPOINT_ID"},
+  "source": {"type": "registry_model", "model": "SUPPORT_MODELS", "version": "V1"},
   "inference": {"max_seq_len": 8192}
 }
 ```
