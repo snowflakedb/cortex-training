@@ -28,6 +28,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from cortex_training._job_config import _sampling_replica_width
+
 __all__ = [
     "ModelDeploymentSpec",
 ]
@@ -697,14 +699,14 @@ def _engine_options(value: Any, *, gpus_per_replica: int, max_seq_len: int) -> d
             if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
                 raise ValueError(f"{location}.{key} must be a positive integer")
             sizes[key] = size
-    # The same TP x PP rule as _job_config._sampling_replica_width and the deployment reader in core.py.
     if WIRE_TENSOR_PARALLEL_SIZE in sizes or WIRE_PIPELINE_PARALLEL_SIZE in sizes:
-        tensor = sizes.get(WIRE_TENSOR_PARALLEL_SIZE, 1)
-        pipeline = sizes.get(WIRE_PIPELINE_PARALLEL_SIZE, 1)
-        if tensor * pipeline != gpus_per_replica:
+        tensor = sizes.get(WIRE_TENSOR_PARALLEL_SIZE)
+        pipeline = sizes.get(WIRE_PIPELINE_PARALLEL_SIZE)
+        width = _sampling_replica_width(tensor, pipeline)
+        if width != gpus_per_replica:
             raise ValueError(
-                f"{location}.{WIRE_TENSOR_PARALLEL_SIZE} {tensor} x {WIRE_PIPELINE_PARALLEL_SIZE} "
-                f"{pipeline} = {tensor * pipeline}, but {SPEC_DEPLOYMENT}.{DEPLOYMENT_GPUS_PER_REPLICA} "
+                f"{location}.{WIRE_TENSOR_PARALLEL_SIZE} {tensor or 1} x {WIRE_PIPELINE_PARALLEL_SIZE} "
+                f"{pipeline or 1} = {width}, but {SPEC_DEPLOYMENT}.{DEPLOYMENT_GPUS_PER_REPLICA} "
                 f"is {gpus_per_replica}"
             )
     if sizes.get(WIRE_MAX_MODEL_LEN, max_seq_len) != max_seq_len:
