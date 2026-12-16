@@ -142,8 +142,12 @@ def test_checked_in_catalog_is_valid():
     }
 
 
-def test_rl_pairings_name_existing_training_and_inference_files():
-    index = json.loads((REPO_ROOT / "model-catalog" / "rl-pairings.json").read_text())
+@pytest.mark.parametrize(
+    ("name", "expected_hardware"), [("rl-pairings.json", "H200"), ("rl-pairings-b300.json", "B300")]
+)
+def test_rl_pairings_name_existing_training_and_inference_files(name, expected_hardware):
+    index = json.loads((REPO_ROOT / "model-catalog" / name).read_text())
+    assert index["hardware"] == expected_hardware
     hardware = index["hardware"].lower()
     missing = []
     for pair_id in index["pairings"]:
