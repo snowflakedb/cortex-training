@@ -88,7 +88,7 @@ base model with one change:
 | `configs/speculative-ngram.json` | Speculative decoding with prompt lookup (`ngram`), which needs no draft model |
 | `configs/speculative-draft.json` | Speculative decoding with a smaller base model, `Qwen/Qwen3-0.6B`, as the draft |
 | `configs/pipeline-parallel.json` | 4 GPUs per replica, split as tensor parallel 2 × pipeline parallel 2 |
-| `configs/engine-tuning.json` | Reasoning and tool-call parsers, `max_num_seqs`, GPU memory share, prefix caching, another vLLM argument (`extra_engine_kwargs`) and an engine environment variable (`extra_env`) |
+| `configs/engine-tuning.json` | Reasoning and tool-call parsers, `max_num_seqs`, GPU memory share, prefix caching, and another vLLM argument (`extra_engine_kwargs`) |
 
 ```bash
 python -m recipes.model_deployment.deploy spec=configs/speculative-ngram.json

@@ -147,7 +147,6 @@ from cortex_training.model_deployment import MODEL_DEPLOYMENT_CLASSES
 from cortex_training.model_deployment import PRODUCTION_DEPLOYMENT_CLASS
 from cortex_training.model_deployment import MODEL_DEPLOYMENT_ID_PREFIX
 from cortex_training.model_deployment import ModelDeploymentSpec
-from cortex_training.model_deployment import _check_registration_options
 from cortex_training.model_deployment import _check_gateway_option
 from cortex_training.model_deployment import OUT_BASE_URL
 from cortex_training.model_deployment import OUT_CREATED_AT
@@ -2245,22 +2244,8 @@ def _model_deployment_description(
     return result
 
 
-# Refusals of a deployment create that the same request meets again: a feature
-# that is off for the account (517600), a deployment the service can't run
-# (517604 with HTTP 400), and a name already taken (HTTP 409, 517602).
+# A feature that is off for the account.
 _FEATURE_DISABLED_CODE = "517600"
-_SERVICE_REFUSED_CODE = "517604"
-
-
-def _is_final_deployment_refusal(response: requests.Response | None) -> bool:
-    """Whether sending the same deployment create again would be refused the same way."""
-    status = getattr(response, "status_code", None)
-    code = _response_error_code(response)
-    return (
-        code == _FEATURE_DISABLED_CODE
-        or (code == _SERVICE_REFUSED_CODE and status == 400)
-        or (code == _errors.INVALID_REQUEST_CODE and status == 409)
-    )
 
 
 def _sanitized_model_deployment_request_error(
@@ -4370,27 +4355,18 @@ class CortexTrainingClient:
         self,
         spec: ModelDeploymentSpec | Mapping[str, Any],
         *,
-        register: bool = False,
-        model: str | None = None,
-        version: str | None = None,
         gateway: str | None = None,
-        _progress: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         """Create a model deployment and return its metadata.
 
         The deployment starts in PENDING. Call wait_for_model_deployment to wait
-        until it's READY. A PRODUCTION checkpoint source is registered first;
-        an EVALUATION checkpoint source is served directly unless register is true.
+        until it's READY. Nothing is registered: a PRODUCTION deployment serves a
+        version registered first with register_checkpoint, and an EVALUATION
+        checkpoint source is served directly.
 
         Args:
             spec: A ModelDeploymentSpec, or a dictionary with deployment, source,
                 and inference fields as ModelDeploymentSpec.from_dict accepts.
-            register: Register an EVALUATION checkpoint source before deploying
-                it. PRODUCTION checkpoint sources are always registered first.
-            model: The model to register the checkpoint into, as name,
-                schema.name, or database.schema.name. Defaults to JOB_<job>.
-            version: The version name for checkpoint registration. Defaults to
-                CP_<checkpoint>.
             gateway: For a PRODUCTION deployment, the AI Gateway to call it
                 through. Its address is read from SHOW AI GATEWAYS before
                 anything is created.
@@ -4403,20 +4379,10 @@ class CortexTrainingClient:
             the gateway's address, and is left out when gateway isn't given.
 
         Raises:
-            ValueError: If the spec isn't valid, register is used with a source
-                other than a checkpoint, model or version is given when no
-                checkpoint is registered, the source job has no model name, gateway
-                is given for an EVALUATION deployment, the gateway is not visible
-                to the current role, or a PRODUCTION checkpoint deployment's name
-                is already used by a deployment the current role can see.
-            RuntimeError: If registration or deployment creation fails. When the
-                deployment request fails after a registration, the message names
-                the registered model and version. It also says another call reuses
-                them, unless the refusal would happen again: the feature is off for
-                the account, the service can't run the deployment, or the name is
-                taken.
-            TimeoutError: If the registration wait times out. Registration
-                keeps running.
+            ValueError: If the spec isn't valid, the source job has no model name,
+                gateway is given for an EVALUATION deployment, or the gateway is not
+                visible to the current role.
+            RuntimeError: If deployment creation fails.
         """  # noqa: DOC501 - raised through _sanitized_model_deployment_request_error, which returns it
         raw_spec = (
             spec.to_public_spec()
@@ -4426,39 +4392,11 @@ class CortexTrainingClient:
         spec = ModelDeploymentSpec.from_dict(
             dict(raw_spec) if isinstance(raw_spec, Mapping) else raw_spec
         )
-        _check_registration_options(spec, register=register, model=model, version=version)
         gateway_url = None
         _check_gateway_option(spec, gateway)
         if gateway is not None:
-            # Before anything is registered or created, so a wrong name costs nothing.
+            # Before anything is created, so a wrong name costs nothing.
             gateway_url = self._ai_gateway_base_url(gateway)
-        # Names the registered version once a checkpoint source is registered.
-        registered_note: str | None = None
-        if spec.source_type == SOURCE_TYPE_CHECKPOINT and (
-            register or spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS
-        ):
-            if spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS:
-                # Before the registration wait, so a taken name costs nothing.
-                self._check_production_name_is_free(spec.deployment_name)
-            registered_model, registered_version = self.register_checkpoint_for_deployment(
-                spec.source_job_id,
-                spec.checkpoint_id,
-                model=model,
-                version=version,
-                _progress=_progress,
-            )
-            registered_note = (
-                f"checkpoint {spec.checkpoint_id} is registered as version "
-                f"{registered_version} of {registered_model}"
-            )
-            spec = replace(
-                spec,
-                source_type=SOURCE_TYPE_REGISTRY_MODEL,
-                registry_model=registered_model,
-                registry_version=registered_version,
-                source_job_id=None,
-                checkpoint_id=None,
-            )
         try:
             if spec.source_type == SOURCE_TYPE_REGISTRY_MODEL:
                 spec = replace(
@@ -4478,14 +4416,7 @@ class CortexTrainingClient:
                 retry_on=_is_connect_error,
             ).json()
         except requests.exceptions.RequestException as exc:
-            error = _sanitized_model_deployment_request_error(exc, None)
-            if registered_note is not None:
-                # The version stays registered; creating the deployment again reuses it,
-                # unless the service refused for a reason sending it again can't fix.
-                if not _is_final_deployment_refusal(exc.response):
-                    registered_note += "; creating the deployment again reuses it"
-                error.args = (f"{error.args[0]}\n{registered_note}", *error.args[1:])
-            raise error from exc
+            raise _sanitized_model_deployment_request_error(exc, None) from exc
         deployment_id = _deployment_id_from_job_id(response.get(JOB_FIELD_JOB_ID))
         metadata = _pending_model_deployment_metadata(
             spec, deployment_id, self.model_deployment_base_url
@@ -4540,36 +4471,6 @@ class CortexTrainingClient:
         raise ValueError(
             f"AI Gateway {gateway} not found, or not visible to the current role. "
             "Run SHOW AI GATEWAYS; the base_url column is your gateway's address."
-        )
-
-    def _check_production_name_is_free(self, name: str) -> None:
-        """Refuse a PRODUCTION deployment name that a deployment in this schema already has.
-
-        A name whose deployment the current role can't see reads as free.
-
-        Raises:
-            ValueError: If a deployment of that name is visible to the current role.
-            HTTPError: If the lookup fails other than with a 404.
-        """
-        try:
-            found = self._send(
-                "GET",
-                f"{self._prefix}/deployments/{quote(name, safe='$')}",
-                retry_on=_is_transient_unless_job_not_found,
-            )
-        except requests.HTTPError as exc:
-            if getattr(exc.response, "status_code", None) == 404:
-                return
-            raise
-        existing = found.json() if found.content else {}
-        existing = existing if isinstance(existing, dict) else {}
-        shown = existing.get("name") or name
-        deployment = existing.get("model_id")
-        raise ValueError(
-            f"model deployment {shown}"
-            + (f" ({deployment})" if isinstance(deployment, str) and deployment else "")
-            + f" already exists in {self.database}.{self.schema}: choose another "
-            "deployment.name, or drop that deployment first"
         )
 
     def _checkpoint_source_model_name(self, job_id: str) -> str:
@@ -5062,104 +4963,6 @@ class CortexTrainingClient:
             ):
                 return row.get("name")
         return None
-
-    def register_checkpoint_for_deployment(
-        self,
-        job_id: str,
-        checkpoint_id: str,
-        *,
-        model: str | None = None,
-        version: str | None = None,
-        _progress: Callable[[str], None] | None = None,
-    ) -> tuple[str, str]:
-        """Register a checkpoint and return the model and version to deploy.
-
-        Args:
-            job_id: The training job that owns the checkpoint.
-            checkpoint_id: A completed weights-only checkpoint from the job.
-            model: The target model, as name, schema.name, or database.schema.name.
-                Defaults to JOB_<job>, with hyphens removed and letters uppercased.
-            version: The target version name. Defaults to CP_<checkpoint>, with
-                hyphens removed and letters uppercased.
-
-        Returns:
-            A pair containing the fully qualified model name and the registered
-            version name. A version already registered from the checkpoint is reused.
-
-        Raises:
-            RuntimeError: If registration fails or is canceled, or if the version
-                isn't one registered from this checkpoint once registration finishes.
-                A registration that lost a race (error 002002 or 092917) doesn't
-                raise when the version it asked for, by name or the default
-                CP_<checkpoint>, is one this checkpoint made.
-            TimeoutError: If the registration wait times out. Registration
-                keeps running.
-            KeyboardInterrupt: If the wait is interrupted. Registration keeps
-                running, and the exception's registration attribute holds its
-                operation, status, model, and version.
-        """
-        target = _registry.qualify_model_name(
-            model or _registry.default_model_name(job_id), self.database, self.schema
-        )
-        # The server makes or reuses the version by the name asked for, so only that one is
-        # deployed. Without a name, the version the checkpoint made is found after registration.
-        wanted = _registry.unquote_identifier(version) if version and version.strip() else None
-        into = f"version {wanted} of {target}" if wanted else target
-        result = self.register_checkpoint(job_id, checkpoint_id, model=model, version=version)
-        operation = result.get(_registry.OUT_OPERATION)
-        if operation:
-            if _progress is not None:
-                _progress(f"registering checkpoint {checkpoint_id} into {into}; operation {operation}\n")
-            try:
-                result = self.wait_for_registration(operation)
-            except KeyboardInterrupt as exc:
-                # The registration keeps running; this tells the caller which one.
-                exc.registration = {  # type: ignore[attr-defined]
-                    _registry.OUT_OPERATION: operation,
-                    _registry.OUT_STATUS: _registry.OPERATION_RUNNING,
-                    _registry.OUT_MODEL: target,
-                    _registry.OUT_VERSION: wanted or _registry.default_version_name(checkpoint_id),
-                }
-                raise
-        status = result[_registry.OUT_STATUS]
-        finished = status in (_registry.OPERATION_SUCCEEDED, _registry.OPERATION_ALREADY_REGISTERED)
-        named = wanted
-        found = None
-        if finished:
-            found = self.find_registered_version(target, job_id, checkpoint_id, version=named)
-        elif status == _registry.OPERATION_FAILED and any(
-            code in (result.get(_registry.OUT_ERROR) or "") for code in _registry.LOST_RACE_ERROR_CODES
-        ):
-            # A registration that lost a race to another registration of this checkpoint fails,
-            # but the version it asked for exists and is this checkpoint's, so it is deployed.
-            # Only that exact version counts: an older version of this checkpoint must not hide
-            # a real failure. Any other failure is raised as it is.
-            try:
-                found = self.find_registered_version(
-                    target,
-                    job_id,
-                    checkpoint_id,
-                    version=named or _registry.default_version_name(checkpoint_id),
-                )
-            except Exception:  # noqa: BLE001 - the registration's own failure is the answer
-                logger.warning("could not check whether %s has a version from this checkpoint", target)
-        if found is None and not finished:
-            message = f"registering checkpoint {checkpoint_id} {status.lower()}"
-            if result.get(_registry.OUT_ERROR):
-                message += f": {result[_registry.OUT_ERROR]}"
-            raise RuntimeError(message)
-        if found is None and wanted:
-            raise RuntimeError(
-                f"version {wanted} of {target} was not found, or was not registered from "
-                f"checkpoint {checkpoint_id} of job {job_id}"
-            )
-        if found is None:
-            raise RuntimeError(
-                f"checkpoint {checkpoint_id} was registered, but its version of {target} was not found"
-            )
-        if _progress is not None:
-            _progress(f"checkpoint {checkpoint_id} is registered as version {found} of {target}\n")
-        return target, found
 
     @staticmethod
     def _normalize_job_status(status) -> str:

@@ -327,13 +327,11 @@ must equal `max_seq_len`.
 
 Other vLLM options go in by name, such as `reasoning_parser`,
 `tool_call_parser`, `max_num_seqs`, `gpu_memory_utilization` and
-`enable_prefix_caching`. `extra_engine_kwargs` passes other vLLM arguments,
-and `extra_env` sets engine environment variables:
+`enable_prefix_caching`. `extra_engine_kwargs` passes other vLLM arguments:
 
 ```json
 "vllm_config": {"reasoning_parser": "qwen3", "max_num_seqs": 64,
-                "extra_engine_kwargs": {"seed": 0},
-                "extra_env": {"VLLM_LOGGING_LEVEL": "INFO"}}
+                "extra_engine_kwargs": {"seed": 0}}
 ```
 
 The service checks these options and refuses one it doesn't accept when you

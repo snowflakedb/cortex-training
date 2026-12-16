@@ -28,12 +28,15 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from cortex_training import model_registry as _registry
+from cortex_training._job_config import _sampling_replica_width
+
 __all__ = [
     "ModelDeploymentSpec",
 ]
 
 # The default deployment class. EVALUATION serves any source; PRODUCTION serves
-# a registered Model Registry version (a checkpoint source is registered first).
+# a registered Model Registry version (register a checkpoint first).
 MODEL_DEPLOYMENT_CLASS = "EVALUATION"
 PRODUCTION_DEPLOYMENT_CLASS = "PRODUCTION"
 MODEL_DEPLOYMENT_CLASSES = (MODEL_DEPLOYMENT_CLASS, PRODUCTION_DEPLOYMENT_CLASS)
@@ -61,7 +64,7 @@ DEPLOYMENT_GPU_TYPE = "gpu_type"
 # The name of a PRODUCTION deployment (its MODEL DEPLOYMENT record), which
 # every PRODUCTION deployment needs. The server takes only an unquoted SQL
 # identifier of at most 255 characters; this copies that rule so a bad name
-# fails before a checkpoint source is registered.
+# fails before any request is sent.
 DEPLOYMENT_NAME = "name"
 DEPLOYMENT_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 MAX_DEPLOYMENT_NAME_LENGTH = 255
@@ -99,6 +102,8 @@ WIRE_VLLM_CONFIG = "vllm_config"
 WIRE_TENSOR_PARALLEL_SIZE = "tensor_parallel_size"
 WIRE_PIPELINE_PARALLEL_SIZE = "pipeline_parallel_size"
 WIRE_MAX_MODEL_LEN = "max_model_len"
+# Not supported for deployments yet: it would set environment variables on the GPU workers.
+VLLM_CONFIG_EXTRA_ENV = "extra_env"
 WIRE_SOURCE_CHECKPOINT_INFO = "source_checkpoint_info"
 WIRE_SOURCE_JOB_ID = "source_job_id"
 # Set by the server on a deployment that serves a registered Model Registry
@@ -325,14 +330,13 @@ class ModelDeploymentSpec:
                 checkpoint must be a completed `weights-only` checkpoint. A `registry_model`
                 source has `model` and `version`. An `external` source has `model`, the base
                 model the weights were trained from, and `stage_path`, the stage folder that
-                holds them. PRODUCTION needs a checkpoint or registered source and a
-                `deployment.name`. The name is a letter or
-                underscore, then letters, digits, underscores, or `$`, at most 255
-                characters, with no quotes. `inference.vllm_config` holds engine options.
-                If it sets `tensor_parallel_size` or `pipeline_parallel_size`, their product
-                (the other 1 if unset) must equal `gpus_per_replica`; if it sets neither,
-                `tensor_parallel_size` is `gpus_per_replica`. Its `max_model_len`, if set,
-                must equal `max_seq_len`.
+                holds them. PRODUCTION needs a registered source and a `deployment.name`.
+                The name is a letter or underscore, then letters, digits, underscores, or
+                `$`, at most 255 characters, with no quotes. `inference.vllm_config` holds
+                engine options. If it sets `tensor_parallel_size` or `pipeline_parallel_size`,
+                their product (the other 1 if unset) must equal `gpus_per_replica`; if it sets
+                neither, `tensor_parallel_size` is `gpus_per_replica`. Its `max_model_len`, if
+                set, must equal `max_seq_len`.
 
         Returns:
             The validated spec.
@@ -445,10 +449,21 @@ class ModelDeploymentSpec:
                 raise ValueError(f"{SPEC_SOURCE}.{key} must be a non-empty string")
         # The base model comes from the checkpoint's job or from the version.
         registry = source_type == SOURCE_TYPE_REGISTRY_MODEL
-        if production and source_type not in (SOURCE_TYPE_CHECKPOINT, SOURCE_TYPE_REGISTRY_MODEL):
+        if production and source_type != SOURCE_TYPE_REGISTRY_MODEL:
+            hint = ""
+            if source_type == SOURCE_TYPE_CHECKPOINT:
+                job_id, checkpoint_id = string_fields[SOURCE_JOB_ID], string_fields[SOURCE_CHECKPOINT_ID]
+                hint = (
+                    ": register the checkpoint first with `cortex-training model register "
+                    f"--job {job_id} --checkpoint {checkpoint_id} --wait` (in Python, "
+                    "register_checkpoint, then wait_for_registration), then use source "
+                    f'{{"type": "{SOURCE_TYPE_REGISTRY_MODEL}", '
+                    f'"model": "{_registry.default_model_name(job_id)}", '
+                    f'"version": "{_registry.default_version_name(checkpoint_id)}"}}'
+                )
             raise ValueError(
                 f"a {PRODUCTION_DEPLOYMENT_CLASS} deployment needs a "
-                f"'{SOURCE_TYPE_CHECKPOINT}' or '{SOURCE_TYPE_REGISTRY_MODEL}' source"
+                f"'{SOURCE_TYPE_REGISTRY_MODEL}' source{hint}"
             )
         if production and deployment_name is None:
             raise ValueError(
@@ -684,12 +699,14 @@ def _engine_options(value: Any, *, gpus_per_replica: int, max_seq_len: int) -> d
         A copy of `value`.
 
     Raises:
-        ValueError: If `value` isn't an object, a size isn't a positive integer, or the sizes
-            contradict `gpus_per_replica` or `max_seq_len`.
+        ValueError: If `value` isn't an object, sets `extra_env`, a size isn't a positive
+            integer, or the sizes contradict `gpus_per_replica` or `max_seq_len`.
     """
     location = f"{SPEC_INFERENCE}.{INFERENCE_VLLM_CONFIG}"
     if not isinstance(value, dict):
         raise ValueError(f"{location} must be an object")
+    if VLLM_CONFIG_EXTRA_ENV in value:
+        raise ValueError(f"{location}.{VLLM_CONFIG_EXTRA_ENV} is not supported for model deployments")
     sizes = {}
     for key in (WIRE_TENSOR_PARALLEL_SIZE, WIRE_PIPELINE_PARALLEL_SIZE, WIRE_MAX_MODEL_LEN):
         if key in value:
@@ -697,14 +714,14 @@ def _engine_options(value: Any, *, gpus_per_replica: int, max_seq_len: int) -> d
             if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
                 raise ValueError(f"{location}.{key} must be a positive integer")
             sizes[key] = size
-    # The same TP x PP rule as _job_config._sampling_replica_width and the deployment reader in core.py.
     if WIRE_TENSOR_PARALLEL_SIZE in sizes or WIRE_PIPELINE_PARALLEL_SIZE in sizes:
-        tensor = sizes.get(WIRE_TENSOR_PARALLEL_SIZE, 1)
-        pipeline = sizes.get(WIRE_PIPELINE_PARALLEL_SIZE, 1)
-        if tensor * pipeline != gpus_per_replica:
+        tensor = sizes.get(WIRE_TENSOR_PARALLEL_SIZE)
+        pipeline = sizes.get(WIRE_PIPELINE_PARALLEL_SIZE)
+        width = _sampling_replica_width(tensor, pipeline)
+        if width != gpus_per_replica:
             raise ValueError(
-                f"{location}.{WIRE_TENSOR_PARALLEL_SIZE} {tensor} x {WIRE_PIPELINE_PARALLEL_SIZE} "
-                f"{pipeline} = {tensor * pipeline}, but {SPEC_DEPLOYMENT}.{DEPLOYMENT_GPUS_PER_REPLICA} "
+                f"{location}.{WIRE_TENSOR_PARALLEL_SIZE} {tensor or 1} x {WIRE_PIPELINE_PARALLEL_SIZE} "
+                f"{pipeline or 1} = {width}, but {SPEC_DEPLOYMENT}.{DEPLOYMENT_GPUS_PER_REPLICA} "
                 f"is {gpus_per_replica}"
             )
     if sizes.get(WIRE_MAX_MODEL_LEN, max_seq_len) != max_seq_len:
@@ -719,20 +736,3 @@ def _check_gateway_option(spec: ModelDeploymentSpec, gateway: str | None) -> Non
     """Refuse a gateway for a deployment that isn't ``PRODUCTION`` (raises ValueError)."""
     if gateway is not None and spec.deployment_class != PRODUCTION_DEPLOYMENT_CLASS:
         raise ValueError(f"gateway is only for {PRODUCTION_DEPLOYMENT_CLASS} deployments")
-
-
-def _check_registration_options(
-    spec: ModelDeploymentSpec, *, register: bool, model: str | None, version: str | None
-) -> None:
-    """Refuse registration options ``spec`` can't use (raises ValueError)."""
-    registers = spec.source_type == SOURCE_TYPE_CHECKPOINT and (
-        register or spec.deployment_class == PRODUCTION_DEPLOYMENT_CLASS
-    )
-    if register and not registers:
-        raise ValueError("register needs a spec whose source.type is 'checkpoint'")
-    if (model is not None or version is not None) and not registers:
-        raise ValueError(
-            "model and version name the version a checkpoint is registered as, so they need a "
-            f"'checkpoint' source that is registered: a {PRODUCTION_DEPLOYMENT_CLASS} deployment, "
-            "or register"
-        )

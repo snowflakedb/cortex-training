@@ -202,7 +202,7 @@ def test_checkpoint_spec_translates_only_public_checkpoint_identity():
         (lambda value: value.update(extra=True), "unsupported field"),
         (
             lambda value: value["deployment"].update({"class": "PRODUCTION"}),
-            "a PRODUCTION deployment needs a 'checkpoint' or 'registry_model' source",
+            "a PRODUCTION deployment needs a 'registry_model' source",
         ),
         (
             lambda value: value["deployment"].update({"class": "STAGING"}),
@@ -468,7 +468,7 @@ def test_create_of_a_base_model_posts_the_model_and_its_replica_shape():
 def test_create_posts_engine_options_and_debug_directives():
     instance = posting_client()
     value = deployment_spec(gpus=4)
-    value["inference"]["vllm_config"] = {"pipeline_parallel_size": 2, "tensor_parallel_size": 2, "extra_env": {"A": "1"}}
+    value["inference"]["vllm_config"] = {"pipeline_parallel_size": 2, "tensor_parallel_size": 2, "extra_engine_kwargs": {"seed": 0}}
     value["debug"] = {"job": {"image_tag": "TAG"}}
 
     instance.create_model_deployment(value)
@@ -477,7 +477,7 @@ def test_create_posts_engine_options_and_debug_directives():
     assert body["inference"]["vllm_config"] == {
         "pipeline_parallel_size": 2,
         "tensor_parallel_size": 2,
-        "extra_env": {"A": "1"},
+        "extra_engine_kwargs": {"seed": 0},
         "max_model_len": 8192,
     }
     assert body["debug"] == {"job": {"image_tag": "TAG"}}
@@ -514,7 +514,7 @@ def test_external_spec_round_trips_and_is_evaluation_only():
     assert ModelDeploymentSpec.from_dict(external_spec()).to_public_spec()["source"] == external_spec()["source"]
     production = external_spec()
     production["deployment"].update({"class": "PRODUCTION", "name": "BOT"})
-    with pytest.raises(ValueError, match="needs a 'checkpoint' or 'registry_model' source"):
+    with pytest.raises(ValueError, match="needs a 'registry_model' source"):
         ModelDeploymentSpec.from_dict(production)
 
 
@@ -1076,6 +1076,7 @@ def test_engine_options_are_sent_with_sizes_that_fill_gpus_per_replica(vllm_conf
         ({"tensor_parallel_size": True}, "inference.vllm_config.tensor_parallel_size must be a positive integer"),
         ({"max_model_len": 4096}, "inference.vllm_config.max_model_len 4096 must equal inference.max_seq_len 8192"),
         ({"max_model_len": "8192"}, "inference.vllm_config.max_model_len must be a positive integer"),
+        ({"extra_env": {"A": "1"}}, "inference.vllm_config.extra_env is not supported for model deployments"),
     ],
 )
 def test_engine_options_that_contradict_the_spec_are_refused(vllm_config, error):

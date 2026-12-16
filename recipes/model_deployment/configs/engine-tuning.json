@@ -19,9 +19,6 @@
       "enable_prefix_caching": true,
       "extra_engine_kwargs": {
         "seed": 0
-      },
-      "extra_env": {
-        "VLLM_LOGGING_LEVEL": "INFO"
       }
     }
   }
