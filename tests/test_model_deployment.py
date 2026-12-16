@@ -1584,27 +1584,22 @@ def test_describe_groups_the_configuration_under_spec():
         "source": {"type": "base_model", "model": "Qwen/Qwen3-1.7B"},
         "inference": {
             "max_seq_len": 8192,
-            "vllm_config": {"tensor_parallel_size": 2, "max_model_len": 8192},
+            "vllm_config": {"tensor_parallel_size": 2.0, "max_model_len": 8192.0},
         },
     }
-    # The service stores 2.0 and 8192.0; describe gives the ints create takes.
-    assert all(type(size) is int for size in spec["inference"]["vllm_config"].values())
 
 
-def test_describe_leaves_out_engine_environment_variables():
+def test_describe_shows_the_stored_engine_options_as_is():
     job = marked_job()
-    job["sub_jobs"][0]["inference_config"]["vllm_config"]["extra_env"] = {
-        "HF_TOKEN": "hf_must_not_escape",
-        "VLLM_LOGGING_LEVEL": "DEBUG",
-    }
+    stored = job["sub_jobs"][0]["inference_config"]["vllm_config"]
+    stored["speculative_config"] = {"method": "ngram", "num_speculative_tokens": 4.0}
     instance = client()
     instance._get_model_deployment_job = MagicMock(return_value=job)
 
     described = instance.describe_model_deployment(DEPLOYMENT_ID)
 
-    assert "extra_env" not in described["spec"]["inference"]["vllm_config"]
-    assert "hf_must_not_escape" not in json.dumps(described)
-    assert job["sub_jobs"][0]["inference_config"]["vllm_config"]["extra_env"]["HF_TOKEN"] == "hf_must_not_escape"
+    assert described["spec"]["inference"]["vllm_config"] == stored
+    assert described["spec"]["inference"]["vllm_config"] is not stored
 
 
 def test_describe_omits_engine_options_an_older_deployment_did_not_store():

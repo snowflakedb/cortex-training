@@ -1268,8 +1268,8 @@ model>}`, without its stage path. A `PRODUCTION` deployment has no
 (see [Registered Models](#registered-models)). `spec.inference.vllm_config`
 shows the engine options as the service stored them, which can differ from the
 spec: sizes such as `tensor_parallel_size` and `max_model_len` are filled in at
-create, and numbers other than those sizes may read back as floats. A deployment that stored no
-engine options has no `vllm_config`.
+create, and numbers may read back as floats. A deployment that stored no engine
+options has no `vllm_config`.
 
 ```json
 {
@@ -1282,7 +1282,7 @@ engine options has no `vllm_config`.
   "schema": "PUBLIC",
   "spec": {
     "deployment": {"class": "EVALUATION", "gpu_type": "H200", "gpus_per_replica": 1, "min_replicas": 1},
-    "inference": {"max_seq_len": 8192, "vllm_config": {"max_model_len": 8192, "tensor_parallel_size": 1}},
+    "inference": {"max_seq_len": 8192, "vllm_config": {"max_model_len": 8192.0, "tensor_parallel_size": 1.0}},
     "source": {"model": "Qwen/Qwen3-1.7B", "type": "base_model"}
   },
   "status": "READY"

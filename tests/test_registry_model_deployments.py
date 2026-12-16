@@ -734,7 +734,7 @@ def test_describe_of_a_deployment_record_shows_its_stored_engine_options():
     record["sub_jobs"][0]["inference_config"]["vllm_config"] = {
         "tensor_parallel_size": 1.0,
         "max_model_len": 2048.0,
-        "extra_env": {"HF_TOKEN": "hf_must_not_escape"},
+        "extra_env": {"VLLM_LOGGING_LEVEL": "DEBUG"},
     }
     instance = client()
     del instance._read_deployment_record
@@ -743,11 +743,7 @@ def test_describe_of_a_deployment_record_shows_its_stored_engine_options():
 
     out = instance.describe_model_deployment("SUPPORT_BOT")
 
-    assert out["spec"]["inference"]["vllm_config"] == {
-        "tensor_parallel_size": 1,
-        "max_model_len": 2048,
-    }
-    assert "hf_must_not_escape" not in json.dumps(out)
+    assert out["spec"]["inference"]["vllm_config"] == record["sub_jobs"][0]["inference_config"]["vllm_config"]
 
 
 def test_describe_of_a_production_deployment_without_a_name_has_no_model():

@@ -4323,9 +4323,9 @@ the given statuses; an unknown status is rejected.
 in the same `deployment` / `source` / `inference` shape. It is a read view, not
 a `create` input: it may gain read-only fields, and it is not guaranteed to be
 accepted by `create`. `spec.inference.vllm_config` is the sub-job's stored
-`inference_config.vllm_config`, as stored. It includes the sizes the client or
-service filled in, as integers; other numbers may be floats. It is left out when the
-record stores no `vllm_config`. `get`, `list`, and `wait` don't return it.
+`inference_config.vllm_config`, as stored, as a job read returns it: it
+includes the sizes the client or service filled in, and numbers may be floats.
+It is left out when the record stores no `vllm_config`. `get`, `list`, and `wait` don't return it.
 
 Missing metadata is reported, not guessed:
 

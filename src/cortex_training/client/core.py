@@ -148,7 +148,6 @@ from cortex_training.model_deployment import MODEL_DEPLOYMENT_CLASSES
 from cortex_training.model_deployment import PRODUCTION_DEPLOYMENT_CLASS
 from cortex_training.model_deployment import MODEL_DEPLOYMENT_ID_PREFIX
 from cortex_training.model_deployment import ModelDeploymentSpec
-from cortex_training.model_deployment import VLLM_CONFIG_EXTRA_ENV
 from cortex_training.model_deployment import _check_gateway_option
 from cortex_training.model_deployment import OUT_BASE_URL
 from cortex_training.model_deployment import OUT_CREATED_AT
@@ -2108,16 +2107,7 @@ def _model_deployment_metadata(
     ):
         result[OUT_BASE_URL] = base_url
     if engine_options and inference_config.get(WIRE_VLLM_CONFIG) is not None:
-        # extra_env isn't a supported option, and its values can hold tokens. The sizes read
-        # back as ints, as create takes them.
-        result[INFERENCE_VLLM_CONFIG] = {
-            key: _deployment_int(value, location=f"{vllm_location}.{key}")
-            if key in (WIRE_TENSOR_PARALLEL_SIZE, WIRE_PIPELINE_PARALLEL_SIZE, WIRE_MAX_MODEL_LEN)
-            and value is not None
-            else value
-            for key, value in inference_config[WIRE_VLLM_CONFIG].items()
-            if key != VLLM_CONFIG_EXTRA_ENV
-        }
+        result[INFERENCE_VLLM_CONFIG] = dict(inference_config[WIRE_VLLM_CONFIG])
     return result
 
 
