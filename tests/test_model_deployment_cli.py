@@ -708,7 +708,7 @@ def test_unknown_model_deployment_subcommand_is_rejected():
         )
 
 
-def test_describe_prints_engine_options_with_environment_values_redacted_and_list_does_not():
+def test_describe_prints_engine_options_without_environment_variables_and_list_does_not():
     job = {
         "job_id": JOB_ID,
         "status": "JOB_STATE_RUNNING",
@@ -745,7 +745,6 @@ def test_describe_prints_engine_options_with_environment_values_redacted_and_lis
     assert json.loads(stdout)["spec"]["inference"]["vllm_config"] == {
         "tensor_parallel_size": 1.0,
         "max_model_len": 8192.0,
-        "extra_env": {"HF_TOKEN": "<redacted>"},
     }
     assert "hf_must_not_escape" not in stdout
     assert json.loads(listed) == {"deployments": [{"deployment": DEPLOYMENT_ID, "status": "READY"}]}

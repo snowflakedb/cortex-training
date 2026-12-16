@@ -1589,7 +1589,7 @@ def test_describe_groups_the_configuration_under_spec():
     }
 
 
-def test_describe_redacts_engine_environment_values():
+def test_describe_leaves_out_engine_environment_variables():
     job = marked_job()
     job["sub_jobs"][0]["inference_config"]["vllm_config"]["extra_env"] = {
         "HF_TOKEN": "hf_must_not_escape",
@@ -1600,10 +1600,7 @@ def test_describe_redacts_engine_environment_values():
 
     described = instance.describe_model_deployment(DEPLOYMENT_ID)
 
-    assert described["spec"]["inference"]["vllm_config"]["extra_env"] == {
-        "HF_TOKEN": "<redacted>",
-        "VLLM_LOGGING_LEVEL": "<redacted>",
-    }
+    assert "extra_env" not in described["spec"]["inference"]["vllm_config"]
     assert "hf_must_not_escape" not in json.dumps(described)
     assert job["sub_jobs"][0]["inference_config"]["vllm_config"]["extra_env"]["HF_TOKEN"] == "hf_must_not_escape"
 

@@ -198,6 +198,7 @@ from cortex_training.model_deployment import WIRE_PIPELINE_PARALLEL_SIZE
 from cortex_training.model_deployment import WIRE_SOURCE_CHECKPOINT_INFO
 from cortex_training.model_deployment import WIRE_SOURCE_JOB_ID
 from cortex_training.model_deployment import WIRE_TENSOR_PARALLEL_SIZE
+from cortex_training.model_deployment import VLLM_CONFIG_EXTRA_ENV
 from cortex_training.model_deployment import WIRE_VLLM_CONFIG
 
 # tenacity renamed wait_exponential_jitter's `initial` to `multiplier` (and warns on
@@ -2107,13 +2108,12 @@ def _model_deployment_metadata(
     ):
         result[OUT_BASE_URL] = base_url
     if engine_options and inference_config.get(WIRE_VLLM_CONFIG) is not None:
-        stored = dict(inference_config[WIRE_VLLM_CONFIG])
-        # Engine environment variables can carry tokens.
-        if isinstance(stored.get("extra_env"), dict):
-            stored["extra_env"] = dict.fromkeys(stored["extra_env"], "<redacted>")
-        elif stored.get("extra_env") is not None:
-            stored["extra_env"] = "<redacted>"
-        result[WIRE_VLLM_CONFIG] = stored
+        # extra_env isn't a supported option, and its values can hold tokens.
+        result[WIRE_VLLM_CONFIG] = {
+            key: value
+            for key, value in inference_config[WIRE_VLLM_CONFIG].items()
+            if key != VLLM_CONFIG_EXTRA_ENV
+        }
     return result
 
 
@@ -5307,8 +5307,7 @@ class CortexTrainingClient:
         `inference` fields as the create spec. It's a read view, so it isn't guaranteed to be
         valid input for `create_model_deployment`. The stored deployment name, when available,
         is included under `spec.deployment.name`. `spec.inference.vllm_config` holds the engine
-        options as the service stored them, with each `extra_env` value redacted, and is left out
-        when none were stored. `spec.deployment.gpu_type` is `None` when the
+        options as the service stored them, and is left out when none were stored. `spec.deployment.gpu_type` is `None` when the
         service doesn't report the hardware, and `failure` is present only when the service
         gives a reason. A `PRODUCTION` deployment has no `base_url`, since it's called through
         an AI Gateway. When its name is available,
