@@ -436,7 +436,8 @@ class ModelDeploymentSpec:
                 job_id, checkpoint_id = string_fields[SOURCE_JOB_ID], string_fields[SOURCE_CHECKPOINT_ID]
                 hint = (
                     ": register the checkpoint first with `cortex-training model register "
-                    f"--job {job_id} --checkpoint {checkpoint_id} --wait`, then use source "
+                    f"--job {job_id} --checkpoint {checkpoint_id} --wait` (in Python, "
+                    "register_checkpoint, then wait_for_registration), then use source "
                     f'{{"type": "{SOURCE_TYPE_REGISTRY_MODEL}", '
                     f'"model": "{_registry.default_model_name(job_id)}", '
                     f'"version": "{_registry.default_version_name(checkpoint_id)}"}}'

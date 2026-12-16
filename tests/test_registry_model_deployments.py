@@ -414,6 +414,7 @@ def test_a_production_checkpoint_is_refused_with_how_to_register_it():
         instance.create_model_deployment(production_checkpoint_spec())
 
     assert f"model register --job {JOB_ID} --checkpoint cp-1 --wait" in str(raised.value)
+    assert "register_checkpoint, then wait_for_registration" in str(raised.value)
     assert f'"model": "{registry.default_model_name(JOB_ID)}", "version": "CP_CP1"' in str(raised.value)
 
     instance.register_checkpoint.assert_not_called()
