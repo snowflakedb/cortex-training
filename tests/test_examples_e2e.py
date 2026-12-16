@@ -22,6 +22,10 @@ which needs network access. These submit real jobs on real GPUs:
     CORTEX_TRAINING_E2E=1 python -m pytest tests/test_examples_e2e.py -v -s
 
 If DEBUG_IMAGE_TAG is set, every example also gets debug_image_tag=<tag>.
+
+Each example runs on the GPU type its hardware= setting names, h200 if none.
+CORTEX_TRAINING_E2E_HARDWARE, a comma-separated list such as b300 or h200,b300,
+picks the GPU types whose examples run; it defaults to h200.
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ CONNECTION = os.environ.get("CORTEX_TRAINING_E2E_CONNECTION")
 CONFIG = os.environ.get("CORTEX_TRAINING_E2E_CONFIG")
 USE_DEFAULT = os.environ.get("CORTEX_TRAINING_E2E", "").lower() in ("1", "true", "yes")
 DEBUG_IMAGE_TAG = os.environ.get("DEBUG_IMAGE_TAG")
+HARDWARE = {value.strip().lower() for value in os.environ.get("CORTEX_TRAINING_E2E_HARDWARE", "h200").split(",")}
 # The environment the run started with, read at import, before any fixture runs.
 # conftest points SNOWFLAKE_HOME at an empty folder for every test, so the
 # examples get this one instead and find the profiles a customer would.
@@ -121,6 +126,13 @@ EXAMPLES = {
          "eval_prompts=recipes/dflash2/data/sample.jsonl", "eval_num_prompts=8", "eval_max_tokens=128",
          "log_path={log_path}"],
     ),
+    # DeepSeek-V4.1-Flash's B300 catalog file as is: batch 1, since all 8 GPUs are
+    # sequence- and expert-parallel.
+    "sft_lora_deepseek_v41_b300": (
+        "recipes.sft_quickstart.conversational.train",
+        ["model=deepseek-ai/DeepSeek-V4.1-Flash-1017", "context=standard", "hardware=b300", "lora=true",
+         "max_steps=2", "log_path={log_path}"],
+    ),
     # Heaviest case (MoE, long context, ~16 GPUs), so it runs last.
     "rl_moe": (
         "recipes.rl_quickstart.math_grpo.train",
@@ -172,6 +184,11 @@ def dare_bench(tmp_path_factory):
     return {"bench_dir": bench_dir, "sandbox_python": python}
 
 
+def example_hardware(settings: list[str]) -> str:
+    """The GPU type an example runs on: its hardware= setting, else the examples' default, h200."""
+    return next((s.split("=", 1)[1].lower() for s in settings if s.startswith("hardware=")), "h200")
+
+
 def connection_args() -> list[str]:
     """The example settings that choose the connection; empty means the examples' default."""
     # A profile wins over the old JSON file, so an environment can provide both for old and new clients.
@@ -189,7 +206,9 @@ def connection_args() -> list[str]:
     not (CONNECTION or CONFIG or USE_DEFAULT),
     reason="set CORTEX_TRAINING_E2E=1 (or CORTEX_TRAINING_E2E_CONNECTION=NAME) to run the examples against your profile",
 )
-@pytest.mark.parametrize("name", list(EXAMPLES))
+@pytest.mark.parametrize(
+    "name", [name for name, (_, settings) in EXAMPLES.items() if example_hardware(settings) in HARDWARE]
+)
 def test_example_runs(name, tmp_path, request):
     connection = connection_args()
 
