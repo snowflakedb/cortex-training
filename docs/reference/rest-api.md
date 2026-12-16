@@ -4322,7 +4322,12 @@ the given statuses; an unknown status is rejected.
 `describe` groups the deployment's configuration under `spec` for readability,
 in the same `deployment` / `source` / `inference` shape. It is a read view, not
 a `create` input: it may gain read-only fields, and it is not guaranteed to be
-accepted by `create`.
+accepted by `create`. `spec.inference.vllm_config` is the sub-job's stored
+`inference_config.vllm_config`, as stored (numbers may be floats, and it
+includes the sizes the client or service filled in). `create` refuses
+`extra_env`, but if a record stores one, each of its values reads back as
+`"<redacted>"`. It is left out when the record stores no
+`vllm_config`. `get`, `list`, and `wait` don't return it.
 
 Missing metadata is reported, not guessed:
 

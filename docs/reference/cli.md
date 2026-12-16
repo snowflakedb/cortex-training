@@ -1265,7 +1265,11 @@ since the server keeps the version's files, not its name). A deployment of
 weights imported from a stage reads back as `{"type": "external", "model": <base
 model>}`, without its stage path. A `PRODUCTION` deployment has no
 `base_url`: while it can serve, `describe` shows `model` and `note` instead
-(see [Registered Models](#registered-models)).
+(see [Registered Models](#registered-models)). `spec.inference.vllm_config`
+shows the engine options as the service stored them, which can differ from the
+spec: numbers may read back as floats, and sizes such as `tensor_parallel_size`
+and `max_model_len` are filled in at create. A deployment that stored no
+engine options has no `vllm_config`.
 
 ```json
 {
@@ -1278,7 +1282,7 @@ model>}`, without its stage path. A `PRODUCTION` deployment has no
   "schema": "PUBLIC",
   "spec": {
     "deployment": {"class": "EVALUATION", "gpu_type": "H200", "gpus_per_replica": 1, "min_replicas": 1},
-    "inference": {"max_seq_len": 8192},
+    "inference": {"max_seq_len": 8192, "vllm_config": {"max_model_len": 8192, "tensor_parallel_size": 1}},
     "source": {"model": "Qwen/Qwen3-1.7B", "type": "base_model"}
   },
   "status": "READY"

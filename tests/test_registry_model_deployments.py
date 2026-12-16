@@ -729,6 +729,28 @@ def test_describe_falls_back_only_when_deployment_reads_are_disabled(answer):
     assert "model" not in out and "note" not in out and "base_url" not in out
 
 
+def test_describe_of_a_deployment_record_shows_its_stored_engine_options():
+    record = deployment_record()
+    record["sub_jobs"][0]["inference_config"]["vllm_config"] = {
+        "tensor_parallel_size": 1.0,
+        "max_model_len": 2048.0,
+        "extra_env": {"HF_TOKEN": "hf_must_not_escape"},
+    }
+    instance = client()
+    del instance._read_deployment_record
+    instance._session = MagicMock()
+    instance._session.get.return_value = http_response(200, record)
+
+    out = instance.describe_model_deployment("SUPPORT_BOT")
+
+    assert out["spec"]["inference"]["vllm_config"] == {
+        "tensor_parallel_size": 1.0,
+        "max_model_len": 2048.0,
+        "extra_env": {"HF_TOKEN": "<redacted>"},
+    }
+    assert "hf_must_not_escape" not in json.dumps(out)
+
+
 def test_describe_of_a_production_deployment_without_a_name_has_no_model():
     instance = client()
     del instance._read_deployment_record

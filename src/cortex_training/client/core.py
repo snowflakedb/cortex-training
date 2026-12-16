@@ -132,6 +132,7 @@ from cortex_training.model_deployment import DEPLOYMENT_STATUS_READY
 from cortex_training.model_deployment import DEPLOYMENT_STATUS_TERMINATED
 from cortex_training.model_deployment import DEPLOYMENT_STATUS_UNKNOWN
 from cortex_training.model_deployment import INFERENCE_MAX_SEQ_LEN
+from cortex_training.model_deployment import INFERENCE_VLLM_CONFIG
 from cortex_training.model_deployment import JOB_FIELD_CREATED_AT
 from cortex_training.model_deployment import JOB_FIELD_HARDWARE
 from cortex_training.model_deployment import JOB_FIELD_JOB_ID
@@ -1945,6 +1946,7 @@ def _model_deployment_metadata(
     deployment_id: str,
     *,
     base_url: str | None = None,
+    engine_options: bool = False,
 ) -> dict[str, Any]:
     """Render one marked job without exposing its backing job or sub-job IDs."""
     sub_job = _model_deployment_sub_job(job)
@@ -2104,6 +2106,14 @@ def _model_deployment_metadata(
         and result[OUT_DEPLOYMENT_CLASS] != PRODUCTION_DEPLOYMENT_CLASS
     ):
         result[OUT_BASE_URL] = base_url
+    if engine_options and inference_config.get(WIRE_VLLM_CONFIG) is not None:
+        stored = dict(inference_config[WIRE_VLLM_CONFIG])
+        # Engine environment variables can carry tokens.
+        if isinstance(stored.get("extra_env"), dict):
+            stored["extra_env"] = dict.fromkeys(stored["extra_env"], "<redacted>")
+        elif stored.get("extra_env") is not None:
+            stored["extra_env"] = "<redacted>"
+        result[WIRE_VLLM_CONFIG] = stored
     return result
 
 
@@ -2241,6 +2251,8 @@ def _model_deployment_description(
     }
     if OUT_NAME in metadata:
         result[OUT_SPEC][SPEC_DEPLOYMENT][OUT_NAME] = metadata[OUT_NAME]
+    if WIRE_VLLM_CONFIG in metadata:
+        result[OUT_SPEC][SPEC_INFERENCE][INFERENCE_VLLM_CONFIG] = metadata[WIRE_VLLM_CONFIG]
     return result
 
 
@@ -5152,7 +5164,7 @@ class CortexTrainingClient:
             params = {"page_token": token}
 
     def _deployment_record_metadata(
-        self, record: dict[str, Any], *, include_endpoint: bool = False
+        self, record: dict[str, Any], *, include_endpoint: bool = False, engine_options: bool = False
     ) -> dict[str, Any]:
         """Render a deployments response, preserving the stored name and public model spelling."""
         if not isinstance(record, dict):
@@ -5163,6 +5175,7 @@ class CortexTrainingClient:
             record,
             deployment_id,
             base_url=self.model_deployment_base_url if include_endpoint else None,
+            engine_options=engine_options,
         )
         if record.get("class") != metadata[OUT_DEPLOYMENT_CLASS]:
             raise ValueError("invalid deployment record: inconsistent deployment class")
@@ -5248,7 +5261,9 @@ class CortexTrainingClient:
         return deployments
 
     @_model_deployment_named_operation
-    def get_model_deployment(self, deployment_id: str) -> dict[str, Any]:
+    def get_model_deployment(
+        self, deployment_id: str, *, _engine_options: bool = False
+    ) -> dict[str, Any]:
         """Return the metadata for one deployment.
 
         The metadata includes `deployment`, `status`, `model_source`, and the capacity fields.
@@ -5274,10 +5289,15 @@ class CortexTrainingClient:
         """
         record = self._read_deployment_record(deployment_id)
         if record is not None:
-            return self._deployment_record_metadata(record, include_endpoint=True)
+            return self._deployment_record_metadata(
+                record, include_endpoint=True, engine_options=_engine_options
+            )
         job = self._get_model_deployment_job(_job_id_from_deployment_id(deployment_id))
         return _model_deployment_metadata(
-            job, deployment_id, base_url=self.model_deployment_base_url
+            job,
+            deployment_id,
+            base_url=self.model_deployment_base_url,
+            engine_options=_engine_options,
         )
 
     def describe_model_deployment(self, deployment_id: str) -> dict[str, Any]:
@@ -5286,7 +5306,9 @@ class CortexTrainingClient:
         The configuration is grouped under `spec`, with the same `deployment`, `source`, and
         `inference` fields as the create spec. It's a read view, so it isn't guaranteed to be
         valid input for `create_model_deployment`. The stored deployment name, when available,
-        is included under `spec.deployment.name`. `spec.deployment.gpu_type` is `None` when the
+        is included under `spec.deployment.name`. `spec.inference.vllm_config` holds the engine
+        options as the service stored them, with each `extra_env` value redacted, and is left out
+        when none were stored. `spec.deployment.gpu_type` is `None` when the
         service doesn't report the hardware, and `failure` is present only when the service
         gives a reason. A `PRODUCTION` deployment has no `base_url`, since it's called through
         an AI Gateway. When its name is available,
@@ -5305,7 +5327,7 @@ class CortexTrainingClient:
             RuntimeError: If a request fails, including when the deployment isn't found. The
                 message keeps the service's error code and message.
         """
-        metadata = self.get_model_deployment(deployment_id)
+        metadata = self.get_model_deployment(deployment_id, _engine_options=True)
         return _model_deployment_description(
             metadata,
             database=self.database,

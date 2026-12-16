@@ -4,10 +4,12 @@ import argparse
 import io
 import json
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
 import cortex_training.cli.commands as cli
+from cortex_training.client import CortexTrainingClient
 
 JOB_ID = "12345678-1234-4234-8234-123456789abc"
 DEPLOYMENT_ID = f"sf-ct-{JOB_ID}"
@@ -704,6 +706,49 @@ def test_unknown_model_deployment_subcommand_is_rejected():
             io.StringIO(),
             io.StringIO(),
         )
+
+
+def test_describe_prints_engine_options_with_environment_values_redacted_and_list_does_not():
+    job = {
+        "job_id": JOB_ID,
+        "status": "JOB_STATE_RUNNING",
+        "sub_jobs": [
+            {
+                "sub_job_id": SUB_JOB_ID,
+                "job_type": "sampling",
+                "model_name": "Qwen/Qwen3-1.7B",
+                "inference_config": {
+                    "deployment_class": "EVALUATION",
+                    "num_replicas": 1.0,
+                    "n_gpus": 1.0,
+                    "max_seq_len": 8192.0,
+                    "vllm_config": {
+                        "tensor_parallel_size": 1.0,
+                        "max_model_len": 8192.0,
+                        "extra_env": {"HF_TOKEN": "hf_must_not_escape"},
+                    },
+                },
+            }
+        ],
+    }
+    client = CortexTrainingClient(base_url="http://test.local", database="DB", schema="SCH")
+    client._read_deployment_record = MagicMock(return_value=None)
+    client._list_deployment_records = MagicMock(return_value=None)
+    client.get_job = MagicMock(return_value=job)
+    client.list_jobs = MagicMock(return_value=[job])
+
+    scope = ("--database", "DB", "--schema", "SCH")
+    result, stdout, _ = run_cli(client, "model-deployment", "describe", DEPLOYMENT_ID, *scope)
+    _, listed, _ = run_cli(client, "model-deployment", "list", *scope)
+
+    assert result == 0
+    assert json.loads(stdout)["spec"]["inference"]["vllm_config"] == {
+        "tensor_parallel_size": 1.0,
+        "max_model_len": 8192.0,
+        "extra_env": {"HF_TOKEN": "<redacted>"},
+    }
+    assert "hf_must_not_escape" not in stdout
+    assert json.loads(listed) == {"deployments": [{"deployment": DEPLOYMENT_ID, "status": "READY"}]}
 
 
 def test_describe_prints_creation_spec_for_one_opaque_id():

@@ -335,7 +335,8 @@ Other vLLM options go in by name, such as `reasoning_parser`,
 ```
 
 The service checks these options and refuses one it doesn't accept when you
-create the deployment. `describe` and `list` don't show engine options.
+create the deployment. `describe` shows the engine options as the service
+stored them, including the sizes filled in at create; `list` doesn't show them.
 
 ## Reference
 

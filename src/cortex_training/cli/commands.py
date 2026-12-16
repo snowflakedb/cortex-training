@@ -1068,7 +1068,8 @@ def build_parser(
         help="Show one model deployment's status, endpoint, and configuration.",
         description=(
             "Show one model deployment: status, base URL, database and schema, "
-            "creator, owner role, and its configuration grouped under spec."
+            "creator, owner role, and its configuration grouped under spec, including "
+            "the stored engine options (vllm_config)."
         ),
     )
     _add_model_deployment_common_args(deployment_describe)
