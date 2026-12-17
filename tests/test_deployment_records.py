@@ -11,6 +11,7 @@ import pytest
 import requests
 
 import cortex_training.cli.commands as cli
+import cortex_training.client.core as client_module
 from cortex_training.client import (
     CortexTrainingClient,
     ModelDeploymentWaitError,
@@ -189,7 +190,7 @@ def test_list_skips_a_record_with_an_unreadable_deployment_configuration(caplog)
         "model_id": other_id,
         "sub_jobs": [
             {
-                "job_type": "INFERENCE_DEPLOYMENT",
+                "job_type": "SOME_FUTURE_TYPE",
                 "deployment_config": {"system": {"deployment_class": "PRODUCTION"}},
             }
         ],
@@ -467,3 +468,328 @@ def test_an_invalid_status_filter_fails_before_reading_deployments():
 
     instance._session.get.assert_not_called()
     assert_no_job_access(instance)
+
+
+# ─── Deployment scaling ──────────────────────────────────────────────────
+
+
+def llm_d_sub_job(min_replicas=3) -> dict:
+    """A PRODUCTION sub-job as a backend that keeps the request's settings stores it."""
+    return {
+        "job_type": "INFERENCE_DEPLOYMENT",
+        "model_name": "Qwen/Qwen3-0.6B",
+        "deployment_config": {
+            "version": 1.0,
+            "system": {
+                "deployment_class": "PRODUCTION",
+                "min_replicas": float(min_replicas),
+                "backend": "inference_zone_v0",
+            },
+            "inference": {
+                "max_seq_len": 2048.0,
+                "vllm_config": {"tensor_parallel_size": 2.0, "max_model_len": 2048.0},
+            },
+        },
+    }
+
+
+def scaling_record() -> dict:
+    """GET /deployments/{name} where the account has deployment scaling: no sub_jobs, no model_id."""
+    return {
+        "job_id": JOB_ID,
+        "status": "SCALING",
+        "created_at": "2026-12-09T22:40:00Z",
+        "hardware": "H200",
+        "owner_role": "ML_ENGINEER",
+        **llm_d_sub_job(),
+        "class": "PRODUCTION",
+        "name": NAME,
+        "desired_replicas": 3,
+        "ready_replicas": 2,
+        "replicas": [
+            {"pod_status": "Running", "last_ready_at": "2026-12-09T22:45:00Z"},
+            {"pod_status": "Running", "last_ready_at": "2026-12-09T22:45:00Z"},
+            {"pod_status": "ContainerCreating", "last_ready_at": None},
+        ],
+    }
+
+
+REPLICA_DETAILS = [
+    {"pod_status": "Running", "last_ready_at": "2026-12-09T22:45:00Z"},
+    {"pod_status": "Running", "last_ready_at": "2026-12-09T22:45:00Z"},
+    {"pod_status": "ContainerCreating", "last_ready_at": None},
+]
+
+
+def empty(status):
+    result = requests.Response()
+    result.status_code = status
+    result._content = b""
+    return result
+
+
+def test_a_record_with_replicas_shows_one_status_and_each_replica():
+    instance = api_client(response(scaling_record()))
+
+    out = instance.get_model_deployment(NAME)
+
+    assert out["deployment"] == DEPLOYMENT_ID
+    assert out["status"] == "SCALING"
+    assert (out["replicas"], out["gpus_per_replica"], out["max_seq_len"]) == (3, 2, 2048)
+    assert (out["desired_replicas"], out["ready_replicas"]) == (3, 2)
+    assert out["replica_details"] == REPLICA_DETAILS
+    assert (out["name"], out["model"]) == (NAME, "DB.SCH.SUPPORT_BOT")
+    assert_no_job_access(instance)
+
+
+def test_describe_shows_the_replica_fields_beside_the_status():
+    instance = api_client(response(scaling_record()))
+
+    out = instance.describe_model_deployment(NAME)
+
+    assert (out["status"], out["desired_replicas"], out["ready_replicas"]) == ("SCALING", 3, 2)
+    assert out["replica_details"] == REPLICA_DETAILS
+    assert out["spec"]["deployment"] == {
+        "class": "PRODUCTION",
+        "min_replicas": 3,
+        "gpus_per_replica": 2,
+        "gpu_type": "H200",
+        "name": NAME,
+    }
+    assert out["spec"]["inference"] == {"max_seq_len": 2048}
+
+
+def test_a_record_with_its_sub_job_listed_reads_the_same_settings_without_replica_fields():
+    record = {
+        **deployment_record(),
+        "sub_jobs": [{**llm_d_sub_job(min_replicas=2), "sub_job_id": f"{JOB_ID}:sampling:0"}],
+    }
+    instance = api_client(response(record))
+
+    out = instance.get_model_deployment(DEPLOYMENT_ID)
+
+    assert out["status"] == "READY"
+    assert (out["replicas"], out["gpus_per_replica"], out["max_seq_len"]) == (2, 2, 2048)
+    assert not {"desired_replicas", "ready_replicas", "replica_details"} & out.keys()
+
+
+def test_an_evaluation_record_with_replicas_keeps_its_id_and_an_unknown_ready_count():
+    [sub_job] = evaluation_job()["sub_jobs"]
+    record = {
+        "job_id": JOB_ID,
+        "status": "RUNNING",
+        **sub_job,
+        "model_id": DEPLOYMENT_ID,
+        "class": "EVALUATION",
+        "desired_replicas": 1,
+        "ready_replicas": None,
+        "replicas": [],
+    }
+    instance = api_client(response(record))
+
+    out = instance.get_model_deployment(DEPLOYMENT_ID)
+
+    assert (out["deployment"], out["status"], out["replicas"]) == (DEPLOYMENT_ID, "READY", 1)
+    assert (out["desired_replicas"], out["ready_replicas"], out["replica_details"]) == (1, None, [])
+    assert out["base_url"] == instance.model_deployment_base_url
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"desired_replicas": 0},
+        {"ready_replicas": -1},
+        {"ready_replicas": "2"},
+        {"replicas": {"pod_status": "Running"}},
+        {"replicas": ["Running"]},
+    ],
+)
+def test_malformed_replica_fields_are_rejected(changes):
+    instance = api_client(response({**scaling_record(), **changes}))
+
+    with pytest.raises(ValueError):
+        instance.get_model_deployment(NAME)
+
+
+def test_list_filters_on_a_scaling_status_and_prints_the_replica_fields():
+    ready = {**scaling_record(), "job_id": "22345678-1234-4234-8234-123456789abc",
+             "name": "OTHER_BOT", "status": "READY"}
+    instance = api_client(response({"deployments": [ready, scaling_record()]}))
+    stdout, stderr = io.StringIO(), io.StringIO()
+
+    result = cli.main(
+        ["--base-url", "http://test.local", "--database", "DB", "--schema", "SCH",
+         "model-deployment", "list", "--status", "scaling"],
+        client_factory=lambda _: instance,
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+    assert result == 0, stderr.getvalue()
+    assert json.loads(stdout.getvalue()) == {
+        "deployments": [
+            {
+                "deployment": DEPLOYMENT_ID,
+                "status": "SCALING",
+                "class": "PRODUCTION",
+                "name": NAME,
+                "model": "DB.SCH.SUPPORT_BOT",
+                "desired_replicas": 3,
+                "ready_replicas": 2,
+                "replica_details": REPLICA_DETAILS,
+            }
+        ]
+    }
+
+
+@pytest.mark.parametrize("reference", [NAME, DEPLOYMENT_ID])
+def test_scale_posts_the_target_count_by_name_or_id(reference):
+    instance = api_client()
+    instance._session.post.return_value = empty(202)
+
+    assert instance.scale_model_deployment(reference, 3) == {
+        "deployment": reference,
+        "desired_replicas": 3,
+    }
+
+    instance._session.post.assert_called_once()
+    assert instance._session.post.call_args.args[0] == f"{PREFIX}/deployments/{reference}:scale"
+    assert instance._session.post.call_args.kwargs["json"] == {"target_replicas": 3}
+    instance._session.get.assert_not_called()
+    assert_no_job_access(instance)
+
+
+@pytest.mark.parametrize("replicas", [0, -1, True, 2.0, "3"])
+def test_scale_refuses_a_count_below_one_before_sending(replicas):
+    instance = api_client()
+
+    with pytest.raises(ValueError, match="replicas must be a whole number of at least 1"):
+        instance.scale_model_deployment(NAME, replicas)
+
+    instance._session.post.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (
+            403,
+            {"code": "517600", "message": "Neutrino deployment scaling is not enabled for this account"},
+            "model deployment SUPPORT_BOT request failed with HTTP 403 (517600): Neutrino deployment "
+            "scaling is not enabled for this account",
+        ),
+        (
+            403,
+            {"code": "003001", "message": "Insufficient privileges to scale model deployment 'SUPPORT_BOT'. "
+             "Scaling needs the ALTER privilege on the model deployment."},
+            "model deployment SUPPORT_BOT request failed with HTTP 403 (003001): Insufficient privileges "
+            "to scale model deployment 'SUPPORT_BOT'. Scaling needs the ALTER privilege on the model "
+            "deployment.",
+        ),
+        (
+            404,
+            {"code": "517601", "message": "Deployment SUPPORT_BOT is not found or not authorized in SCH"},
+            "model deployment SUPPORT_BOT not found in DB.SCH",
+        ),
+        (
+            409,
+            {"code": "517604", "message": "Cortex training scaleDeployment failed: deployment is not RUNNING"},
+            "model deployment SUPPORT_BOT request failed with HTTP 409 (517604): Cortex training "
+            "scaleDeployment failed: deployment is not RUNNING",
+        ),
+        (
+            503,
+            {"code": "517604", "message": "Cortex training scaleDeployment failed: zone did not answer"},
+            "model deployment SUPPORT_BOT request failed with HTTP 503 (517604): Cortex training "
+            "scaleDeployment failed: zone did not answer",
+        ),
+    ],
+)
+def test_scale_errors_show_the_service_message(status, body, expected):
+    instance = api_client()
+    instance._session.post.return_value = response(body, status)
+
+    with pytest.raises(RuntimeError) as raised:
+        instance.scale_model_deployment(NAME, 3)
+
+    assert str(raised.value) == expected
+
+
+def test_scale_errors_hide_the_backing_job_id():
+    instance = api_client()
+    instance._session.post.return_value = response(
+        {"code": "517604", "message": f"Cortex training scaleDeployment failed: job {JOB_ID} is not RUNNING"},
+        409,
+    )
+
+    with pytest.raises(RuntimeError) as raised:
+        instance.scale_model_deployment(DEPLOYMENT_ID, 3)
+
+    assert f"job {DEPLOYMENT_ID} is not RUNNING" in str(raised.value)
+    assert JOB_ID not in str(raised.value).replace(DEPLOYMENT_ID, "")
+
+
+def test_scale_retries_an_unavailable_zone_but_not_a_refusal(monkeypatch):
+    monkeypatch.setattr(client_module.time, "sleep", lambda *_: None)
+    instance = CortexTrainingClient(
+        base_url="http://test.local", database="DB", schema="SCH", max_retries=2
+    )
+    instance._session = MagicMock()
+    unavailable = {"code": "517604", "message": "Cortex training scaleDeployment failed: no answer"}
+    instance._session.post.side_effect = [response(unavailable, 503), empty(202)]
+
+    assert instance.scale_model_deployment(NAME, 2)["desired_replicas"] == 2
+    assert instance._session.post.call_count == 2
+
+    refused = {"code": "517604", "message": "Cortex training scaleDeployment failed: over the GPU cap"}
+    instance._session.post.reset_mock()
+    instance._session.post.side_effect = [response(refused, 409), empty(202)]
+
+    with pytest.raises(RuntimeError, match="HTTP 409"):
+        instance.scale_model_deployment(NAME, 2)
+    assert instance._session.post.call_count == 1
+
+
+def test_cli_scale_prints_the_new_count_and_shows_a_refusal_on_stderr():
+    instance = api_client()
+    instance._session.post.return_value = empty(202)
+    stdout, stderr = io.StringIO(), io.StringIO()
+    base = ["--base-url", "http://test.local", "--database", "DB", "--schema", "SCH"]
+
+    result = cli.main(
+        [*base, "model-deployment", "scale", NAME, "--replicas", "3"],
+        client_factory=lambda _: instance,
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+    assert result == 0, stderr.getvalue()
+    assert json.loads(stdout.getvalue()) == {"deployment": NAME, "desired_replicas": 3}
+
+    instance._session.post.return_value = response(
+        {"code": "517604", "message": "Cortex training scaleDeployment failed: deployment is not RUNNING"},
+        409,
+    )
+    stdout, stderr = io.StringIO(), io.StringIO()
+
+    result = cli.main(
+        [*base, "model-deployment", "scale", NAME, "--replicas", "3"],
+        client_factory=lambda _: instance,
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+    assert result == 1
+    assert stdout.getvalue() == ""
+    assert stderr.getvalue().startswith(
+        "error: model deployment SUPPORT_BOT request failed with HTTP 409 (517604): "
+        "Cortex training scaleDeployment failed: deployment is not RUNNING"
+    )
+
+
+@pytest.mark.parametrize("value", ["0", "-2", "two"])
+def test_cli_scale_refuses_a_count_below_one(value, capsys):
+    with pytest.raises(SystemExit):
+        cli.parse_args(["model-deployment", "scale", NAME, "--replicas", value])
+
+    assert "--replicas" in capsys.readouterr().err

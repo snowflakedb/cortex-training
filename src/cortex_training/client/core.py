@@ -169,6 +169,9 @@ from cortex_training.model_deployment import OUT_NOTE
 from cortex_training.model_deployment import OUT_NAME
 from cortex_training.model_deployment import OUT_OWNER_ROLE
 from cortex_training.model_deployment import OUT_REPLICAS
+from cortex_training.model_deployment import OUT_DESIRED_REPLICAS
+from cortex_training.model_deployment import OUT_READY_REPLICAS
+from cortex_training.model_deployment import OUT_REPLICA_DETAILS
 from cortex_training.model_deployment import OUT_SCHEMA
 from cortex_training.model_deployment import OUT_SPEC
 from cortex_training.model_deployment import OUT_STATUS
@@ -198,6 +201,17 @@ from cortex_training.model_deployment import WIRE_SOURCE_CHECKPOINT_INFO
 from cortex_training.model_deployment import WIRE_SOURCE_JOB_ID
 from cortex_training.model_deployment import WIRE_TENSOR_PARALLEL_SIZE
 from cortex_training.model_deployment import WIRE_VLLM_CONFIG
+from cortex_training.model_deployment import WIRE_DEPLOYMENT_CONFIG
+from cortex_training.model_deployment import WIRE_DEPLOYMENT_CONFIG_INFERENCE
+from cortex_training.model_deployment import WIRE_DEPLOYMENT_CONFIG_SYSTEM
+from cortex_training.model_deployment import WIRE_DESIRED_REPLICAS
+from cortex_training.model_deployment import WIRE_JOB_TYPE_INFERENCE_DEPLOYMENT
+from cortex_training.model_deployment import WIRE_MIN_REPLICAS
+from cortex_training.model_deployment import WIRE_READY_REPLICAS
+from cortex_training.model_deployment import WIRE_REPLICAS
+from cortex_training.model_deployment import WIRE_REPLICA_LAST_READY_AT
+from cortex_training.model_deployment import WIRE_REPLICA_POD_STATUS
+from cortex_training.model_deployment import WIRE_TARGET_REPLICAS
 
 # tenacity renamed wait_exponential_jitter's `initial` to `multiplier` (and warns on
 # `initial`); the oldest supported tenacity has only `initial`.
@@ -700,6 +714,20 @@ def _is_transient_unless_job_not_found(exc: BaseException) -> bool:
     ):
         return False
     return _is_transient(exc)
+
+
+def _is_transient_scale_error(exc: BaseException) -> bool:
+    """Like ``_is_transient_unless_job_not_found``, but a 409 is final.
+
+    A scale answers 409 when the deployment can't take the new count, which a retry
+    doesn't change.
+
+    Returns:
+        Whether to retry.
+    """
+    if isinstance(exc, requests.exceptions.HTTPError) and getattr(exc.response, "status_code", None) == 409:
+        return False
+    return _is_transient_unless_job_not_found(exc)
 
 
 def _is_session_auth_expired_response(response: requests.Response) -> bool:
@@ -1899,21 +1927,57 @@ def create_job_body_from_job(job: Mapping[str, Any], *, experiment_name: str | N
 
 
 def _model_deployment_sub_job(job: Any) -> dict[str, Any] | None:
-    """Return a job's sub-job if the job is an ``EVALUATION`` or ``PRODUCTION`` deployment, else ``None``."""
-    if not isinstance(job, dict):
+    """Return a job's sub-job if the job is an ``EVALUATION`` or ``PRODUCTION`` deployment, else ``None``.
+
+    Only a job record's single ``sampling`` sub-job counts, as the job routes return it.
+    """
+    if not isinstance(job, dict) or "sub_jobs" not in job:
         return None
-    sub_jobs = job.get("sub_jobs")
-    if not isinstance(sub_jobs, list) or len(sub_jobs) != 1:
+    sub_job = _deployment_sub_job(job)
+    if sub_job is None or _normalized_job_type(sub_job.get("job_type")) != JobType.SAMPLING.value:
         return None
-    sub_job = sub_jobs[0]
-    if not isinstance(sub_job, dict):
+    return sub_job
+
+
+def _deployment_settings_holder(sub_job: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Find the object that holds a deployment sub-job's class.
+
+    A ``sampling`` sub-job holds it in ``inference_config``; an ``inference_deployment``
+    sub-job in ``deployment_config.system``.
+
+    Returns:
+        That object, or ``None`` for a sub-job that isn't a deployment.
+    """
+    job_type = _normalized_job_type(sub_job.get("job_type"))
+    if job_type == JobType.SAMPLING.value:
+        holder = sub_job.get(WIRE_INFERENCE_CONFIG)
+    elif job_type == WIRE_JOB_TYPE_INFERENCE_DEPLOYMENT:
+        config = sub_job.get(WIRE_DEPLOYMENT_CONFIG)
+        holder = config.get(WIRE_DEPLOYMENT_CONFIG_SYSTEM) if isinstance(config, dict) else None
+    else:
         return None
-    if _normalized_job_type(sub_job.get("job_type")) != JobType.SAMPLING.value:
+    if not isinstance(holder, dict) or holder.get(WIRE_DEPLOYMENT_CLASS) not in MODEL_DEPLOYMENT_CLASSES:
         return None
-    inference_config = sub_job.get(WIRE_INFERENCE_CONFIG)
-    if not isinstance(inference_config, dict):
+    return holder
+
+
+def _deployment_sub_job(record: Any) -> dict[str, Any] | None:
+    """Return the sub-job of a deployment record or job record, else ``None``.
+
+    The record lists its one sub-job under ``sub_jobs``, or, where the account has
+    deployment scaling, has that sub-job's fields at its own top level; the record is then
+    returned.
+    """
+    if not isinstance(record, dict):
         return None
-    if inference_config.get(WIRE_DEPLOYMENT_CLASS) not in MODEL_DEPLOYMENT_CLASSES:
+    if "sub_jobs" in record:
+        sub_jobs = record["sub_jobs"]
+        if not isinstance(sub_jobs, list) or len(sub_jobs) != 1:
+            return None
+        sub_job = sub_jobs[0]
+    else:
+        sub_job = record
+    if not isinstance(sub_job, dict) or _deployment_settings_holder(sub_job) is None:
         return None
     return sub_job
 
@@ -1940,27 +2004,48 @@ def _deployment_int(value: Any, *, location: str) -> int:
     return int(value)
 
 
-def _model_deployment_metadata(
-    job: Mapping[str, Any],
-    deployment_id: str,
-    *,
-    base_url: str | None = None,
-) -> dict[str, Any]:
-    """Render one marked job without exposing its backing job or sub-job IDs."""
-    sub_job = _model_deployment_sub_job(job)
-    if sub_job is None:
-        raise ValueError("the requested resource is not a model deployment")
-    inference_config = sub_job[WIRE_INFERENCE_CONFIG]
-    vllm_config = inference_config.get(WIRE_VLLM_CONFIG)
+def _deployment_capacity(sub_job: Mapping[str, Any]) -> tuple[str, int, int, int]:
+    """Read a deployment sub-job's class, replicas, GPUs per replica, and max sequence length.
 
-    # Every count the server stored for the deployment must be a positive whole
-    # number. The error location is built from the key so the two cannot drift
-    # apart.
-    replicas, total_gpus, max_seq_len = (
-        _deployment_int(inference_config.get(key), location=f"{WIRE_INFERENCE_CONFIG}.{key}")
-        for key in (WIRE_NUM_REPLICAS, WIRE_N_GPUS, WIRE_MAX_SEQ_LEN)
-    )
-    vllm_location = f"{WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG}"
+    Returns:
+        The class, replica count, GPUs per replica, and ``max_seq_len``.
+
+    Raises:
+        ValueError: If a stored count or size isn't a positive whole number, or the
+            stored sizes disagree.
+    """
+    holder = _deployment_settings_holder(sub_job)
+    if holder is None:
+        raise ValueError("the requested resource is not a model deployment")
+    deployment_class = holder[WIRE_DEPLOYMENT_CLASS]
+    if _normalized_job_type(sub_job.get("job_type")) == WIRE_JOB_TYPE_INFERENCE_DEPLOYMENT:
+        system_location = f"{WIRE_DEPLOYMENT_CONFIG}.{WIRE_DEPLOYMENT_CONFIG_SYSTEM}"
+        inference_location = f"{WIRE_DEPLOYMENT_CONFIG}.{WIRE_DEPLOYMENT_CONFIG_INFERENCE}"
+        inference = sub_job[WIRE_DEPLOYMENT_CONFIG].get(WIRE_DEPLOYMENT_CONFIG_INFERENCE)
+        if not isinstance(inference, dict):
+            raise ValueError(f"invalid marked deployment: {inference_location} must be an object")
+        replicas = _deployment_int(
+            holder.get(WIRE_MIN_REPLICAS), location=f"{system_location}.{WIRE_MIN_REPLICAS}"
+        )
+        max_seq_len = _deployment_int(
+            inference.get(WIRE_MAX_SEQ_LEN), location=f"{inference_location}.{WIRE_MAX_SEQ_LEN}"
+        )
+        vllm_location = f"{inference_location}.{WIRE_VLLM_CONFIG}"
+        # The record stores no GPU total; with no engine options, each replica has one GPU.
+        vllm_config = inference.get(WIRE_VLLM_CONFIG)
+        if vllm_config is None:
+            vllm_config = {}
+        total_gpus = None
+    else:
+        # Every count the server stored for the deployment must be a positive whole
+        # number. The error location is built from the key so the two cannot drift
+        # apart.
+        replicas, total_gpus, max_seq_len = (
+            _deployment_int(holder.get(key), location=f"{WIRE_INFERENCE_CONFIG}.{key}")
+            for key in (WIRE_NUM_REPLICAS, WIRE_N_GPUS, WIRE_MAX_SEQ_LEN)
+        )
+        vllm_location = f"{WIRE_INFERENCE_CONFIG}.{WIRE_VLLM_CONFIG}"
+        vllm_config = holder.get(WIRE_VLLM_CONFIG)
     if vllm_config is None:
         # An older client stored no engine options for a PRODUCTION deployment or a
         # registered version, so GPUs per replica come from the totals.
@@ -1992,11 +2077,25 @@ def _model_deployment_metadata(
                 f"invalid marked deployment: inconsistent sequence lengths ({WIRE_MAX_MODEL_LEN} "
                 f"{max_model_len} != {WIRE_MAX_SEQ_LEN} {max_seq_len})"
             )
-    if total_gpus != replicas * gpus_per_replica:
+    if total_gpus is not None and total_gpus != replicas * gpus_per_replica:
         raise ValueError(
             f"invalid marked deployment: inconsistent replica GPU totals ({WIRE_NUM_REPLICAS} "
             f"{replicas} x GPUs per replica {gpus_per_replica} != {WIRE_N_GPUS} {total_gpus})"
         )
+    return deployment_class, replicas, gpus_per_replica, max_seq_len
+
+
+def _model_deployment_metadata(
+    job: Mapping[str, Any],
+    deployment_id: str,
+    *,
+    base_url: str | None = None,
+) -> dict[str, Any]:
+    """Render one marked job without exposing its backing job or sub-job IDs."""
+    sub_job = _deployment_sub_job(job)
+    if sub_job is None:
+        raise ValueError("the requested resource is not a model deployment")
+    deployment_class, replicas, gpus_per_replica, max_seq_len = _deployment_capacity(sub_job)
 
     # The server already admitted this deployment, so admission rules (supported
     # models, GPU minimums and shapes) are not re-checked here: a model or shape
@@ -2033,7 +2132,7 @@ def _model_deployment_metadata(
     hardware = job.get(JOB_FIELD_HARDWARE)
     result: dict[str, Any] = {
         OUT_DEPLOYMENT: deployment_id,
-        OUT_DEPLOYMENT_CLASS: inference_config[WIRE_DEPLOYMENT_CLASS],
+        OUT_DEPLOYMENT_CLASS: deployment_class,
         OUT_STATUS: _model_deployment_status(job),
         OUT_MODEL_SOURCE: model_source,
         OUT_MAX_SEQ_LEN: max_seq_len,
@@ -2041,6 +2140,7 @@ def _model_deployment_metadata(
         OUT_REPLICAS: replicas,
         OUT_GPU_TYPE: _hardware_wire(hardware) if hardware else None,
     }
+    result.update(_deployment_replica_fields(job))
     # Copy optional job fields to the output.
     for source_key, output_key in (
         (JOB_FIELD_CREATED_AT, OUT_CREATED_AT),
@@ -2105,6 +2205,48 @@ def _model_deployment_metadata(
     ):
         result[OUT_BASE_URL] = base_url
     return result
+
+
+def _deployment_replica_fields(record: Mapping[str, Any]) -> dict[str, Any]:
+    """The replica fields a deployment record has, renamed for the output.
+
+    A record has them only where the account has deployment scaling. ``ready_replicas``
+    can be ``None`` (unknown), and each entry of ``replicas`` has a ``pod_status`` and a
+    ``last_ready_at`` that's ``None`` for a replica that was never ready.
+
+    Returns:
+        ``desired_replicas``, ``ready_replicas``, and ``replica_details``, each only when
+        the record has it.
+
+    Raises:
+        ValueError: If a field the record has isn't of its type.
+    """
+    fields: dict[str, Any] = {}
+    if WIRE_DESIRED_REPLICAS in record:
+        fields[OUT_DESIRED_REPLICAS] = _deployment_int(
+            record[WIRE_DESIRED_REPLICAS], location=WIRE_DESIRED_REPLICAS
+        )
+    if WIRE_READY_REPLICAS in record:
+        ready = record[WIRE_READY_REPLICAS]
+        if ready is not None and (
+            isinstance(ready, bool) or not isinstance(ready, int) or ready < 0
+        ):
+            raise ValueError(
+                f"invalid marked deployment: {WIRE_READY_REPLICAS} must be a whole number or null"
+            )
+        fields[OUT_READY_REPLICAS] = ready
+    if WIRE_REPLICAS in record:
+        entries = record[WIRE_REPLICAS]
+        if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+            raise ValueError(f"invalid marked deployment: {WIRE_REPLICAS} must be a list of objects")
+        fields[OUT_REPLICA_DETAILS] = [
+            {
+                key: entry.get(key)
+                for key in (WIRE_REPLICA_POD_STATUS, WIRE_REPLICA_LAST_READY_AT)
+            }
+            for entry in entries
+        ]
+    return fields
 
 
 def _model_deployment_status_filter(
@@ -2216,6 +2358,9 @@ def _model_deployment_description(
             OUT_STATUS_REASON,
             OUT_STATUS_DETAILS,
             OUT_FAILURE,
+            OUT_DESIRED_REPLICAS,
+            OUT_READY_REPLICAS,
+            OUT_REPLICA_DETAILS,
             OUT_BASE_URL,
             OUT_MODEL,
             OUT_NOTE,
@@ -5158,6 +5303,10 @@ class CortexTrainingClient:
         if not isinstance(record, dict):
             raise ValueError("invalid deployment record: expected an object")
         deployment_id = record.get("model_id")
+        if deployment_id is None and isinstance(record.get(JOB_FIELD_JOB_ID), str):
+            # Where the account has deployment scaling, a named deployment's record has
+            # no model_id; its ID is still sf-ct-<job_id>.
+            deployment_id = MODEL_DEPLOYMENT_ID_PREFIX + record[JOB_FIELD_JOB_ID]
         _job_id_from_deployment_id(deployment_id)
         metadata = _model_deployment_metadata(
             record,
@@ -5230,11 +5379,11 @@ class CortexTrainingClient:
         if records is not None:
             deployments = []
             for record in records:
-                if isinstance(record, dict) and _model_deployment_sub_job(record) is None:
+                if isinstance(record, dict) and _deployment_sub_job(record) is None:
                     logger.warning(
                         "skipping deployment %r: this cortex-training version can't read its "
                         "configuration; upgrade cortex-training to list it",
-                        record.get("model_id"),
+                        record.get("model_id") or record.get(OUT_NAME),
                     )
                     continue
                 deployments.append(self._deployment_record_metadata(record))
@@ -5500,6 +5649,42 @@ class CortexTrainingClient:
                 raise
             raise self._deployment_not_found(deployment_id, not_found) from exc
         return {OUT_DEPLOYMENT: deployment_id, OUT_DROPPED: True}
+
+    @_model_deployment_named_operation
+    def scale_model_deployment(self, deployment_id: str, replicas: int) -> dict[str, Any]:
+        """Set the number of replicas a running PRODUCTION deployment serves with.
+
+        The call returns once the service accepts the new count. Replicas then start or
+        stop, and `get_model_deployment` shows status `SCALING` until they're done, with
+        the new count as `desired_replicas`. Sending the same count again is safe. The
+        service refuses a deployment that isn't running, can't scale, or would need more
+        GPUs than the account can use, and nothing changes. Scaling needs access to the
+        deployment's job and the ALTER privilege on its MODEL DEPLOYMENT, and deployment
+        scaling must be enabled for the account.
+
+        Args:
+            deployment_id: An `sf-ct-<UUID>` deployment ID or a PRODUCTION deployment name.
+            replicas: The number of replicas to serve with, at least 1.
+
+        Returns:
+            A dictionary with the `deployment` ID or name as given and `desired_replicas`,
+                the new count.
+
+        Raises:
+            ValueError: If `replicas` isn't a whole number of at least 1, or `deployment_id`
+                isn't a PRODUCTION name or an `sf-ct-<UUID>` ID with a lowercase UUID.
+            RuntimeError: If the service refuses the scale or the request fails. The message
+                keeps the service's error code and message, which say why.
+        """
+        if isinstance(replicas, bool) or not isinstance(replicas, int) or replicas < 1:
+            raise ValueError(f"replicas must be a whole number of at least 1, got {replicas!r}")
+        self._send(
+            "POST",
+            f"{self._prefix}/deployments/{quote(deployment_id, safe='$')}:scale",
+            json={WIRE_TARGET_REPLICAS: replicas},
+            retry_on=_is_transient_scale_error,
+        )
+        return {OUT_DEPLOYMENT: deployment_id, OUT_DESIRED_REPLICAS: replicas}
 
     def iter_jobs(
         self,

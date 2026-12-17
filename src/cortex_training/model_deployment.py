@@ -104,6 +104,23 @@ WIRE_PIPELINE_PARALLEL_SIZE = "pipeline_parallel_size"
 WIRE_MAX_MODEL_LEN = "max_model_len"
 # Not supported for deployments yet: it would set environment variables on the GPU workers.
 VLLM_CONFIG_EXTRA_ENV = "extra_env"
+# Keys of the inference_deployment sub-job the server stores for a deployment on
+# a backend that keeps the request's settings: the class and replica count
+# under deployment_config.system, and the request's inference settings under
+# deployment_config.inference.
+WIRE_JOB_TYPE_INFERENCE_DEPLOYMENT = "inference_deployment"
+WIRE_DEPLOYMENT_CONFIG = "deployment_config"
+WIRE_DEPLOYMENT_CONFIG_SYSTEM = "system"
+WIRE_DEPLOYMENT_CONFIG_INFERENCE = "inference"
+WIRE_MIN_REPLICAS = "min_replicas"
+# Read-only replica fields of a deployment record, where the account has
+# deployment scaling, and the body of a scale request.
+WIRE_DESIRED_REPLICAS = "desired_replicas"
+WIRE_READY_REPLICAS = "ready_replicas"
+WIRE_REPLICAS = "replicas"
+WIRE_REPLICA_POD_STATUS = "pod_status"
+WIRE_REPLICA_LAST_READY_AT = "last_ready_at"
+WIRE_TARGET_REPLICAS = "target_replicas"
 WIRE_SOURCE_CHECKPOINT_INFO = "source_checkpoint_info"
 WIRE_SOURCE_JOB_ID = "source_job_id"
 # Set by the server on a deployment that serves a registered Model Registry
@@ -127,10 +144,19 @@ DEPLOYMENT_STATUS_DROPPING = "DROPPING"
 DEPLOYMENT_STATUS_DROPPED = "DROPPED"
 DEPLOYMENT_STATUS_TERMINATED = "TERMINATED"
 DEPLOYMENT_STATUS_UNKNOWN = "UNKNOWN"
+# Shown, where the account has deployment scaling, as the status of a running
+# deployment: its replicas are starting, starting or stopping to reach the
+# desired count, or fewer are ready than it should have.
+DEPLOYMENT_STATUS_PROVISIONING = "PROVISIONING"
+DEPLOYMENT_STATUS_SCALING = "SCALING"
+DEPLOYMENT_STATUS_DEGRADED = "DEGRADED"
 DEPLOYMENT_STATUSES = (
     DEPLOYMENT_STATUS_PENDING,
     DEPLOYMENT_STATUS_INITIALIZING,
+    DEPLOYMENT_STATUS_PROVISIONING,
     DEPLOYMENT_STATUS_READY,
+    DEPLOYMENT_STATUS_SCALING,
+    DEPLOYMENT_STATUS_DEGRADED,
     DEPLOYMENT_STATUS_FAILED,
     DEPLOYMENT_STATUS_DROPPING,
     DEPLOYMENT_STATUS_DROPPED,
@@ -174,6 +200,12 @@ OUT_STATUS_REASON = "status_reason"
 OUT_STATUS_DETAILS = "status_details"
 OUT_MODEL_SOURCE = "model_source"
 OUT_REPLICAS = "replicas"
+# Where the account has deployment scaling: the replica count the deployment is
+# set to, the count ready to serve (None when unknown), and one entry per
+# replica with its pod_status and last_ready_at.
+OUT_DESIRED_REPLICAS = "desired_replicas"
+OUT_READY_REPLICAS = "ready_replicas"
+OUT_REPLICA_DETAILS = "replica_details"
 OUT_CREATED_AT = "created_at"
 OUT_OWNER_ROLE = "owner_role"
 OUT_CREATOR = "creator"

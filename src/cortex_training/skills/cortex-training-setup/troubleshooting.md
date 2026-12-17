@@ -37,6 +37,9 @@ includes the name and the full model name to send in a chat request.
 
 The service still requires job access to drop by ID. When an owner lacks job
 access, use `cortex-training model-deployment drop SUPPORT_BOT`. Don't grant
-job access just to read or drop an existing named deployment. If deployment
+job access just to read or drop an existing named deployment.
+`cortex-training model-deployment scale SUPPORT_BOT --replicas 3` also needs
+job access, plus the ALTER privilege on the MODEL DEPLOYMENT; its error line
+ends with the service's reason, such as "Scaling needs the ALTER privilege". If deployment
 reads are disabled, the client falls back to visible jobs for list and ID
 reads; name reads keep the service's feature-disabled error.

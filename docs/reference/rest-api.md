@@ -388,6 +388,7 @@ privilege on the database and on the schema in the request path, for example
 | Capacity ([5.5](#55-capacity---get-capacity)) | None beyond the database and schema. The per-submitter breakdown counts only jobs the role can list. |
 | List models ([5.4](#54-list-models---get-apiv2cortex-trainingmodels)) | None. |
 | Chat completions on a deployment ([14](#14-model-deployments)) | The deployment's owner role. |
+| Scale a deployment ([14.9](#149-scaling)) | The backing job's owner role, by ID or by name. For a `PRODUCTION` deployment, also `ALTER` on its MODEL DEPLOYMENT. |
 
 The owner role counts when it is the session's primary role, an active
 secondary role, or inherited by one of them. A job belongs to the role that
@@ -4044,8 +4045,10 @@ result = client.poll_request(job_id, request_id)
 
 A model deployment is an OpenAI-compatible endpoint. It is backed by an
 ordinary job ([section 5](#5-control-plane-endpoints)) with exactly one
-`sampling` sub-job whose `inference_config.deployment_class` is `"EVALUATION"`
-or `"PRODUCTION"`. The `CortexTrainingClient.*_model_deployment*` methods and
+sub-job: a `sampling` sub-job whose `inference_config.deployment_class` is
+`"EVALUATION"` or `"PRODUCTION"`, or, on a backend that keeps the request's
+settings, an `inference_deployment` sub-job whose
+`deployment_config.system.deployment_class` is. The `CortexTrainingClient.*_model_deployment*` methods and
 the `cortex-training model-deployment` CLI create, read, and drop it through the
 deployments route, `<prefix>/deployments`, and never show the backing job or
 sub-job IDs.
@@ -4238,6 +4241,13 @@ Deployment statuses are derived from the job status
 | `terminated` | `TERMINATED` |
 | anything else | the job status upper-cased (e.g. `UNKNOWN`) |
 
+Where deployment scaling is enabled for the account, a deployment record has
+one `status`. While the job is running, it is the deployment's phase when the
+service knows it, and is shown as it is: `PENDING`, `PROVISIONING` (replicas
+are starting), `READY`, `SCALING` (replicas are starting or stopping to reach
+`desired_replicas`), `DEGRADED` (fewer replicas are ready than it should have),
+or `FAILED`. Otherwise it is the job status, read as in the table above.
+
 `wait_for_model_deployment` returns on `READY`. It raises
 `ModelDeploymentWaitError` on `FAILED` or `TERMINATED` (naming the failure
 code and pointing to `download-log`) or `DROPPED`, and
@@ -4288,7 +4298,33 @@ filters locally; the service's status parameter instead names job states.
 `wait_for_model_deployment` read `GET /deployments/{id_or_name}`. The reference
 can be an `sf-ct-<UUID>` ID or a PRODUCTION name such as `SUPPORT_BOT`.
 Deployment responses contain job-shaped fields plus `model_id` (the public
-deployment ID), `class`, and the stored `name` when present. These reads and
+deployment ID), `class`, and the stored `name` when present.
+
+Where deployment scaling is enabled for the account, a deployment response
+has another shape: no `sub_jobs` list, the one sub-job's fields at the top
+level, one `status` ([section 14.3](#143-statuses)), and the replica fields
+below. A deployment with a `name` has no `model_id` there; the client then
+builds the deployment ID from `job_id`. The client reads both shapes, and adds
+the replica fields to its metadata only when the response has them:
+
+| Response field | Metadata key | Meaning |
+|---|---|---|
+| `desired_replicas` | `desired_replicas` | The number of replicas the deployment is set to serve with |
+| `ready_replicas` | `ready_replicas` | The number of replicas ready to serve, or `null` when unknown |
+| `replicas` | `replica_details` | One entry per replica: `pod_status` (for example `Running`, `ContainerCreating`, or `CrashLoopBackOff`) and `last_ready_at`, an RFC 3339 time or `null` for a replica that was never ready |
+
+The metadata's `replicas` key stays the replica count, so the list is
+`replica_details`. `describe` shows these keys at the top level, beside
+`status`, and `list` adds them to each row that has them. For example:
+
+```json
+{"deployment": "sf-ct-<UUID>", "status": "SCALING", "class": "PRODUCTION",
+ "name": "SUPPORT_BOT", "model": "DB.SCHEMA.SUPPORT_BOT",
+ "desired_replicas": 3, "ready_replicas": 2,
+ "replica_details": [{"pod_status": "Running", "last_ready_at": "2026-12-09T22:45:00Z"},
+                     {"pod_status": "Running", "last_ready_at": "2026-12-09T22:45:00Z"},
+                     {"pod_status": "ContainerCreating", "last_ready_at": null}]}
+``` These reads and
 the list use visibility of the MODEL DEPLOYMENT for PRODUCTION, so a role
 doesn't also need access to the backing job. A name-based wait keeps the
 first returned ID for later polls, even if the name is reused.
@@ -4303,7 +4339,10 @@ than hidden by a fallback.
 The client reports what the server stored and does not re-check admission rules,
 so a deployment using a model or GPU shape this client does not know about is
 still listed. Each replica uses `tensor_parallel_size * pipeline_parallel_size`
-GPUs, where an unset or null size is 1, as the service runs it. A record that an
+GPUs, where an unset or null size is 1, as the service runs it. An
+`inference_deployment` sub-job keeps its replica count in
+`deployment_config.system.min_replicas`, and `max_seq_len` and `vllm_config`
+in `deployment_config.inference`; it stores no GPU total. A record that an
 older client made for a PRODUCTION deployment or a registered version stores no
 `vllm_config`; it is still read from its totals, as `n_gpus / num_replicas`.
 The shape fields are rejected only if they are malformed: a count or size that isn't a
@@ -4313,11 +4352,14 @@ that don't fill `n_gpus` across `num_replicas` (for a record with no
 stored `max_model_len` that differs from `max_seq_len`. `list_model_deployments` leaves out, with a
 warning, a record whose sub-job isn't a deployment configuration this client
 reads (a single `SAMPLING` sub-job whose `inference_config.deployment_class` is
-`EVALUATION` or `PRODUCTION`), so one such record doesn't fail the whole list. Reading that record by ID still
+`EVALUATION` or `PRODUCTION`, or a single `INFERENCE_DEPLOYMENT` sub-job whose
+`deployment_config.system.deployment_class` is), so one such record doesn't
+fail the whole list. Reading that record by ID still
 raises "not a model deployment".
 
 `list --status STATUS` (repeatable, case-insensitive) keeps only deployments in
-the given statuses; an unknown status is rejected.
+the given statuses ([section 14.3](#143-statuses)); an unknown status is
+rejected.
 
 `describe` groups the deployment's configuration under `spec` for readability,
 in the same `deployment` / `source` / `inference` shape. It is a read view, not
@@ -4472,6 +4514,41 @@ is not JSON, or a stream that ends without `[DONE]` as a failed call.
 owns in the schema, but see [section 15](#15-known-limitations), item 6.
 
 ---
+
+### 14.9 Scaling
+
+`scale_model_deployment` (CLI: `model-deployment scale DEPLOYMENT --replicas N`)
+sets the number of replicas a running `PRODUCTION` deployment serves with. It
+sends `POST /deployments/{id_or_name}:scale`, where the reference is an
+`sf-ct-<UUID>` ID or a `PRODUCTION` name as for `DELETE`, with the body:
+
+```json
+{"target_replicas": 3}
+```
+
+`replicas` must be a whole number of at least 1; anything else is rejected
+before a request is sent. The service answers HTTP 202 with no body once it
+has saved the new count, and the client returns
+`{"deployment": <ID or name as given>, "desired_replicas": <N>}`. Replicas then
+start or stop: `get_model_deployment` shows `status` `SCALING` until they're
+done, and `desired_replicas` as the new count. Sending the same count again is
+safe.
+
+| Answer | When | Retried |
+|---|---|---|
+| 400 | The body is missing, or `target_replicas` is below 1 | No |
+| 403, code `517600` | The deployments API or deployment scaling isn't enabled for the account | No |
+| 403 | The role can see the deployment's MODEL DEPLOYMENT but lacks `ALTER` on it | No |
+| 404 | No such deployment in the schema, or the role can't see it | Only without the job-not-found code `517601` |
+| 409 | The deployment isn't running, isn't a `PRODUCTION` deployment that can scale, would need more GPUs than the account can use, or can never fit. Nothing changes | No |
+| 503 | The service got no answer in time. Nothing is saved | Yes ([section 3.5](#35-retries)) |
+
+Every error is shown as in [section 14.7](#147-errors), with the service's
+code and message, which say why. For example:
+
+```text
+model deployment SUPPORT_BOT request failed with HTTP 409 (517604): Cortex training scaleDeployment failed: <reason>
+```
 
 ## 15. Known limitations
 

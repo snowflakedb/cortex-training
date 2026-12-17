@@ -302,6 +302,18 @@ cortex-training model-deployment drop SUPPORT_BOT
 Only a role that owns the deployment can drop it. A registered model that a
 deployment still serves can't be dropped: drop the deployment first.
 
+To change how many replicas a running `PRODUCTION` deployment serves with, on
+an account with deployment scaling:
+
+```bash
+cortex-training model-deployment scale SUPPORT_BOT --replicas 3
+```
+
+`describe` then shows status `SCALING`, with `desired_replicas`,
+`ready_replicas`, and each replica's `pod_status`, until the new count is
+ready. Scaling needs access to the deployment's job and the `ALTER` privilege
+on the deployment.
+
 ## 7. Tune the engine
 
 `inference.vllm_config` sets engine options, for either class. For example,

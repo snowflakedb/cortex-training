@@ -169,6 +169,7 @@ cortex-training model-deployment download-log sf-ct-DEPLOYMENT_UUID --output-dir
 cortex-training model-deployment download-metrics sf-ct-DEPLOYMENT_UUID --output-dir ./metrics
 cortex-training model-deployment drop sf-ct-DEPLOYMENT_UUID
 cortex-training model-deployment drop SUPPORT_BOT
+cortex-training model-deployment scale SUPPORT_BOT --replicas 3
 ```
 
 ### [Registered Models](#registered-models)
@@ -1243,8 +1244,9 @@ show only deployments whose jobs the role can see. A deployment this client
 version can't read is left out, with a warning on stderr; upgrade
 cortex-training to list it.
 
-`--status` (repeatable, case-insensitive) keeps only `PENDING`, `INITIALIZING`, `READY`,
-`FAILED`, `DROPPING`, `DROPPED`, `TERMINATED`, or `UNKNOWN` deployments:
+`--status` (repeatable, case-insensitive) keeps only `PENDING`, `INITIALIZING`,
+`PROVISIONING`, `READY`, `SCALING`, `DEGRADED`, `FAILED`, `DROPPING`, `DROPPED`,
+`TERMINATED`, or `UNKNOWN` deployments:
 
 ```json
 {
@@ -1257,7 +1259,12 @@ cortex-training to list it.
 `describe` shows one deployment in full: its status (with `status_reason` and
 `status_details`, or `failure`, when present), `base_url` while it can serve,
 the `database` and `schema` it lives in, `created_at`, `creator`,
-`owner_role`, and its configuration grouped under `spec`. `spec` is a read view that may gain
+`owner_role`, and its configuration grouped under `spec`. Where deployment
+scaling is enabled for the account, `describe` and each `list` row also show
+`desired_replicas`, `ready_replicas` (`null` when unknown), and
+`replica_details`, one `{"pod_status", "last_ready_at"}` entry per replica
+([REST API reference section 14.4](rest-api.md#144-reading-deployments)).
+`spec` is a read view that may gain
 read-only fields, so don't rely on feeding it back to `create`. A `gpu_type`
 of `null` means the server did not report the hardware. `spec.source` reads
 back as `base_model`, `checkpoint`, or `registry_model` (with the base model,
@@ -1301,6 +1308,26 @@ no GPUs, so `drop` prints `"dropped": false` with their `status` and still
 exits `0`. A PRODUCTION
 deployment's record is deleted even after the deployment has failed or ended,
 so its name becomes available again.
+
+`scale` sets the number of replicas a running `PRODUCTION` deployment serves
+with. It takes the deployment's ID or name, and `--replicas N` (at least 1):
+
+```bash
+cortex-training model-deployment scale SUPPORT_BOT --replicas 3
+```
+
+```json
+{"deployment": "SUPPORT_BOT", "desired_replicas": 3}
+```
+
+Replicas then start or stop, and `describe` shows status `SCALING` until
+they're done. Sending the same count again is safe. Scaling needs access to
+the deployment's job, the `ALTER` privilege on its MODEL DEPLOYMENT, and
+deployment scaling enabled for the account. When the service refuses, for example
+because the deployment isn't running or would need more GPUs than the
+account can use, `scale` prints the service's code and message on stderr,
+changes nothing, and exits `1`
+([REST API reference section 14.9](rest-api.md#149-scaling)).
 
 #### Calling A Deployment
 
