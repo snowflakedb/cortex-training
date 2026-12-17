@@ -13,7 +13,8 @@ model-catalog/
 │   ├── model.json                 # model ID, license, architecture, validation dates
 │   ├── standard/<hw>-<kind>-<mode>.json   # the model's smaller max_seq_len tier
 │   └── long/<hw>-<kind>-<mode>.json       # the model's larger max_seq_len tier
-├── rl-pairings.json               # pairings the lifecycle sweep runs (see RL pairings)
+├── rl-pairings.json               # pairings the lifecycle sweep runs on H200 (see RL pairings)
+├── rl-pairings-b300.json          # pairings it runs on B300
 ├── schema.json                    # schema for model.json
 ├── validate_catalog.py
 └── smoke_test_catalog.py
@@ -117,10 +118,13 @@ context-length claim takes the full-context flags:
 
 ## RL pairings
 
-`rl-pairings.json` lists the RL pairings the lifecycle sweep runs, as
-`MODEL--CONTEXT--MODE` IDs such as `qwen3.6-35b-a3b--standard--lora`. Each ID uses
+`rl-pairings.json` lists the RL pairings the lifecycle sweep runs on H200, and
+`rl-pairings-<hw>.json` the ones it runs on another GPU type (`rl-pairings-b300.json` for B300),
+as `MODEL--CONTEXT--MODE` IDs such as `qwen3.6-35b-a3b--standard--lora`. Each ID uses
 `models/MODEL/CONTEXT/<hw>-training-MODE.json` and the matching inference file, where `<hw>`
-is the file's `hardware` in lowercase. A model is swept only once its pairings are listed here.
+is the list's `hardware` in lowercase. A model is swept on a GPU type only once its pairings
+are listed in that type's list. The B300 list holds the H200 pairings that also have B300
+training and inference files, so a pairing joins it when both of its B300 files land.
 
 The sweep runs each pairing through one RL job lifecycle: create the job, sample, train two
 steps, sync weights, train two more, save resumable and weights-only checkpoints, cancel,
