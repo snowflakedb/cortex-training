@@ -4,17 +4,24 @@ from __future__ import annotations
 
 import io
 import json
+from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 import requests
+from snowflake.connector.errors import ProgrammingError
 
 import cortex_training.cli.commands as cli
 import cortex_training.client.core as core_module
 from cortex_training import model_registry as registry
 from cortex_training.client import CortexTrainingClient
+from cortex_training.client.auth import SnowflakeProfileAuth
+from tests.test_snowflake_auth import FakeConnection as ProfileConnection
+from tests.test_snowflake_auth import FakeCursor as ProfileCursor
 
 JOB_ID = "12345678-1234-4234-8234-123456789abc"
 OPERATION = "01c88339-0186-e087-0001-492a11f8505a"
@@ -405,7 +412,7 @@ def test_list_shows_kind_base_model_and_source_and_filters():
             "SHOW MODELS": sql_result(
                 ["name", "model_type"], [["M", "CORTEX_TRAINING"], ["OTHER", "USER_MODEL"]]
             ),
-            "SHOW VERSIONS IN MODEL M": versions_result(
+            "SHOW VERSIONS IN MODEL DB.SCH.M": versions_result(
                 [
                     ["V1", "1795121757.934", None, metadata()],
                     ["V2", "1795121757.934", "lora", metadata(checkpoint="cp-2")],
@@ -701,6 +708,162 @@ def test_find_registered_version_matches_job_and_checkpoint():
     assert instance.find_registered_version("JOB_X", JOB_ID, "cp-1", version="V1") is None  # V1 is cp-0's
 
 
+# ---------------------------------------------------------------- profile clients
+
+
+class SessionCursor:
+    """A Connector cursor that answers by statement prefix and records what it ran."""
+
+    def __init__(self, answers):
+        self.answers = answers
+        self.statements = []
+        self.timeouts = []
+        self.description = None
+
+    def execute(self, statement, timeout=None):
+        self.statements.append(statement)
+        self.timeouts.append(timeout)
+        for prefix, answer in self.answers.items():
+            if statement.startswith(prefix):
+                if isinstance(answer, Exception):
+                    raise answer
+                columns, self.rows = answer
+                self.description = [(column, None) for column in columns]
+                return self
+        raise AssertionError(f"unexpected statement {statement}")
+
+    def fetchall(self):
+        return self.rows
+
+    def close(self):
+        pass
+
+
+def profile_client(*cursors):
+    """A client signed in with a profile; each sign-in's session uses the next cursor.
+
+    The SQL API rejects its session token, as Snowflake does.
+    """
+    sessions = [ProfileConnection(cursor=cursor) for cursor in cursors]
+    instance = client()
+    instance._session = MagicMock()
+    instance._session.post.return_value = refusal("390146", "Bearer token is missing in the authorization header")
+    instance._auth_provider = SnowflakeProfileAuth("training-profile", connect_factory=lambda **_: sessions.pop(0))
+    return instance
+
+
+PACIFIC = timezone(timedelta(hours=-8))
+
+
+def test_profile_clients_list_versions_on_their_connector_session():
+    cursor = SessionCursor(
+        {
+            "SHOW MODELS": (["NAME", "MODEL_TYPE"], [("M", "CORTEX_TRAINING")]),
+            "SHOW VERSIONS": (
+                ["NAME", "CREATED_ON", "COMMENT", "METADATA"],
+                [("V1", datetime(2026, 11, 19, 12, 55, 57, 934000, tzinfo=PACIFIC), None, metadata())],
+            ),
+        }
+    )
+    instance = profile_client(cursor)
+    instance._open_experiment_artifact_connection = lambda: SpecConnection({"V1": FULL_SPEC_YAML})
+
+    rows = instance.list_registered_versions()
+
+    # The session's current schema may not be the client's, so the statements name it.
+    assert cursor.statements == ["SHOW MODELS IN SCHEMA DB.SCH", "SHOW VERSIONS IN MODEL DB.SCH.M"]
+    assert cursor.timeouts == [1, 1]  # poll_timeout, 0.05 s, in the Connector's whole seconds
+    # The Connector reads created_on as a datetime; it is shown as the SQL API's is.
+    assert rows[0]["created_on"] == "2026-11-19T20:55:57.934+00:00"
+    assert (rows[0]["version"], rows[0]["source_checkpoint"]) == ("V1", "cp-1")
+    instance._session.post.assert_not_called()
+
+
+def test_profile_clients_drop_on_their_connector_session():
+    cursor = SessionCursor(
+        {
+            "SHOW MODELS": (["name", "model_type"], [("M", "CORTEX_TRAINING")]),
+            "SHOW MODEL DEPLOYMENTS": (["name", "status", "model", "version"], []),
+            "ALTER MODEL": (["status"], [("ok",)]),
+        }
+    )
+    instance = profile_client(cursor)
+
+    assert instance.drop_registered_model("M", "V1")["dropped"] is True
+    assert cursor.statements[-1] == "ALTER MODEL DB.SCH.M DROP VERSION V1"
+    instance._session.post.assert_not_called()
+
+
+def test_profile_clients_get_snowflakes_in_use_refusal_as_a_warning():
+    instance = profile_client(
+        SessionCursor(
+            {
+                "SHOW MODELS": (["name", "model_type"], [("M", "CORTEX_TRAINING")]),
+                "ALTER MODEL": ProgrammingError("Model is being used by MODEL DEPLOYMENT", errno=402156),
+            }
+        )
+    )
+
+    result = instance.drop_registered_model("M", "V1", force=True)
+
+    assert result["dropped"] is False
+    assert "drop those deployments first" in result["warning"]
+
+
+def test_profile_clients_find_versions_on_their_connector_session():
+    instance = profile_client(
+        SessionCursor({"SHOW VERSIONS IN MODEL DB.SCH.JOB_X": (["name", "metadata"], [("CP_1", metadata())])})
+    )
+
+    assert instance.find_registered_version("JOB_X", JOB_ID, "cp-1") == "CP_1"
+    instance._session.post.assert_not_called()
+
+
+def test_profile_clients_read_the_gateway_on_their_connector_session():
+    instance = profile_client(
+        SessionCursor({"SHOW AI GATEWAYS": (["name", "base_url"], [("SNOWFLAKE", "https://gw.example")])})
+    )
+
+    assert instance._ai_gateway_base_url("SNOWFLAKE") == "https://gw.example"
+    instance._session.post.assert_not_called()
+
+
+def test_profile_clients_cancel_on_their_connector_session():
+    cursor = SessionCursor({"SELECT SYSTEM$CANCEL_QUERY": (["status"], [("query cancelled",)])})
+    instance = profile_client(cursor)
+    instance._open_experiment_artifact_connection = lambda: FakeConnection(["ABORTED"], error="000604: canceled")
+
+    assert instance.cancel_registration(OPERATION)["status"] == "CANCELLED"
+    assert cursor.statements == [f"SELECT SYSTEM$CANCEL_QUERY('{OPERATION}')"]
+    instance._session.post.assert_not_called()
+
+
+def test_profile_clients_raise_other_drop_refusals():
+    """Only 402156 means a deployment holds the model; any other refusal is the caller's to see."""
+    instance = profile_client(
+        SessionCursor(
+            {
+                "SHOW MODELS": (["name", "model_type"], [("M", "CORTEX_TRAINING")]),
+                "ALTER MODEL": ProgrammingError("Cannot drop the only version of a model", errno=92958),
+            }
+        )
+    )
+
+    with pytest.raises(ProgrammingError, match="only version"):
+        instance.drop_registered_model("M", "V1", force=True)
+
+
+def test_an_expired_profile_session_signs_in_again_and_reruns_the_statement():
+    expired = ProfileCursor(error=ProgrammingError("Authentication token has expired.", errno=390114))
+    cursor = SessionCursor({"SHOW VERSIONS": (["name", "metadata"], [("CP_1", metadata())])})
+    instance = profile_client(expired, cursor)
+    first_session = instance._auth_provider._connection
+
+    assert instance.find_registered_version("JOB_X", JOB_ID, "cp-1") == "CP_1"
+    assert cursor.statements == ["SHOW VERSIONS IN MODEL DB.SCH.JOB_X"]
+    assert first_session.close_count == 1
+
+
 # ---------------------------------------------------------------- CLI
 
 
@@ -871,7 +1034,7 @@ def test_list_quotes_a_mixed_case_model_in_the_spec_path():
     instance._session, _ = sql_router(
         {
             "SHOW MODELS": sql_result(["name", "model_type"], [["My_Model", "CORTEX_TRAINING"]]),
-            'SHOW VERSIONS IN MODEL "My_Model"': versions_result([["v1", "x", None, metadata()]]),
+            'SHOW VERSIONS IN MODEL DB.SCH."My_Model"': versions_result([["v1", "x", None, metadata()]]),
         }
     )
     connection = SpecConnection({"v1": FULL_SPEC_YAML})
@@ -888,7 +1051,7 @@ def test_list_keeps_going_when_one_spec_cannot_be_read():
     instance._session, _ = sql_router(
         {
             "SHOW MODELS": sql_result(["name", "model_type"], [["M", "CORTEX_TRAINING"]]),
-            "SHOW VERSIONS IN MODEL M": versions_result([["V1", "x", None, metadata()], ["V2", "x", None, metadata()]]),
+            "SHOW VERSIONS IN MODEL DB.SCH.M": versions_result([["V1", "x", None, metadata()], ["V2", "x", None, metadata()]]),
         }
     )
     connection = SpecConnection({"V2": FULL_SPEC_YAML})  # V1 has no spec: GET raises KeyError
@@ -907,7 +1070,7 @@ def test_a_missing_spec_is_reported_as_unreadable():
     instance._session, _ = sql_router(
         {
             "SHOW MODELS": sql_result(["name", "model_type"], [["M", "CORTEX_TRAINING"]]),
-            "SHOW VERSIONS IN MODEL M": versions_result([["V1", "x", None, metadata()]]),
+            "SHOW VERSIONS IN MODEL DB.SCH.M": versions_result([["V1", "x", None, metadata()]]),
         }
     )
     connection = SpecConnection({"V1": None})  # the GET writes no file
@@ -924,7 +1087,7 @@ def test_a_kind_filter_keeps_a_version_whose_spec_cannot_be_read():
     instance._session, _ = sql_router(
         {
             "SHOW MODELS": sql_result(["name", "model_type"], [["M", "CORTEX_TRAINING"]]),
-            "SHOW VERSIONS IN MODEL M": versions_result([["V1", "x", None, metadata()], ["V2", "x", None, metadata()]]),
+            "SHOW VERSIONS IN MODEL DB.SCH.M": versions_result([["V1", "x", None, metadata()], ["V2", "x", None, metadata()]]),
         }
     )
     connection = SpecConnection({"V2": FULL_SPEC_YAML})  # V1 has no spec: GET raises KeyError

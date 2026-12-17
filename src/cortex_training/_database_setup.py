@@ -66,7 +66,7 @@ def run_statement(client: Any, statement: str) -> list[dict[str, Any]]:
     """
     auth = client._auth_provider
     if auth is not None:
-        return _run_on_session(auth, statement)
+        return run_on_session(auth, statement)
     resp = client._send(
         "POST",
         f"{client.base_url}/api/v2/statements",
@@ -85,13 +85,18 @@ def run_statement(client: Any, statement: str) -> list[dict[str, Any]]:
     return [dict(zip(columns, row)) for row in data]
 
 
-def _run_on_session(auth: Any, statement: str) -> list[dict[str, Any]]:
+def run_on_session(auth: Any, statement: str, *, timeout: int = 60) -> list[dict[str, Any]]:
+    """Run one SQL statement on ``auth``'s Connector session; return rows as in run_statement.
+
+    The Connector cancels a statement still running after ``timeout`` seconds and
+    raises its error 000604.
+    """
     auth._ensure_process()
     with auth._lock:
         auth._require_open()
         cursor = auth._connection.cursor()
         try:
-            cursor.execute(statement, timeout=60)
+            cursor.execute(statement, timeout=timeout)
             columns = [column[0].lower() for column in cursor.description or ()]
             return [dict(zip(columns, row)) for row in cursor.fetchall()]
         finally:

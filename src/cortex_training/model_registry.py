@@ -180,9 +180,11 @@ def error_code(exc: BaseException) -> str | None:
 def readable_time(raw: Any) -> Any:
     """A SQL API timestamp (seconds since 1970, maybe followed by a zone offset) as ISO 8601 UTC.
 
-    ``"1795121757.934"`` becomes ``"2026-11-19T20:55:57.934+00:00"``. Anything else is
-    returned as it is.
+    ``"1795121757.934"`` becomes ``"2026-11-19T20:55:57.934+00:00"``, as does the datetime
+    the Connector reads. Anything else is returned as it is.
     """
+    if isinstance(raw, datetime):
+        return raw.astimezone(timezone.utc).isoformat(timespec="milliseconds")
     try:
         seconds = float(str(raw).split()[0])
     except (IndexError, ValueError):

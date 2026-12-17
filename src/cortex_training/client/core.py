@@ -94,6 +94,7 @@ from tenacity import wait_exponential_jitter
 from urllib3.exceptions import NewConnectionError
 
 from cortex_training import _artifact_download
+from cortex_training import _database_setup
 from cortex_training import _training_log
 from cortex_training import wire
 from cortex_training._artifact_download import DownloadCancelled
@@ -4390,6 +4391,8 @@ class CortexTrainingClient:
                 gateway is given for an EVALUATION deployment, or the gateway is not
                 visible to the current role.
             RuntimeError: If deployment creation fails.
+            HTTPError: With a PAT, if gateway is given and SHOW AI GATEWAYS fails.
+            snowflake.connector.errors.Error: The same, with a connection profile.
         """  # noqa: DOC501 - raised through _sanitized_model_deployment_request_error, which returns it
         raw_spec = (
             spec.to_public_spec()
@@ -4669,22 +4672,34 @@ class CortexTrainingClient:
 
         Raises:
             TimeoutError: If the timeout expires before the final status.
+            HTTPError: With a PAT, if Snowflake refuses the cancel.
+            snowflake.connector.errors.Error: The same, with a connection profile.
         """
         _require_query_id(operation)
-        self._send(
-            "POST",
-            f"{self.base_url}/api/v2/statements/{operation}/cancel",
-            explain_database=False,
-        )
+        if self._auth_provider is not None:
+            self._sql_rows(f"SELECT SYSTEM$CANCEL_QUERY('{operation}')")
+        else:
+            self._send(
+                "POST",
+                f"{self.base_url}/api/v2/statements/{operation}/cancel",
+                explain_database=False,
+            )
         return self.wait_for_registration(operation, timeout=timeout)
 
     def _sql_rows(self, statement: str, *, retry_on=_is_transient) -> list[dict[str, Any]]:
-        """Run one SQL statement in this client's database and schema; return its rows.
+        """Run one SQL statement and return its rows.
 
+        A PAT client sends it to the SQL API in this client's database and schema.
         A statement still running when the SQL API answers comes back as 202 with
         its handle. Its status is then read until it ends, for up to poll_timeout,
         so an empty result always means a finished statement. A large result comes
         in pages (partitions), and every page is read.
+
+        A profile client runs it on its Connector session instead, since the SQL
+        API rejects its session token. That session may be in another database or
+        schema, so the statement should name them. The Connector stops a statement
+        still running after poll_timeout with its error 000604. An expired session
+        signs in again once and the statement is run again, as for API calls.
 
         Args:
             statement: The SQL statement.
@@ -4696,9 +4711,24 @@ class CortexTrainingClient:
             The statement's rows, as dictionaries keyed by lower-case column name.
 
         Raises:
-            TimeoutError: If the statement is still running after poll_timeout.
+            TimeoutError: With a PAT, if the statement is still running after poll_timeout.
             ValueError: If an answer has no valid statement handle where one is needed.
+            snowflake.connector.errors.Error: With a profile, if the statement fails.
         """
+        auth = self._auth_provider
+        if auth is not None:
+            from snowflake.connector.errors import Error as ConnectorError
+
+            timeout = math.ceil(self.poll_timeout)
+            token = auth.get_token()
+            try:
+                return _database_setup.run_on_session(auth, statement, timeout=timeout)
+            except ConnectorError as exc:
+                # Snowflake refused the statement before running it, so even a DROP is safe to rerun.
+                if _registry.error_code(exc) not in _errors.SESSION_EXPIRED_CODES:
+                    raise
+            auth.refresh(token)
+            return _database_setup.run_on_session(auth, statement, timeout=timeout)
         resp = self._send(
             "POST",
             f"{self.base_url}/api/v2/statements",
@@ -4778,13 +4808,18 @@ class CortexTrainingClient:
 
         Raises:
             ValueError: If kind is neither FULL nor LORA.
+            HTTPError: With a PAT, if Snowflake refuses a SHOW statement.
+            snowflake.connector.errors.Error: The same, with a connection profile.
         """
         wanted_kind = kind.upper() if kind else None
         if wanted_kind is not None and wanted_kind not in _registry.KINDS:
             raise ValueError(f"kind must be one of {', '.join(_registry.KINDS)}")
         models = [
             row
-            for row in self._sql_rows("SHOW MODELS IN SCHEMA")
+            for row in self._sql_rows(
+                f"SHOW MODELS IN SCHEMA {_registry.sql_name_part(self.database)}."
+                f"{_registry.sql_name_part(self.schema)}"
+            )
             if str(row.get("model_type", "")).upper() == _registry.MODEL_TYPE_CORTEX_TRAINING
         ]
         found: list[dict[str, Any]] = []
@@ -4792,7 +4827,9 @@ class CortexTrainingClient:
         try:
             for model in models:
                 name = model.get("name")
-                for version in self._sql_rows(f"SHOW VERSIONS IN MODEL {_sql_identifier(name)}"):
+                for version in self._sql_rows(
+                    f"SHOW VERSIONS IN MODEL {self._sql_model_name(_sql_identifier(name))}"
+                ):
                     metadata = _registry.version_metadata(version.get("metadata"))
                     if job_id is not None and metadata.get(_registry.METADATA_SOURCE_JOB) != job_id:
                         continue
@@ -4907,9 +4944,13 @@ class CortexTrainingClient:
         Raises:
             ValueError: If the model doesn't exist or is not a Cortex Training
                 model; only Cortex Training models are dropped.
-            HTTPError: If Snowflake refuses the drop for another reason, such as
-                dropping a model's only version.
+            HTTPError: With a PAT, if Snowflake refuses the drop for another
+                reason, such as dropping a model's only version.
+            snowflake.connector.errors.Error: The same, with a connection
+                profile: a ProgrammingError, such as for error 092958.
         """
+        from snowflake.connector.errors import Error as ConnectorError
+
         model = self._sql_model_name(_registry.require_model_name(model))
         if version is not None:
             version = _registry.require_version_name(version)
@@ -4935,8 +4976,12 @@ class CortexTrainingClient:
         try:
             # A drop that timed out may have worked, so it is resent only if it never arrived.
             self._sql_rows(statement, retry_on=_is_connect_error)
-        except requests.HTTPError as exc:
-            if _response_error_code(exc.response) != _registry.MODEL_DEPLOYMENT_IN_USE_ERROR_CODE:
+        except (requests.HTTPError, ConnectorError) as exc:
+            if isinstance(exc, requests.HTTPError):
+                code = _response_error_code(exc.response)
+            else:
+                code = _registry.error_code(exc)
+            if code != _registry.MODEL_DEPLOYMENT_IN_USE_ERROR_CODE:
                 raise
             result[_registry.OUT_DROPPED] = False
             result[_registry.OUT_WARNING] = in_use_warning
@@ -4958,6 +5003,10 @@ class CortexTrainingClient:
 
         Returns:
             The matching version name, or None if no version matches.
+
+        Raises:
+            HTTPError: With a PAT, if Snowflake refuses SHOW VERSIONS.
+            snowflake.connector.errors.Error: The same, with a connection profile.
         """
         model = self._sql_model_name(_registry.require_model_name(model))
         for row in self._sql_rows(f"SHOW VERSIONS IN MODEL {model}"):

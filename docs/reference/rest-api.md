@@ -4543,7 +4543,8 @@ call while the first still runs starts a second registration.
 `wait_for_registration` and `get_registration` read the operation's status
 with the Snowflake Connector's `get_query_status` (the SQL API cannot return a
 finished `CREATE MODEL`'s result), and `cancel_registration` calls
-`POST /api/v2/statements/{operation}/cancel`. A failed or cancelled
+`POST /api/v2/statements/{operation}/cancel` (a profile client runs
+`SYSTEM$CANCEL_QUERY` on its Connector session instead). A failed or cancelled
 registration leaves no model or version. `ABORTING` counts as still running
 until it becomes `ABORTED`. An operation ID that Snowflake still doesn't know
 after a minute (`NO_DATA`) makes the wait fail; `get_registration` reports it
@@ -4555,7 +4556,8 @@ CORTEX_TRAINING`) and `SHOW VERSIONS`, whose `metadata` holds `source_job`,
 `base_model` from each version's `model/model.yaml`. A version whose
 `model.yaml` is missing or can't be read keeps empty `kind` and `base_model`,
 gets an `error`, and stays in a `kind`-filtered list. `created_on` is turned
-from the SQL API's seconds into an ISO 8601 time in UTC.
+from the SQL API's seconds, or the Connector's timestamp, into an ISO 8601 time
+in UTC.
 `drop_registered_model` first checks with `SHOW MODELS` that the model is a
 `CORTEX_TRAINING` model. Unless `force`, it then reads `SHOW MODEL DEPLOYMENTS
 IN ACCOUNT FOR MODEL ... [VERSION ...]`, which finds deployments by the model's
@@ -4570,6 +4572,11 @@ model's only version (`092958`) or its default version (`092922`).
 A statement that the SQL API answers with 202 (still running) is read again
 until it ends, for up to `poll_timeout`, so an empty result always means a
 finished statement. A large result comes in pages (partitions), and every page
-is read.
+is read. A profile client runs these statements on its Connector session
+instead, because the SQL API does not accept its session token (`390146`).
+There a statement still running after `poll_timeout` is cancelled with the
+Connector's error `000604`, and a refusal raises the Connector's
+`ProgrammingError` rather than `HTTPError`. An expired session signs in again
+once and the statement is run again.
 A cancelled registration's statement ends with error `000604`, which the
 client reports as `CANCELLED`.
