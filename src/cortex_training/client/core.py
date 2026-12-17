@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import copy
 import email.utils
 import functools
 import gzip
@@ -2107,7 +2108,7 @@ def _model_deployment_metadata(
     ):
         result[OUT_BASE_URL] = base_url
     if engine_options and inference_config.get(WIRE_VLLM_CONFIG) is not None:
-        result[INFERENCE_VLLM_CONFIG] = dict(inference_config[WIRE_VLLM_CONFIG])
+        result[INFERENCE_VLLM_CONFIG] = copy.deepcopy(inference_config[WIRE_VLLM_CONFIG])
     return result
 
 

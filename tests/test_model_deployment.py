@@ -1600,6 +1600,8 @@ def test_describe_shows_the_stored_engine_options_as_is():
 
     assert described["spec"]["inference"]["vllm_config"] == stored
     assert described["spec"]["inference"]["vllm_config"] is not stored
+    described["spec"]["inference"]["vllm_config"]["speculative_config"]["num_speculative_tokens"] = 8
+    assert stored["speculative_config"]["num_speculative_tokens"] == 4.0
 
 
 def test_describe_omits_engine_options_an_older_deployment_did_not_store():
