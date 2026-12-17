@@ -85,7 +85,13 @@ def run_statement(client: Any, statement: str) -> list[dict[str, Any]]:
     return [dict(zip(columns, row)) for row in data]
 
 
-def run_on_session(auth: Any, statement: str, *, timeout: int = 60) -> list[dict[str, Any]]:
+# The session is locked while a statement runs, so other API calls wait for it.
+SESSION_STATEMENT_TIMEOUT_SECONDS = 60
+
+
+def run_on_session(
+    auth: Any, statement: str, *, timeout: int = SESSION_STATEMENT_TIMEOUT_SECONDS
+) -> list[dict[str, Any]]:
     """Run one SQL statement on ``auth``'s Connector session; return rows as in run_statement.
 
     The Connector cancels a statement still running after ``timeout`` seconds and

@@ -779,6 +779,15 @@ def test_profile_clients_list_versions_on_their_connector_session():
     instance._session.post.assert_not_called()
 
 
+def test_a_long_poll_timeout_does_not_hold_the_session_past_60_seconds():
+    cursor = SessionCursor({"SHOW MODELS": (["NAME", "MODEL_TYPE"], [])})
+    instance = profile_client(cursor)
+    instance.poll_timeout = 1800
+
+    assert instance.list_registered_versions() == []
+    assert cursor.timeouts == [60]
+
+
 def test_profile_clients_drop_on_their_connector_session():
     cursor = SessionCursor(
         {

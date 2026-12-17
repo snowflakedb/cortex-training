@@ -4698,12 +4698,13 @@ class CortexTrainingClient:
         A profile client runs it on its Connector session instead, since the SQL
         API rejects its session token. That session may be in another database or
         schema, so the statement should name them. The Connector stops a statement
-        still running after poll_timeout with its error 000604. An expired session
+        still running after poll_timeout, or after 60 seconds, whichever is shorter,
+        with its error 000604; the session is locked while it runs. An expired session
         signs in again once and the statement is run again, as for API calls.
 
         Args:
             statement: The SQL statement.
-            retry_on: Which failures resend the statement. A statement that changes
+            retry_on: Which SQL API failures resend the statement. A statement that changes
                 something passes ``_is_connect_error``, so it is resent only when
                 the first one never reached Snowflake.
 
@@ -4719,7 +4720,7 @@ class CortexTrainingClient:
         if auth is not None:
             from snowflake.connector.errors import Error as ConnectorError
 
-            timeout = math.ceil(self.poll_timeout)
+            timeout = min(_database_setup.SESSION_STATEMENT_TIMEOUT_SECONDS, math.ceil(self.poll_timeout))
             token = auth.get_token()
             try:
                 return _database_setup.run_on_session(auth, statement, timeout=timeout)
