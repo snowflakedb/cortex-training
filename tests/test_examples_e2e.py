@@ -25,7 +25,8 @@ If DEBUG_IMAGE_TAG is set, every example also gets debug_image_tag=<tag>.
 
 Each example runs on the GPU type its hardware= setting names, h200 if none.
 CORTEX_TRAINING_E2E_HARDWARE, a comma-separated list such as b300 or h200,b300,
-picks the GPU types whose examples run; it defaults to h200.
+picks the GPU types whose examples run; it defaults to h200, and a type no example
+runs on is an error.
 """
 
 from __future__ import annotations
@@ -187,6 +188,14 @@ def dare_bench(tmp_path_factory):
 def example_hardware(settings: list[str]) -> str:
     """The GPU type an example runs on: its hardware= setting, else the examples' default, h200."""
     return next((s.split("=", 1)[1].lower() for s in settings if s.startswith("hardware=")), "h200")
+
+
+# Opting in makes a GPU type no example runs on an error, as a typo would otherwise run nothing for it and pass.
+UNMATCHED_HARDWARE = HARDWARE - {example_hardware(settings) for _, settings in EXAMPLES.values()}
+if UNMATCHED_HARDWARE and (CONNECTION or CONFIG or USE_DEFAULT):
+    raise pytest.UsageError(
+        f"CORTEX_TRAINING_E2E_HARDWARE names {', '.join(sorted(UNMATCHED_HARDWARE))}, which no example runs on"
+    )
 
 
 def connection_args() -> list[str]:
