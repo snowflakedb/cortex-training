@@ -123,8 +123,8 @@ context-length claim takes the full-context flags:
 as `MODEL--CONTEXT--MODE` IDs such as `qwen3.6-35b-a3b--standard--lora`. Each ID uses
 `models/MODEL/CONTEXT/<hw>-training-MODE.json` and the matching inference file, where `<hw>`
 is the list's `hardware` in lowercase. A model is swept on a GPU type only once its pairings
-are listed in that type's list. The B300 list holds the H200 pairings that also have B300
-training and inference files, so a pairing joins it when both of its B300 files land.
+are listed in that type's list. The B300 list holds H200 pairings that also have B300 training
+and inference files; a pairing that has both can still be left out while it fails on B300.
 
 The sweep runs each pairing through one RL job lifecycle: create the job, sample, train two
 steps, sync weights, train two more, save resumable and weights-only checkpoints, cancel,
