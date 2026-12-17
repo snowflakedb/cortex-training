@@ -4469,7 +4469,8 @@ one `data: <chat.completion.chunk JSON>` line per chunk and a final
    counts.
 
 The status is already 200 once streaming starts, so a later failure cannot
-change it. The example treats a chunk with an `error` key, a `data` line that
+change it. A refusal the engine finds after that, such as
+`context_length_exceeded`, arrives as that `error` chunk instead of HTTP 400. The example treats a chunk with an `error` key, a `data` line that
 is not JSON, or a stream that ends without `[DONE]` as a failed call.
 
 #### Request parameters
@@ -4482,8 +4483,9 @@ model. No automated test covers them.
 
 A refused value returns HTTP 400 with `"type": "invalid_request_error"`, the
 field in `param` (such as `tools[0].function.name`), and `code`
-`invalid_request` unless the row names another. A top-level field set to
-`null` is the same as leaving it out.
+`invalid_request` unless the row names another. A missing required field is
+`missing_required_parameter`. An optional field from the table set to `null`
+is the same as leaving it out; any other field is refused even when `null`.
 
 | Parameter | Accepted | Refused with another code |
 |---|---|---|
@@ -4497,8 +4499,8 @@ field in `param` (such as `tools[0].function.name`), and `code`
 | `stop` | A string, or a list of 1 to 4 strings; each non-empty and at most 4096 bytes | |
 | `stream` | `true` or `false` | |
 | `stream_options` | `{"include_usage": true}` (or `false`), only with `"stream": true` | |
-| `response_format` | `{"type": "text"}`; `{"type": "json_object"}`, when a message contains the word "json"; or `{"type": "json_schema", "json_schema": {...}}` with `name` (`[A-Za-z0-9_-]{1,64}`) and `schema`, and optional `description` and `strict`. The schema is at most 64 KiB of JSON and nests at most 64 levels. A reply with `finish_reason: "stop"` follows the schema | Not an object, no or another `type`, or a JSON type with `tools` unless `tool_choice` is `"none"`: `unsupported_value`. No `json_schema`, `name` or `schema`: `missing_required_parameter` |
-| `logit_bias` | At most 300 token IDs of the deployment's tokenizer, as decimal strings, each mapped to -100 to 100 | An ID outside the model's vocabulary: `invalid_sampling_params` |
+| `response_format` | `{"type": "text"}`; `{"type": "json_object"}`, when a message contains the word "json"; or `{"type": "json_schema", "json_schema": {...}}` with `name` (`[A-Za-z0-9_-]{1,64}`) and `schema`, and optional `description` and `strict`. The schema is at most 64 KiB of JSON, counting each non-ASCII character as `\uXXXX`, and nests at most 64 levels. A reply with `finish_reason: "stop"` follows the schema | Not an object, no or another `type`, or a JSON type with `tools` unless `tool_choice` is `"none"`: `unsupported_value`. A schema the engine can't compile: `invalid_structured_output` |
+| `logit_bias` | At most 300 token IDs of the deployment's tokenizer, as decimal strings, each mapped to -100 to 100 | An ID outside the model's vocabulary, or any `logit_bias` on a deployment with `speculative_config`: `invalid_sampling_params` |
 | `logprobs` | `true` or `false`; `true` only while thinking is off, so never on a model that always thinks | |
 | `top_logprobs` | 0 to 5, only with `"logprobs": true` | |
 | `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. Without it, `none` on a model that can turn thinking off, else `low` | Another value, or `none` on a model that always thinks: `unsupported_value` |

@@ -274,10 +274,8 @@ for token in reply.choices[0].logprobs.content:
 ```
 
 `top_logprobs` is at most 5. Streamed, each content chunk carries the
-logprobs of its own tokens. Logprobs need thinking off, which is the default
-on models that can turn thinking off. On a model that always thinks, the
-default is `low`, `reasoning_effort: "none"` is refused with
-`unsupported_value`, and `logprobs` is refused.
+logprobs of its own tokens. Logprobs need thinking off, so a model that
+always thinks refuses them.
 
 ### Reasoning
 
