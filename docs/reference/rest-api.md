@@ -4445,7 +4445,7 @@ rows are not exercised by a live test. The streaming example
 | Expired session | HTTP 401 with code `390112` when the session token has expired: refresh it once (`credential_provider().refresh()`) and retry. `is_auth_expired()` recognizes it |
 | Wrong token type | HTTP 401 with code `390303` (`Invalid OAuth access token.`) for a session token sent as `Bearer`: send it as `Snowflake Token="..."`. Refreshing doesn't help |
 | `model` | The deployment ID, `sf-ct-<UUID>`; responses echo it as `model` |
-| Length limit | `max_completion_tokens`. `max_tokens` is rejected with HTTP 400, `{"error": {"type": "invalid_request_error", "param": "max_tokens", "code": "unsupported_parameter"}}` |
+| Length limit | `max_completion_tokens`. `max_tokens` is rejected with HTTP 400, `{"error": {"type": "invalid_request_error", "param": "max_tokens", "code": "unsupported_parameter"}}`. Other fields: [Request parameters](#request-parameters) |
 | Not ready | HTTP 503 `endpoint_failed` while the deployment is `PENDING` or `INITIALIZING`, and possibly briefly after it is dropped. Check its status with `get_model_deployment` |
 | Unavailable | HTTP 503 on a `READY` deployment: `endpoint_failed` when it is temporarily unavailable, or `frontend_overloaded` when the service is busy. Retry shortly |
 | Not found | HTTP 404 `model_not_found` for an unknown or malformed ID, a deployment that has failed or been dropped, or one the caller does not own or that lives in another schema. The last two are deliberate, so a caller cannot tell whether someone else's deployment exists |
@@ -4462,7 +4462,8 @@ one `data: <chat.completion.chunk JSON>` line per chunk and a final
 1. The first chunk's delta is `{"role": "assistant", "content": ""}`.
 2. Each following chunk's `choices[0].delta.content` is the next text.
 3. The last chunk before `[DONE]` has an empty delta and a non-null
-   `finish_reason` (`stop`, or `length` at `max_completion_tokens`).
+   `finish_reason` (`stop`, `length` at `max_completion_tokens`, or
+   `tool_calls`; see [Request parameters](#request-parameters)).
 4. With `"stream_options": {"include_usage": true}`, every chunk carries
    `"usage": null` and one more chunk, with `"choices": []`, carries the token
    counts.
@@ -4470,6 +4471,69 @@ one `data: <chat.completion.chunk JSON>` line per chunk and a final
 The status is already 200 once streaming starts, so a later failure cannot
 change it. The example treats a chunk with an `error` key, a `data` line that
 is not JSON, or a stream that ends without `[DONE]` as a failed call.
+
+#### Request parameters
+
+The request body takes the OpenAI fields below. Most values and limits were
+sent by hand to Qwen3 deployments, on the schema route and through AI Gateway;
+the byte caps, duplicate tool names, the rules for models that always think,
+and some refusal codes were not. Rows about thinking (`logprobs`, `reasoning_effort`) depend on the
+model. No automated test covers them.
+
+A refused value returns HTTP 400 with `"type": "invalid_request_error"`, the
+field in `param` (such as `tools[0].function.name`), and `code`
+`invalid_request` unless the row names another. A top-level field set to
+`null` is the same as leaving it out.
+
+| Parameter | Accepted | Refused with another code |
+|---|---|---|
+| `model` | The deployment ID; through AI Gateway, the deployment's full name | |
+| `messages` | 1 to 2048 messages with role `system`, `developer`, `user`, `assistant`, or `tool`. `content` is a string, or `null` on an `assistant` message with `tool_calls`. An assistant message has 1 to 128 `tool_calls`, with distinct `id`s of at most 256 bytes and `arguments` a JSON object string. A `tool` message's `tool_call_id` must match a call in an earlier assistant message. An optional `name` is `[A-Za-z0-9_-]{1,64}`, not `null`, and not on `tool` messages | Role `function`, or a `tool_calls` `type` other than `function`: `unsupported_value` |
+| `temperature` | 0 to 2; default 1 | |
+| `top_p` | 0 to 1; default 1 | |
+| `frequency_penalty`, `presence_penalty` | -2 to 2; default 0 | |
+| `n` | 1 to 8; default 1. Above 1 only when `temperature` and `top_p` are above 0 | Above 8, or above 1 with `temperature` or `top_p` at 0: `unsupported_value` |
+| `max_completion_tokens` | 1 to 131072. Without it, the reply stops at 4096 tokens or at the end of the context | A prompt, or prompt plus budget, over `max_seq_len`: `context_length_exceeded`, on `messages` or `max_completion_tokens` |
+| `stop` | A string, or a list of 1 to 4 strings; each non-empty and at most 4096 bytes | |
+| `stream` | `true` or `false` | |
+| `stream_options` | `{"include_usage": true}` (or `false`), only with `"stream": true` | |
+| `response_format` | `{"type": "text"}`; `{"type": "json_object"}`, when a message contains the word "json"; or `{"type": "json_schema", "json_schema": {...}}` with `name` (`[A-Za-z0-9_-]{1,64}`) and `schema`, and optional `description` and `strict`. The schema is at most 64 KiB of JSON and nests at most 64 levels. A reply with `finish_reason: "stop"` follows the schema | Not an object, no or another `type`, or a JSON type with `tools` unless `tool_choice` is `"none"`: `unsupported_value`. No `json_schema`, `name` or `schema`: `missing_required_parameter` |
+| `logit_bias` | At most 300 token IDs of the deployment's tokenizer, as decimal strings, each mapped to -100 to 100 | An ID outside the model's vocabulary: `invalid_sampling_params` |
+| `logprobs` | `true` or `false`; `true` only while thinking is off, so never on a model that always thinks | |
+| `top_logprobs` | 0 to 5, only with `"logprobs": true` | |
+| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. Without it, `none` on a model that can turn thinking off, else `low` | Another value, or `none` on a model that always thinks: `unsupported_value` |
+| `tools` | 1 to 128 tools of `"type": "function"`, at most 1 MiB of JSON in all. `function.name` is `[A-Za-z0-9_-]{1,64}` and distinct; `description`, `parameters` (an object schema, with the `json_schema` limits), and `strict` are optional | Another tool `type`: `unsupported_value` |
+| `tool_choice` | `"none"`, `"auto"`, `"required"`, or `{"type": "function", "function": {"name": ...}}` naming one of `tools`; only with `tools` | Another `type`: `unsupported_value` |
+| `parallel_tool_calls` | `true` or `false`; only with `tools` | |
+| `metadata` | An object | |
+| `modalities` | `["text"]` | Anything else: `unsupported_value` |
+| `store` | `false` | `true`: `unsupported_value` |
+
+Any other field, such as `max_tokens` or `seed`, is refused with HTTP 400, and
+`param` names the field. Requests are text only: a `content` array, with text
+parts or an image, is refused on `messages[i].content`.
+
+These fields add to the response:
+
+- **Logprobs.** `choices[i].logprobs` is `{"content": [...], "refusal": null}`,
+  one item per answer token: `{"token", "logprob", "bytes", "top_logprobs"}`,
+  where `top_logprobs` holds `top_logprobs` items of the same shape without
+  their own `top_logprobs`. It is `null` without `logprobs`. Streamed, every
+  content chunk carries its tokens' logprobs, and the role and finish chunks
+  carry `null`. Tool-call tokens have none, so an answer that only calls a tool
+  has `"content": []`.
+- **Tool calls.** `message.tool_calls` is a list of `{"id", "type":
+  "function", "function": {"name", "arguments"}}`, with `arguments` a JSON
+  string; `content` is `null` unless the model wrote text before the call, and
+  `finish_reason` is `tool_calls`, or
+  `stop` for a named `tool_choice`. Streamed, the first chunk still has
+  `"content": ""`; then `delta.tool_calls` chunks follow, where each call's
+  first chunk carries `index`, `id`, `type` and `function.name`, and the others
+  carry `index` and more `function.arguments`.
+- **Reasoning.** The thinking is not returned, only counted in
+  `usage.completion_tokens_details.reasoning_tokens`. It counts against
+  `max_completion_tokens`, so a small budget can end with
+  `finish_reason: "length"` and empty `content`.
 
 `GET {base_url}/models` is meant to list the `READY` deployments the caller
 owns in the schema, but see [section 15](#15-known-limitations), item 6.

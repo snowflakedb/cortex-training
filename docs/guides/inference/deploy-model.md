@@ -23,9 +23,9 @@ A deployment's `class` decides how it is used:
 | Called through | The schema's `.../cortex-training/inference/v1` URL | The account's default AI Gateway, `SNOWFLAKE` |
 | Sign-in for calls | Your profile's session, or a PAT | A bearer token: OAuth, a key-pair JWT, or a PAT |
 
-Both hold their GPUs until you drop them. Sections 1 to 5 use an `EVALUATION`
-deployment; [section 6](#6-deploy-for-production) covers `PRODUCTION`, and
-[section 7](#7-tune-the-engine) the engine options both accept.
+Both hold their GPUs until you drop them. Sections 1 to 6 use an `EVALUATION`
+deployment; [section 7](#7-deploy-for-production) covers `PRODUCTION`, and
+[section 8](#8-tune-the-engine) the engine options both accept.
 
 ## 1. Write a spec
 
@@ -106,7 +106,7 @@ deployment's `base_url`), a deployment accepts your profile's Snowflake session
 token, which `cortex_training.credentials` provides for any profile (a PAT, a
 key pair, SSO), and signs in again when it expires. (A `PRODUCTION`
 deployment is called through AI Gateway, which refuses a session token; see
-[section 6](#6-deploy-for-production).)
+[section 7](#7-deploy-for-production).)
 
 ```python
 import requests
@@ -176,8 +176,8 @@ curl -N "$BASE_URL/chat/completions" \
 
 The streamed response is server-sent events: one `data: {...}` line per
 `chat.completion.chunk`, whose `choices[0].delta.content` holds the next piece
-of text, and a final `data: [DONE]`. The first chunk's delta carries only
-`"role": "assistant"`, and the last chunk before `[DONE]` has an empty delta
+of text, and a final `data: [DONE]`. The first chunk's delta carries
+`"role": "assistant"` and empty `content`, and the last chunk before `[DONE]` has an empty delta
 and the `finish_reason`. Add `"stream_options": {"include_usage": true}` to get
 one more chunk, with empty `choices`, that carries the token counts. Leave out
 `"stream": true` to get one `chat.completion` object instead.
@@ -186,7 +186,119 @@ Limit the reply length with `max_completion_tokens`. The endpoint rejects
 `max_tokens` with HTTP 400 (`"param": "max_tokens"`,
 `"code": "unsupported_parameter"`).
 
-## 4. Inspect
+## 4. Use tools, JSON output, logprobs, and reasoning
+
+A deployment takes most OpenAI chat completions parameters: `temperature`,
+`top_p`, `n`, `stop`, `frequency_penalty`, `presence_penalty`, `logit_bias`,
+and the four below. Messages are text only: a `content` array, such as one
+with an image, is rejected. See
+[REST API reference section 14.8](../../reference/rest-api.md#request-parameters)
+for every parameter, its limits, and the ones that are refused.
+
+The examples reuse the `openai` client from section 3. Tool calls and reasoning
+need no extra deployment options.
+
+### Tools
+
+```python
+import json
+
+tools = [{
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Get the current weather for a city.",
+        "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
+                       "required": ["city"]},
+    },
+}]
+messages = [{"role": "user", "content": "What is the weather in Paris right now? Use the tool."}]
+reply = openai.chat.completions.create(
+    model="sf-ct-DEPLOYMENT_UUID", messages=messages, tools=tools, max_completion_tokens=256,
+)
+call = reply.choices[0].message.tool_calls[0]  # finish_reason is "tool_calls"
+print(call.function.name, json.loads(call.function.arguments))  # get_weather {'city': 'Paris'}
+
+# Run the tool yourself, then send its result back for the answer.
+messages += [
+    reply.choices[0].message.model_dump(exclude_none=True),
+    {"role": "tool", "tool_call_id": call.id, "content": json.dumps({"temp_c": 18, "sky": "sunny"})},
+]
+final = openai.chat.completions.create(
+    model="sf-ct-DEPLOYMENT_UUID", messages=messages, tools=tools, max_completion_tokens=256,
+)
+print(final.choices[0].message.content)
+```
+
+`tool_choice` is `"auto"` (the default), `"required"`, `"none"`, or
+`{"type": "function", "function": {"name": "get_weather"}}`. Streamed, a call
+arrives in `delta.tool_calls` chunks; the first one for each call carries its
+`id` and `function.name`, and the rest add to `function.arguments`.
+
+### JSON output
+
+```python
+schema = {
+    "type": "object",
+    "properties": {"city": {"type": "string"}, "population": {"type": "integer"}},
+    "required": ["city", "population"],
+    "additionalProperties": False,
+}
+reply = openai.chat.completions.create(
+    model="sf-ct-DEPLOYMENT_UUID",
+    messages=[{"role": "user", "content": "Give the largest city in France and its population."}],
+    response_format={"type": "json_schema",
+                     "json_schema": {"name": "city", "schema": schema, "strict": True}},
+    max_completion_tokens=256,
+)
+print(json.loads(reply.choices[0].message.content))  # {'city': 'Paris', 'population': ...}
+```
+
+A reply that finishes with `stop` follows the schema; `length` means it was
+cut off. `{"type": "json_object"}` asks for any
+JSON object instead; a message must then contain the word "json". A JSON
+`response_format` can't be combined with `tools` unless `tool_choice` is
+`"none"`.
+
+### Logprobs
+
+```python
+reply = openai.chat.completions.create(
+    model="sf-ct-DEPLOYMENT_UUID",
+    messages=[{"role": "user", "content": "Say hello in five words."}],
+    logprobs=True, top_logprobs=2, max_completion_tokens=4,
+)
+for token in reply.choices[0].logprobs.content:
+    print(repr(token.token), round(token.logprob, 3), [alt.token for alt in token.top_logprobs])
+# 'Hello' -0.007 ['Hello', 'Hi'] ...
+```
+
+`top_logprobs` is at most 5. Streamed, each content chunk carries the
+logprobs of its own tokens. Logprobs need thinking off, which is the default
+on models that can turn thinking off. On a model that always thinks, the
+default is `low`, `reasoning_effort: "none"` is refused with
+`unsupported_value`, and `logprobs` is refused.
+
+### Reasoning
+
+```python
+reply = openai.chat.completions.create(
+    model="sf-ct-DEPLOYMENT_UUID",
+    messages=[{"role": "user", "content": "What is 17 * 23?"}],
+    reasoning_effort="low", max_completion_tokens=4096,
+)
+print(reply.choices[0].message.content)  # the answer only
+print(reply.usage.completion_tokens_details.reasoning_tokens)  # tokens spent thinking
+```
+
+`reasoning_effort` is `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`.
+Without it, thinking is off on a model that can turn it off, and `low` on one
+that can't. The thinking itself is not
+returned, only counted in `usage.completion_tokens_details.reasoning_tokens`.
+It counts against `max_completion_tokens`, so a budget that is too small ends
+with `finish_reason: "length"` and empty `content`.
+
+## 5. Inspect
 
 ```bash
 cortex-training model-deployment list --status READY
@@ -198,7 +310,7 @@ cortex-training model-deployment download-metrics sf-ct-DEPLOYMENT_UUID --output
 A `FAILED` deployment reports `failure: {code, message}`; its execution logs
 say why.
 
-## 5. Drop it
+## 6. Drop it
 
 ```bash
 cortex-training model-deployment drop sf-ct-DEPLOYMENT_UUID
@@ -208,7 +320,7 @@ cortex-training model-deployment drop sf-ct-DEPLOYMENT_UUID
 terminated. Some older failed or terminated deployments can't be ended; they hold
 no GPUs, so `drop` reports `"dropped": false` with their status.
 
-## 6. Deploy for production
+## 7. Deploy for production
 
 A `PRODUCTION` deployment serves a registered model version. Register the
 checkpoint first, naming the model and version, and wait until it prints
@@ -254,7 +366,8 @@ deployment, model, service, or bundle instance in the schema already has
 Call it through the account's default AI Gateway, `SNOWFLAKE`, with that name
 as `model`. AI Gateway takes a bearer token: OAuth, a key-pair JWT, or a PAT,
 which the examples below send. It refuses your profile's session token (HTTP 401).
-The request and the streamed reply are as in section 3:
+The request and the streamed reply are as in section 3, and the parameters in
+section 4 work the same way:
 
 ```python
 from openai import OpenAI
@@ -302,7 +415,7 @@ cortex-training model-deployment drop SUPPORT_BOT
 Only a role that owns the deployment can drop it. A registered model that a
 deployment still serves can't be dropped: drop the deployment first.
 
-## 7. Tune the engine
+## 8. Tune the engine
 
 `inference.vllm_config` sets engine options, for either class. For example,
 speculative decoding with prompt lookup, which needs no draft model:
