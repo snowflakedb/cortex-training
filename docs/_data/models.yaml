@@ -123,11 +123,13 @@ models:
       - math-grpo
     last_validated: 2026-12-03
   - id: Qwen/Qwen4-35B-A3B
-    training: false
+    training: true
     inference: true
     examples:
+      - conversational-sft
       - inference-endpoint
-    last_validated: 2026-12-08
+      - math-grpo
+    last_validated: 2026-12-17
   - id: meta-models/Muse-Spark-Open-816B-A42B
     training: false
     inference: true
