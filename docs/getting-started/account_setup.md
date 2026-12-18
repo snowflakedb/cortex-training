@@ -77,8 +77,54 @@ GRANT USE CORTEX TRAINING ON ACCOUNT TO ROLE PUBLIC;
 ```
 
 Roles also need privileges on the database and schema you use, and
-`CREATE EXPERIMENT` on that schema unless you pass an existing experiment. See
+`CREATE EXPERIMENT` on that schema unless you pass an existing experiment. The
+next section has the SQL. See
 [Access control](../reference/rest-api.md#37-access-control) for every operation.
+
+### Set up a user who isn't an account administrator
+
+If someone else administers the account, or you're adding teammates, an
+`ACCOUNTADMIN` runs this once. It creates a role with every privilege a
+training job needs, the database Cortex Training keeps jobs in, and a user with
+that role as its default. Replace the role and user names. To add an existing
+user, skip `CREATE USER` and run only the last `GRANT`.
+
+```sql
+USE ROLE ACCOUNTADMIN;
+
+CREATE ROLE IF NOT EXISTS CORTEX_TRAINING_ROLE;
+GRANT USE CORTEX TRAINING ON ACCOUNT TO ROLE CORTEX_TRAINING_ROLE;
+
+CREATE DATABASE IF NOT EXISTS CORTEX_TRAINING_DB;
+GRANT USAGE ON DATABASE CORTEX_TRAINING_DB TO ROLE CORTEX_TRAINING_ROLE;
+GRANT USAGE ON SCHEMA CORTEX_TRAINING_DB.PUBLIC TO ROLE CORTEX_TRAINING_ROLE;
+GRANT CREATE EXPERIMENT ON SCHEMA CORTEX_TRAINING_DB.PUBLIC TO ROLE CORTEX_TRAINING_ROLE;
+
+CREATE USER IF NOT EXISTS <user_name>
+  PASSWORD = '<temporary_password>'
+  MUST_CHANGE_PASSWORD = TRUE
+  DEFAULT_ROLE = CORTEX_TRAINING_ROLE;
+GRANT ROLE CORTEX_TRAINING_ROLE TO USER <user_name>;
+```
+
+The database must exist before the `GRANT USAGE` statements, so the admin
+creates it here rather than leaving it to `cortex-training login`. Login can
+create a missing database only if your role has `CREATE DATABASE` on the
+account, which roles other than administrators usually don't have.
+
+Keep these in mind when you sign in with this role:
+
+- **Your profile's role is the role every call uses.** Quick setup in
+  `cortex-training login` uses your default role. To use another role, choose
+  **Advanced setup** and enter it, or set `role` in your Snowflake connection
+  profile.
+- **A PAT can be restricted to one role.** `ct setup-pat` restricts the token
+  to the role that's active when you create it, and a PAT made in Snowsight
+  can be restricted too. If you switch your profile to another role, create a
+  new PAT for that role.
+- **Jobs belong to the role that creates them.** Everyone who uses the same
+  role can see and cancel each other's jobs. To keep people's jobs apart, give
+  each person or team its own role.
 
 ## Step 4: Install the Client and Example Dependencies
 
@@ -123,6 +169,9 @@ cortex-training capacity
 You should see your reserved GPU capacity listed. If you see zero capacity or
 an error, confirm that your account has a capacity contract or, for a trial
 account, that the Snowflake team has finished enablement and GPU reservation.
+If the error says a schema `is not found or not authorized`, or names a missing
+privilege, your role is missing one of the grants in
+[Set up a user who isn't an account administrator](#set-up-a-user-who-isnt-an-account-administrator).
 
 ## Step 5: Run Your First Training Job
 
