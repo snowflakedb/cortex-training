@@ -154,13 +154,13 @@ the currently supported combinations.
 |---|---|---|
 | Complete recipes | Starting with an end-to-end workflow and adapting its task or training loop | [Recipe index](https://github.com/snowflakedb/cortex-training/blob/main/recipes/README.md) |
 | `CortexTrainingClient` | Cortex-specific recipes that create and manage job bodies directly, address operations by `job_id`, or need APIs such as capacity, logs, checkpoints, and model deployment | [Python SDK reference](https://github.com/snowflakedb/cortex-training/blob/main/docs/reference/python-sdk.md) |
-| `ArcticRLClient` | RL recipes that want a model-oriented interface over training, sampling, and log-probability workers, with `fwd_bwd`, `step`, `generate`, `log_probs`, and `sync_weights` operations | [Arctic Platform RL](https://github.com/Snowflake-AI-Research/Arctic-Platform/blob/main/docs/rl.md) · [Framework recipes](https://github.com/snowflakedb/cortex-training/blob/main/recipes/README.md) |
+| `ArcticRLClient` | RL recipes that want a model-oriented interface over training and sampling workers, with `fwd_bwd`, `step`, `generate`, `log_probs`, and `sync_weights` operations | [Arctic Platform RL](https://github.com/Snowflake-AI-Research/Arctic-Platform/blob/main/docs/rl.md) · [Framework recipes](https://github.com/snowflakedb/cortex-training/blob/main/recipes/README.md) |
 | CLI and REST API | Controlling individual job and model operations | [CLI reference](https://github.com/snowflakedb/cortex-training/blob/main/docs/reference/cli.md) · [REST API reference](https://github.com/snowflakedb/cortex-training/blob/main/docs/reference/rest-api.md) |
 
 Recipes can be built on either client. With `CortexTrainingClient`, the recipe
 creates the Cortex Training job and passes its `job_id` to each operation. With
 `ArcticRLClient`, the recipe describes the model and its training, sampling,
-and optional log-probability workers; the client presents those workers through
+and its workers; the client presents those workers through
 one RL API. Its backend can be Cortex Training or an on-prem Arctic Platform
 deployment, so it is also the better fit for portable RL recipes and framework
 integrations.
