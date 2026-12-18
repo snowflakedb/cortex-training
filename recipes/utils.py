@@ -1000,7 +1000,9 @@ def running_job(
     Pass ``job_id`` to attach to a job that already exists instead of creating
     one. ``keep_job`` defaults to "keep what I attached to, cancel what I
     created", so a loop pointed at someone else's job never tears it down; set
-    it explicitly to override either way.
+    it explicitly to override either way. The rule holds from the moment the
+    job exists, so a job that fails or is interrupted while starting is
+    cancelled too.
     """
     attached = job_id is not None
     if keep_job is None:
@@ -1011,8 +1013,8 @@ def running_job(
         job_id = client.create_job_from_body(job_body)["job_id"]
         logger.info("created job %s; waiting for workers", job_id)
     assert job_id is not None
-    _wait_until_running(client, job_id)
     try:
+        _wait_until_running(client, job_id)
         yield job_id
     finally:
         if keep_job:
