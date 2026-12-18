@@ -42,6 +42,9 @@ python -m recipes.rl_quickstart.math_grpo.train \
 | `max_tokens=`, `temperature=` | 4096, 1.0 | Rollout sampling |
 | `max_steps=` | 10 | Training steps |
 | `eval_every=`, `n_test=` | 10, all | MATH-500 eval cadence (`0` skips it) and size |
+| `save_every=` | 0 | Save a `weights-only` checkpoint every N steps for evaluating intermediate snapshots (no optimizer state for resuming; `0` saves only at the end, and the final step always saves once) |
+| `poll_timeout=` | client default (1800s) | Client request poll timeout in seconds for `/generate`, `/forward-backward`, `/save`, etc.; overrides any `poll_timeout` in a legacy JSON connection file |
+| `idle_timeout_seconds=` | server default (1800s) | Server idle job reclamation timeout in seconds when creating a job (`0` disables reclamation; otherwise `300`–`604800`). Ignored with `job_id=`, and retained in the saved job record if replayed via `job_config=` |
 | `weight_sync_format=` | server default | `vllm` or `hf` for full-parameter weight sync. LoRA jobs always sync `lora` |
 | `weight_sync_bucket_size=` | server default | Weight-sync transfer bucket in bytes. Set it above the largest single tensor |
 | `renderer_name=` | tinker-cookbook's top recommendation | Chat renderer for prompts and the printed evaluate command. Set it for models tinker-cookbook lists no renderer for |

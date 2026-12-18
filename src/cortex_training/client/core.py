@@ -1821,6 +1821,15 @@ _RELAUNCH_JOB_FIELDS = ("hardware", "comment", "experiment_name", "idle_timeout_
 # it was set, so a body states these for one that was not.
 _DEFAULT_IDLE_TIMEOUT_SECONDS = 1800
 _DEFAULT_PENDING_TIMEOUT_SECONDS = 86_400
+
+
+def _validate_idle_timeout_seconds(value: Any) -> int:
+    """Validate an ``idle_timeout_seconds`` value (0 or 300 to 604800 seconds)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("idle_timeout_seconds must be an integer")
+    if value != 0 and not (300 <= value <= 604_800):
+        raise ValueError("idle_timeout_seconds must be 0 or between 300 and 604800")
+    return value
 # A sub-job's CreateJob fields that its record entry can leave out when unset; a
 # body has each, null for the service's default.
 _RELAUNCH_SUB_JOB_FIELDS = ("dtype", "seed", "source_checkpoint_info")
@@ -4279,16 +4288,7 @@ class CortexTrainingClient:
         if not sub_jobs:
             raise ValueError("create_job requires a non-empty sub_jobs list")
         if idle_timeout_seconds is not None:
-            if isinstance(idle_timeout_seconds, bool) or not isinstance(
-                idle_timeout_seconds, int
-            ):
-                raise ValueError("idle_timeout_seconds must be an integer")
-            if idle_timeout_seconds != 0 and not (
-                300 <= idle_timeout_seconds <= 604_800
-            ):
-                raise ValueError(
-                    "idle_timeout_seconds must be 0 or between 300 and 604800"
-                )
+            _validate_idle_timeout_seconds(idle_timeout_seconds)
         if pending_timeout_seconds is not None:
             if isinstance(pending_timeout_seconds, bool) or not isinstance(
                 pending_timeout_seconds, int

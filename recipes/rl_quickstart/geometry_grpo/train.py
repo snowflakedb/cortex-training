@@ -62,8 +62,13 @@ class Config:
     # Passing a tag also turns on the create-job debug options for the run.
     debug_image_tag: str | None = EXAMPLE_IMAGE_TAG
     eval_every: int = 5
+    save_every: int = 0
     eval_temperature: float | None = 0.0
     eval_max_tokens: int | None = None
+    # Client poll timeout in seconds; None keeps the client default (1800s).
+    poll_timeout: float | None = None
+    # Job idle reclamation timeout in seconds (300-604800, or 0 to disable); None keeps the server default (1800s).
+    idle_timeout_seconds: int | None = None
     # Full-parameter weight sync format, vllm or hf; None uses the server default.
     # LoRA jobs always sync lora.
     weight_sync_format: str | None = None
