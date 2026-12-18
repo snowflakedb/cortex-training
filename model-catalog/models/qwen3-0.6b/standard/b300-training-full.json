@@ -33,6 +33,9 @@
           },
           "bf16": {
             "enabled": true
+          },
+          "data_types": {
+            "grad_accum_dtype": "fp32"
           }
         }
       }

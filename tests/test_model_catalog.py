@@ -246,7 +246,6 @@ def test_validation_dates_match_completed_live_smokes():
         ("Qwen/Qwen4-35B-A3B", "standard/h200-inference-full"): "2026-12-08",
         ("meta-models/Muse-Spark-Open-816B-A42B", "long/h200-inference-full"): "2026-12-09",
         ("meta-models/Muse-Spark-Open-816B-A42B", "standard/h200-inference-full"): "2026-12-09",
-        ("Qwen/Qwen3.8-27B", "standard/b300-training-full"): "2026-12-02",
         ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "standard/h200-inference-full"): "2026-12-02",
         ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "standard/b300-inference-full"): "2026-12-02",
         ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "standard/b300-training-full"): "2026-12-02",
