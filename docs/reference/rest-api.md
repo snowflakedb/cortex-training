@@ -4468,10 +4468,13 @@ one `data: <chat.completion.chunk JSON>` line per chunk and a final
    `"usage": null` and one more chunk, with `"choices": []`, carries the token
    counts.
 
-The status is already 200 once streaming starts, so a later failure cannot
-change it. A refusal the engine finds after that, such as
-`context_length_exceeded`, arrives as that `error` chunk instead of HTTP 400. The example treats a chunk with an `error` key, a `data` line that
-is not JSON, or a stream that ends without `[DONE]` as a failed call.
+A streaming call waits up to 15 seconds for the engine's first event before
+it answers. A refusal in that time, such as a prompt too long for the model
+(`context_length_exceeded`), is still HTTP 400, as without streaming. After 15
+seconds the status is already 200, so a later failure cannot change it: it
+arrives as that `error` chunk. The example treats a chunk with an `error` key,
+a `data` line that is not JSON, or a stream that ends without `[DONE]` as a
+failed call.
 
 #### Request parameters
 
@@ -4483,14 +4486,16 @@ model. No automated test covers them.
 
 A refused value returns HTTP 400 with `"type": "invalid_request_error"`, the
 field in `param` (such as `tools[0].function.name`), and `code`
-`invalid_request` unless the row names another. A missing required field is
-`missing_required_parameter`. An optional field from the table set to `null`
+`invalid_request` unless the row names another. A field that an object in the
+request doesn't take, such as `name` on a `tool` message, is
+`unsupported_parameter`, as is an OpenAI field this service doesn't support.
+A missing required field is `missing_required_parameter`. An optional field from the table set to `null`
 is the same as leaving it out; any other field is refused even when `null`.
 
 | Parameter | Accepted | Refused with another code |
 |---|---|---|
-| `model` | The deployment ID; through AI Gateway, the deployment's full name | |
-| `messages` | 1 to 2048 messages with role `system`, `developer`, `user`, `assistant`, or `tool`. `content` is a string, or `null` on an `assistant` message with `tool_calls`. An assistant message has 1 to 128 `tool_calls`, with distinct `id`s of at most 256 bytes and `arguments` a JSON object string. A `tool` message's `tool_call_id` must match a call in an earlier assistant message. An optional `name` is `[A-Za-z0-9_-]{1,64}`, not `null`, and not on `tool` messages | Role `function`, or a `tool_calls` `type` other than `function`: `unsupported_value` |
+| `model` | The deployment ID; through AI Gateway, the deployment's full name | A model with no chat template, or whose architecture has no chat support yet, refuses every chat call: `unsupported_value` |
+| `messages` | 1 to 2048 messages with role `system`, `developer`, `user`, `assistant`, or `tool`. `content` is a string, or `null` on an `assistant` message with `tool_calls`. An assistant message has 1 to 128 `tool_calls`, with distinct `id`s of at most 256 bytes and `arguments` a JSON object string. A `tool` message's `tool_call_id` must match a call in an earlier assistant message. An optional `name` is `[A-Za-z0-9_-]{1,64}`, not `null`, and not on `tool` messages. The model sees it: the service puts it before the message's text, as in `alice: hi` | Role `function`, or a `tool_calls` `type` other than `function`: `unsupported_value` |
 | `temperature` | 0 to 2; default 1 | |
 | `top_p` | 0 to 1; default 1 | |
 | `frequency_penalty`, `presence_penalty` | -2 to 2; default 0 | |
