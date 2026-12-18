@@ -31,7 +31,12 @@ plus this example's [`overrides.json`](overrides.json). On H200, the catalog's s
 
 - This example's `overrides.json` packs up to 32768 tokens per micro-batch (`mb_spec.max_tokens_per_mb`) instead of
   10240. Under sequence parallelism, the trainer refuses an image whose tokens straddle a cut between ranks'
-  windows, and with 10240 a long rollout can leave no cut that a diagram doesn't straddle.
+  windows (`max_tokens_per_mb / sp_size`), and with 10240 a long rollout or high-resolution image can leave no cut
+  that a diagram doesn't straddle.
+- Rollout and evaluation `/generate` batches with more than 256 media items are split automatically across concurrent
+  requests (`generate_results` in `recipes/utils.py`) so large rollout batches do not hit the 256-item `/generate`
+  cap. Each `/forward-backward` call is still subject to the server's per-batch training media caps (4,194,304 patches
+  and 1,024 media items; see [REST API section 10](../../../docs/reference/rest-api.md#103-arctictraining-extensions)).
 - `hardware=b300` takes the catalog's B300 files, which have no Qwen3.6-35B-A3B LoRA job.
 - Pass `job_config=` to use a job file as is, without the catalog or either overrides file.
 - The renderer defaults to `qwen3_5_disable_thinking`, Qwen3.5's chat format without thinking. tinker-cookbook's

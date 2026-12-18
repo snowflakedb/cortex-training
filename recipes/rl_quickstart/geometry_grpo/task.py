@@ -32,6 +32,7 @@ from cortex_training.model_input import ImageChunk
 from cortex_training.model_input import ModelInput
 from recipes.utils import MEDIA_PREPROCESSING
 from recipes.utils import MediaPrompt
+from recipes.utils import generate_results
 
 logger = logging.getLogger(__name__)
 
@@ -213,8 +214,7 @@ class GeometryAccuracyEvaluator:
     def __call__(self, client: Any, job_id: str) -> dict[str, float]:
         if not self.prompts:
             return {}
-        request_id = client.generate(job_id, prompts=self.prompts, sampling_params=self.sampling_params)
-        results = client.poll_request(job_id, request_id)["results"]
+        results = generate_results(client, job_id, self.prompts, self.sampling_params)
         if len(results) != len(self.prompts):
             raise RuntimeError(f"asked for {len(self.prompts)} completions, got {len(results)}")
         scores = []

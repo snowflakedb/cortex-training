@@ -34,6 +34,8 @@ from typing import Any
 
 import torch
 
+from recipes.utils import generate_results as generate_results
+
 TEACHER_SCORING_PARAMS = {"max_tokens": 1, "temperature": 1.0, "prompt_logprobs": 0}
 
 
@@ -128,39 +130,6 @@ def teacher_completion_logprobs(
     ]
     _check_logprobs(values, where)
     return values
-
-
-def generate_results(
-    client: Any,
-    job_id: str,
-    prompts: Sequence[Sequence[int]],
-    sampling_params: dict,
-    max_prompts_per_request: int | None = None,
-) -> list[dict]:
-    """Results for ``prompts`` in order, split across concurrent generate requests.
-
-    A response carrying per-token logprobs for many long sequences can exceed the
-    server's response size limit. Every chunk is submitted before any is polled,
-    so the server batches them together.
-    """
-    size = max_prompts_per_request or len(prompts) or 1
-    chunks = [
-        [[int(t) for t in prompt] for prompt in prompts[start : start + size]]
-        for start in range(0, len(prompts), size)
-    ]
-    request_ids = [
-        client.generate(job_id, prompts=chunk, sampling_params=dict(sampling_params))
-        for chunk in chunks
-    ]
-    results: list[dict] = []
-    for chunk, request_id in zip(chunks, request_ids):
-        chunk_results = client.poll_request(job_id, request_id)["results"]
-        if len(chunk_results) != len(chunk):
-            raise ValueError(
-                f"asked for {len(chunk)} results, got {len(chunk_results)}"
-            )
-        results.extend(chunk_results)
-    return results
 
 
 def score_with_teacher(

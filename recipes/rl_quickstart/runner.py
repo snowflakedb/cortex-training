@@ -26,6 +26,7 @@ from recipes.utils import discard_router_replay
 from recipes.utils import build_job
 from recipes.utils import encoded_media_batch
 from recipes.utils import forward_backward_step
+from recipes.utils import generate_results
 from recipes.utils import inference_job_args
 from recipes.utils import log_saved_checkpoints
 from recipes.utils import model_slug
@@ -394,16 +395,12 @@ def train(config: Config, task: Task) -> None:
                     sample_ids_D,
                 )
 
-            request_id = client.generate(
+            results_D = generate_results(
+                client,
                 job_id,
-                prompts=prompts_D,
-                sampling_params=generate_params,
+                prompts_D,
+                generate_params,
             )
-            results_D = client.poll_request(job_id, request_id)["results"]
-            if len(results_D) != len(prompts_D):
-                raise RuntimeError(
-                    f"asked for {len(prompts_D)} rollouts, got {len(results_D)} results"
-                )
 
             rewards_P: list[float] = []
             task_metrics_P: dict[str, list[float]] = {}

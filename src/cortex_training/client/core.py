@@ -449,6 +449,10 @@ _MIN_OPERATION_MAX_JSON_BYTES = 16 * 1024
 # ``operation_type``, the routing hints, the JSON punctuation and key names.
 _OPERATION_ENVELOPE_OVERHEAD_BYTES = 4096
 
+# Server's default cap on total image and video chunks across all prompts in one
+# /generate request (see docs/reference/rest-api.md section 6.6).
+_DEFAULT_MAX_MEDIA_ITEMS_PER_GENERATE = 256
+
 
 def _operation_max_json_bytes() -> int:
     """Read the per-request ``/operation`` JSON body ceiling from the env."""
