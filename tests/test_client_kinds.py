@@ -31,6 +31,7 @@ class FakeSnowparkSession:
     def __init__(self, configs: dict) -> None:
         self.configs = configs
         self.used: list[tuple[str, str]] = []
+        self.closed = False
 
     def use_database(self, name: str) -> None:
         self.used.append(("database", name))
@@ -38,14 +39,25 @@ class FakeSnowparkSession:
     def use_schema(self, name: str) -> None:
         self.used.append(("schema", name))
 
+    def close(self) -> None:
+        self.closed = True
+        connection = self.configs.get("connection")
+        if connection is not None:
+            connection.close()
+
 
 class FakeSnowparkBuilder:
+    def __init__(self) -> None:
+        self.created: list[FakeSnowparkSession] = []
+
     def configs(self, configs: dict) -> FakeSnowparkBuilder:
         self._configs = configs
         return self
 
     def create(self) -> FakeSnowparkSession:
-        return FakeSnowparkSession(self._configs)
+        session = FakeSnowparkSession(self._configs)
+        self.created.append(session)
+        return session
 
 
 @pytest.fixture(autouse=True)
@@ -126,7 +138,7 @@ def test_a_base_url_client_gets_a_clear_snowpark_error():
         client.create_snowpark_session()
 
 
-def test_a_failed_snowpark_setup_closes_the_profile_connection(monkeypatch):
+def test_a_failed_snowpark_setup_closes_the_session_and_profile_connection(monkeypatch):
     client = profile_client(monkeypatch)
     opened = []
 
@@ -137,6 +149,24 @@ def test_a_failed_snowpark_setup_closes_the_profile_connection(monkeypatch):
     client._artifact_connection_factory = factory
     monkeypatch.setattr(FakeSnowparkSession, "use_database", lambda self, name: (_ for _ in ()).throw(ValueError("no")))
     with pytest.raises(ValueError):
+        client.create_snowpark_session()
+    from snowflake.snowpark import Session
+
+    assert Session.builder.created[0].closed is True
+    assert opened[0].close_count == 1
+
+
+def test_a_failed_snowpark_create_closes_the_profile_connection(monkeypatch):
+    client = profile_client(monkeypatch)
+    opened = []
+
+    def factory():
+        opened.append(FakeConnection())
+        return opened[-1]
+
+    client._artifact_connection_factory = factory
+    monkeypatch.setattr(FakeSnowparkBuilder, "create", lambda self: (_ for _ in ()).throw(ValueError("boom")))
+    with pytest.raises(ValueError, match="boom"):
         client.create_snowpark_session()
     assert opened[0].close_count == 1
 

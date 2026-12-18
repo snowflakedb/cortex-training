@@ -6117,13 +6117,14 @@ class CortexTrainingClient:
             A Snowpark `Session`.
 
         Raises:
-            RuntimeError: If the client didn't sign in that way, for example because it uses a
-                connection profile.
+            RuntimeError: If the client isn't signed in to Snowflake, for example because it uses
+                a direct `base_url`.
         """
         from snowflake.snowpark import Session
 
         if self._artifact_connection_factory is not None:
             connection = self._artifact_connection_factory()
+            session = None
             try:
                 session = Session.builder.configs({"connection": connection}).create()
                 # The profile may name another database or schema than this client uses.
@@ -6131,8 +6132,14 @@ class CortexTrainingClient:
                     session.use_database(self.database)
                 if self.schema:
                     session.use_schema(self.schema)
-            except Exception:
-                connection.close()
+            except BaseException:
+                if session is not None:
+                    try:
+                        session.close()
+                    except Exception:
+                        connection.close()
+                else:
+                    connection.close()
                 raise
             return session
         if self._artifact_connection_config is None:

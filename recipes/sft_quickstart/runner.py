@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import logging
 import math
@@ -320,8 +321,8 @@ def train(config: Config, task: Task) -> dict[str, Any]:
         logger.info("valid_nll %.4f", valid_nll)
         return {"valid_nll": valid_nll, "time_valid": time.time() - eval_start}
 
-    with running_job(client, body, job_id=config.job_id) as job_id:
-        ml_logger = setup_logging(config, client=client, job_id=job_id)
+    with running_job(client, body, job_id=config.job_id) as job_id, contextlib.ExitStack() as stack:
+        ml_logger = stack.enter_context(contextlib.closing(setup_logging(config, client=client, job_id=job_id)))
         for step in range(total_steps):
             metrics: dict[str, float] = {}
             if eval_sequences and step % eval_every == 0:
@@ -418,6 +419,5 @@ def train(config: Config, task: Task) -> dict[str, Any]:
                 temperature=0 if sample_prompt else None,
             )
 
-    ml_logger.close()
     logger.info("Training completed")
     return {"job_id": job_id, "checkpoint_id": saved["weights-only"].get("checkpoint_id")}

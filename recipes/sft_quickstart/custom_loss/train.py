@@ -1,5 +1,6 @@
 """Supervised fine-tuning with a custom loss computed in this process."""
 
+import contextlib
 import logging
 import time
 from typing import Any
@@ -77,8 +78,8 @@ def main(config: Config) -> dict[str, Any]:
     logger.info("Training for %d steps with the focal loss, gamma=%s", total_steps, config.focal_gamma)
 
     client = make_client(config.config, config.connection)
-    with running_job(client, body, job_id=config.job_id) as job_id:
-        ml_logger = setup_logging(config, client=client, job_id=job_id)
+    with running_job(client, body, job_id=config.job_id) as job_id, contextlib.ExitStack() as stack:
+        ml_logger = stack.enter_context(contextlib.closing(setup_logging(config, client=client, job_id=job_id)))
         for step in range(total_steps):
             start_time = time.time()
             rows = dataset.select(range(step * batch_size, (step + 1) * batch_size))
@@ -106,7 +107,6 @@ def main(config: Config) -> dict[str, Any]:
             temperature=0 if sample_prompt else None,
         )
 
-    ml_logger.close()
     logger.info("Training completed")
     return {"job_id": job_id, "checkpoint_id": saved["weights-only"].get("checkpoint_id")}
 
