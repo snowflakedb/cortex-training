@@ -746,6 +746,13 @@ class _LogEnded(Exception):
     """Internal: the job ended while ``stream_logs`` was reading its log."""
 
 
+def _sql_error_code(exc: BaseException) -> str | None:
+    """The Snowflake error code of a failed SQL statement, from the SQL API or the Connector."""
+    if isinstance(exc, requests.HTTPError):
+        return _response_error_code(exc.response)
+    return _registry.error_code(exc)
+
+
 def _response_error_code(response: requests.Response | None) -> str | None:
     """The first structured service error code in ``response``'s JSON body."""
     if response is None:
@@ -4695,12 +4702,8 @@ class CortexTrainingClient:
         so an empty result always means a finished statement. A large result comes
         in pages (partitions), and every page is read.
 
-        A profile client runs it on its Connector session instead, since the SQL
-        API rejects its session token. That session may be in another database or
-        schema, so the statement should name them. The Connector stops a statement
-        still running after poll_timeout, or after 60 seconds, whichever is shorter,
-        with its error 000604; the session is locked while it runs. An expired session
-        signs in again once and the statement is run again, as for API calls.
+        A profile client runs it on its Connector session instead: see
+        :meth:`_session_sql_rows`.
 
         Args:
             statement: The SQL statement.
@@ -4712,24 +4715,13 @@ class CortexTrainingClient:
             The statement's rows, as dictionaries keyed by lower-case column name.
 
         Raises:
-            TimeoutError: With a PAT, if the statement is still running after poll_timeout.
+            TimeoutError: If the statement is still running after poll_timeout (with a
+                profile, poll_timeout or 60 seconds, whichever is shorter).
             ValueError: If an answer has no valid statement handle where one is needed.
             snowflake.connector.errors.Error: With a profile, if the statement fails.
         """
-        auth = self._auth_provider
-        if auth is not None:
-            from snowflake.connector.errors import Error as ConnectorError
-
-            timeout = min(_database_setup.SESSION_STATEMENT_TIMEOUT_SECONDS, math.ceil(self.poll_timeout))
-            token = auth.get_token()
-            try:
-                return _database_setup.run_on_session(auth, statement, timeout=timeout)
-            except ConnectorError as exc:
-                # Snowflake refused the statement before running it, so even a DROP is safe to rerun.
-                if _registry.error_code(exc) not in _errors.SESSION_EXPIRED_CODES:
-                    raise
-            auth.refresh(token)
-            return _database_setup.run_on_session(auth, statement, timeout=timeout)
+        if self._auth_provider is not None:
+            return self._session_sql_rows(statement)
         resp = self._send(
             "POST",
             f"{self.base_url}/api/v2/statements",
@@ -4768,6 +4760,48 @@ class CortexTrainingClient:
                 )
                 rows.extend(resp.json().get("data") or [])
         return [dict(zip(columns, row)) for row in rows]
+
+    def _session_sql_rows(self, statement: str) -> list[dict[str, Any]]:
+        """Run one SQL statement on the profile's Connector session and return its rows.
+
+        The SQL API rejects a profile's session token, so the statement runs on the
+        session itself. That session may be in another database or schema, so the
+        statement should name them. The session is locked while a statement runs, so
+        one still running after poll_timeout, or after 60 seconds, whichever is
+        shorter, is cancelled. An expired session signs in again once and the
+        statement is run again, as for API calls.
+
+        Returns:
+            The statement's rows, as dictionaries keyed by lower-case column name.
+
+        Raises:
+            TimeoutError: If the statement was cancelled for running too long. A
+                statement that changes something may have taken effect.
+            snowflake.connector.errors.Error: If the statement fails.
+        """
+        from snowflake.connector.errors import Error as ConnectorError
+
+        auth = self._auth_provider
+        timeout = min(_database_setup.SESSION_STATEMENT_TIMEOUT_SECONDS, math.ceil(self.poll_timeout))
+        token = auth.get_token()
+        try:
+            try:
+                return _database_setup.run_on_session(auth, statement, timeout=timeout)
+            except ConnectorError as exc:
+                # Snowflake refused the statement before running it, so even a DROP is safe to rerun.
+                if _registry.error_code(exc) not in _errors.SESSION_EXPIRED_CODES:
+                    raise
+            auth.refresh(token)
+            return _database_setup.run_on_session(auth, statement, timeout=timeout)
+        except ConnectorError as exc:
+            # The Connector's own timeout, not a cancel from elsewhere, says "due to a timeout".
+            if _registry.error_code(exc) == _registry.CANCELLED_ERROR_CODE and "due to a timeout" in str(exc):
+                raise TimeoutError(
+                    f"statement did not finish within {timeout}s, the limit for a statement on a "
+                    "profile's session, so it was cancelled; if it changes something, it may "
+                    "have taken effect"
+                ) from exc
+            raise
 
     def _model_version_spec(self, connection: Any, model: str, version: str) -> dict[str, Any]:
         """Read ``kind`` and ``base_model`` from one version's ``model/model.yaml``."""
@@ -4949,6 +4983,8 @@ class CortexTrainingClient:
                 reason, such as dropping a model's only version.
             snowflake.connector.errors.Error: The same, with a connection
                 profile: a ProgrammingError, such as for error 092958.
+            TimeoutError: If the drop didn't finish in time. It may still have
+                taken effect: list the model to check.
         """
         from snowflake.connector.errors import Error as ConnectorError
 
@@ -4978,11 +5014,7 @@ class CortexTrainingClient:
             # A drop that timed out may have worked, so it is resent only if it never arrived.
             self._sql_rows(statement, retry_on=_is_connect_error)
         except (requests.HTTPError, ConnectorError) as exc:
-            if isinstance(exc, requests.HTTPError):
-                code = _response_error_code(exc.response)
-            else:
-                code = _registry.error_code(exc)
-            if code != _registry.MODEL_DEPLOYMENT_IN_USE_ERROR_CODE:
+            if _sql_error_code(exc) != _registry.MODEL_DEPLOYMENT_IN_USE_ERROR_CODE:
                 raise
             result[_registry.OUT_DROPPED] = False
             result[_registry.OUT_WARNING] = in_use_warning

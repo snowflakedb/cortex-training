@@ -788,6 +788,35 @@ def test_a_long_poll_timeout_does_not_hold_the_session_past_60_seconds():
     assert cursor.timeouts == [60]
 
 
+def test_a_profile_drop_cut_off_by_the_session_limit_says_it_may_have_run():
+    timed_out = ProgrammingError(
+        "SQL execution was cancelled by the client due to a timeout. "
+        "Error message received from the server: SQL execution canceled",
+        errno=604,
+    )
+    instance = profile_client(
+        SessionCursor(
+            {
+                "SHOW MODELS": (["name", "model_type"], [("M", "CORTEX_TRAINING")]),
+                "ALTER MODEL": timed_out,
+            }
+        )
+    )
+    instance.poll_timeout = 1800
+
+    with pytest.raises(TimeoutError, match=r"within 60s.*may have taken effect"):
+        instance.drop_registered_model("M", "V1", force=True)
+
+
+def test_a_profile_statement_cancelled_elsewhere_keeps_its_connector_error():
+    instance = profile_client(
+        SessionCursor({"SHOW MODELS": ProgrammingError("SQL execution canceled", errno=604)})
+    )
+
+    with pytest.raises(ProgrammingError, match="canceled"):
+        instance.list_registered_versions()
+
+
 def test_profile_clients_drop_on_their_connector_session():
     cursor = SessionCursor(
         {

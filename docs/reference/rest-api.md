@@ -4574,9 +4574,11 @@ until it ends, for up to `poll_timeout`, so an empty result always means a
 finished statement. A large result comes in pages (partitions), and every page
 is read. A profile client runs these statements on its Connector session
 instead, because the SQL API does not accept its session token (`390146`).
-There a statement still running after `poll_timeout` or 60 seconds, whichever
-is shorter, is cancelled with the Connector's error `000604`, and a refusal raises the Connector's
-`ProgrammingError` rather than `HTTPError`. An expired session signs in again
+The session is locked while a statement runs, so there a statement still
+running after `poll_timeout` or 60 seconds, whichever is shorter, is cancelled
+and raises `TimeoutError`; a drop cancelled that way may still have taken
+effect. A refusal raises the Connector's `ProgrammingError` rather than
+`HTTPError`. An expired session signs in again
 once and the statement is run again.
 A cancelled registration's statement ends with error `000604`, which the
 client reports as `CANCELLED`.
