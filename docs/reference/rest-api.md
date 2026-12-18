@@ -1199,7 +1199,10 @@ In the default `"strict"` mode these keys are absent.
 {"learning_rate": 0.00002}
 ```
 
-The field is optional. `step(job_id)` sends `{}`.
+The field is optional. `step(job_id)` sends `{}`. When `learning_rate` is
+provided, it overrides `training_config.optimizer.lr` and any configured
+DeepSpeed learning-rate schedule for that step; omitting it leaves the job's
+configured optimizer or scheduler learning rate in effect.
 
 Immediate response:
 
@@ -1705,7 +1708,10 @@ Each entry maps a token id to an object that includes `logprob`: the
 log probability of that token given everything before it. With `0`, the map
 holds only the token that actually appears at that position; a positive value
 `k` also includes the `k` most likely alternatives. The token id is a JSON
-object key, so it can arrive as a string.
+object key, so it can arrive as a string. Passing
+`"return_sampled_logprobs_only": true` alongside `logprobs` returns `logprobs`
+as a compact `list[float]` aligned 1:1 with `token_ids` instead of per-position
+token dictionaries.
 
 `prompt_logprobs` scores a known token sequence without decoding or
 re-tokenizing it: send the sequence as a pre-tokenized prompt with
@@ -3228,6 +3234,29 @@ enough to keep each worker's share in one call. Two rejections come later:
 `ratio_m2_threshold` is also rejected under sequence parallelism, and an active
 ratio control without `use_cispo_loss` is rejected. A worker raises both when it
 resolves the loss, before any forward pass.
+
+#### Trainer-vs-sampler log-probability agreement metrics
+
+When `/forward-backward` includes `context["old_log_probs_shifted"]` (sampler
+log probabilities requested per [Per-token log probabilities](#per-token-log-probabilities)
+and aligned per [section 10.4](#104-shifted-log-probability-convention)), GRPO
+computes importance ratios, clipping, and `approx_kl` against the sampler
+policy, and `result["metrics"]` reports agreement across all trainable
+(`loss_mask > 0`) tokens:
+
+- `trainable_logprob_count_all` — number of trainable tokens compared.
+- `trainable_logprob_abs_delta_mean_all` and `trainable_logprob_abs_delta_max_all` —
+  mean and max `|log_p_trainer - log_p_sampler|`.
+- `trainable_logprob_signed_delta_mean_all` and `trainable_logprob_frac_positive_all` —
+  mean signed delta and fraction of tokens where `log_p_trainer > log_p_sampler`.
+- `trainable_logprob_lowvar_all/mean`, `trainable_logprob_lowvar_all/min`, and
+  `trainable_logprob_lowvar_all/max` — mean, min, and max of the k3 estimator
+  described under [Ratio controls for the CISPO loss](#ratio-controls-for-the-cispo-loss).
+
+When `old_log_probs_shifted` is omitted, GRPO defaults `old_log_probs` to the
+detached trainer log probabilities (`π_old = π_new`), so `approx_kl` and
+`clip_ratio` report `0`, `importance_weight` reports `1`, and the
+`trainable_logprob_*` metrics are not emitted.
 
 #### Teacher term for on-policy distillation
 
