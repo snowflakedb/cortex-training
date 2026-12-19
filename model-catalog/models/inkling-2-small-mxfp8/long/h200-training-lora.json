@@ -58,11 +58,6 @@
           "target_modules": [
             "wq_du",
             "wv_dv"
-          ],
-          "target_parameters": [
-            "experts.w1",
-            "experts.w2",
-            "experts.w3"
           ]
         },
         "router_replay": {

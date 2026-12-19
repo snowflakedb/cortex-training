@@ -58,6 +58,51 @@ Options are those of [Math GRPO](../README.md#options), plus:
 A diagram is a few hundred image tokens, so a step can take many groups: the defaults are 8 problems with 8 samples
 each, up to 1,024 response tokens.
 
+## Inkling 2 Small (experimental)
+
+```bash
+python -m recipes.rl_quickstart.geometry_grpo.train model=thinkingmachines/Inkling-2-Small-MXFP8 \
+    debug_image_tag=<image with Inkling 2 image support>
+```
+
+- `debug_image_tag=` is required: the example's `EXAMPLE_IMAGE_TAG` was chosen for the Qwen models, and its server
+  refuses Inkling 2 image chunks, so an Inkling 2 run on it, or with no tag (`debug_image_tag=None`), is refused
+  before any job is created.
+
+- The catalog has Inkling 2 Small on H200 only (standard and long context), so keep `hardware=h200`. LoRA is the
+  default; `lora=false` runs full-weight (below).
+- The prompt is Inkling's chat template at thinking effort level 0 (`reasoning_effort="none"`): a system effort
+  line, the diagram in its own user message as a PNG image chunk of one `<|unused_200054|>` per 40x40 tile, then
+  the question.
+- Sampling stops on tinker-cookbook's `tml_v0` stop token (200006) when the installed cookbook maps the model, and
+  on the model's eos (also 200006) when it does not.
+- Server preprocessing only: `media_preprocessing=client` is refused.
+- `tests/test_geometry_grpo.py::test_an_inkling_prompt_is_its_template_with_the_diagram_as_one_image_chunk` also runs
+  on the real tokenizer when `INKLING_TOKENIZER_PATH` names a directory with its files (`tokenizer.json`,
+  `chat_template.jinja`), and that variant skips otherwise. The other Inkling tests use a tiny tokenizer on the
+  vendored chat template.
+- Untested: no training run on Inkling 2 Small has been made with this example, so there are no results for it,
+  and no image tag for it is given here.
+
+### Full-weight (untested on GPUs)
+
+```bash
+python -m recipes.rl_quickstart.geometry_grpo.train model=thinkingmachines/Inkling-2-Small-MXFP8 lora=false \
+    debug_image_tag=<image with Inkling 2 image support>
+# 262,144-token context: add context=long
+```
+
+- The job takes the catalog's `h200-training-full.json` (32 H200s, EP32; SP8 and batch 4 for `standard`, SP16 and
+  batch 2 for `long`) and `h200-inference-full.json` (8 H200s, TP8). Neither has had a live run (`null` in
+  `model.json`), and no full-weight run of this example has been made.
+- The learning rate is 3e-6, from `rl_quickstart/overrides-full.json`, as for every full-weight GRPO job built
+  from the catalog (the file's 2e-5 is an SFT rate); `lr=` on the command line still wins.
+- Weights sync to the sampler as `hf`: Inkling's training adapter has no direct vLLM export.
+  `weight_sync_format=vllm` with `lora=false` is refused before any job is created.
+- The optimizer is offloaded to CPU: each 8-GPU training node needs about 1.2 TB of host RAM for it (and about
+  60 GB more on `long` for offloaded activations). See the Inkling 2 Small note in
+  [model compatibility](../../../docs/reference/model-compatibility.md#model-notes) for the per-GPU arithmetic.
+
 ## Data and reward
 
 - Problems come from the dataset's train and test parquet files on the Hugging Face hub: 2,101 and 601 problems.

@@ -15,10 +15,16 @@ it into the model's image tokens, and returns the expanded ids, which the traine
 with vLLM and the sampling job's media settings, as the sampler did. With ``media_preprocessing="client"`` the
 client runs the model's Hugging Face processor; that path takes processors that return Qwen-VL's
 ``pixel_values`` / ``image_grid_thw`` layout.
+
+Inkling 2 Small's prompt is its chat template at thinking effort level 0 (``reasoning_effort="none"``), which puts
+the diagram in its own user message: the text before the image marker, the diagram (as PNG) as an image chunk of
+one ``<|unused_200054|>`` per 40x40 tile, then the text after the pads.
+Inkling takes server preprocessing only.
 """
 
 from __future__ import annotations
 
+import base64
 import logging
 import math
 import re
@@ -26,10 +32,12 @@ from dataclasses import dataclass
 from dataclasses import field
 from functools import cached_property
 from typing import Any
+from typing import ClassVar
 
 from cortex_training.model_input import EncodedTextChunk
 from cortex_training.model_input import ImageChunk
 from cortex_training.model_input import ModelInput
+from recipes import inkling_chat
 from recipes.utils import MEDIA_PREPROCESSING
 from recipes.utils import MediaPrompt
 
@@ -61,6 +69,23 @@ def _image_format(data: bytes) -> str:
     if data.startswith(b"\xff\xd8"):
         return "jpeg"
     raise ValueError("a Geometry3K image is neither PNG nor JPEG")
+
+
+def is_inkling(model: str) -> bool:
+    return "inkling" in model.lower()
+
+
+def _png(data: bytes) -> bytes:
+    """``data`` as PNG bytes, the format Inkling's image chunks take."""
+    if data.startswith(b"\x89PNG"):
+        return data
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.open(io.BytesIO(data)).save(out, format="PNG")
+    return out.getvalue()
 
 
 def _read_split(split: str) -> list[GeometryProblem]:
@@ -238,12 +263,27 @@ class GeometryTask:
     media_preprocessing: str = "server"
     name: str = "Geometry3K"
     evaluation_name: str = "Geometry3K (test split)"
+    # The prompts come from the model's processor or chat template, not from a tinker-cookbook renderer.
+    builds_own_prompts: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         if self.media_preprocessing not in MEDIA_PREPROCESSING:
             raise ValueError(
                 f"media_preprocessing must be one of {list(MEDIA_PREPROCESSING)}, got {self.media_preprocessing!r}"
             )
+        if is_inkling(self.model) and self.media_preprocessing != "server":
+            raise ValueError(
+                f"{self.model} takes media_preprocessing=server only: its Hugging Face processor has no "
+                f"Qwen-VL pixel_values / image_grid_thw layout for client preprocessing"
+            )
+
+    @cached_property
+    def tokenizer(self):
+        if is_inkling(self.model):
+            from transformers import AutoTokenizer
+
+            return AutoTokenizer.from_pretrained(self.model)
+        return self.processor.tokenizer
 
     @cached_property
     def processor(self):
@@ -265,8 +305,45 @@ class GeometryTask:
             [{"role": "user", "content": content}], add_generation_prompt=True, tokenize=False, enable_thinking=False
         )
 
+    def _inkling_model_input(self, problem: GeometryProblem) -> ModelInput:
+        """Inkling's template text before the image marker, the diagram, then the text after its pads."""
+        png = _png(problem.image)
+        image_url = "data:image/png;base64," + base64.b64encode(png).decode()
+        content = [
+            {"type": "image", "image": image_url},
+            {"type": "text", "text": f"{problem.question}\n\n{INSTRUCTION}"},
+        ]
+        text = self.tokenizer.apply_chat_template(
+            [{"role": "user", "content": content}],
+            add_generation_prompt=True,
+            tokenize=False,
+            reasoning_effort="none",
+        )
+        ids = list(self.tokenizer.encode(text, add_special_tokens=False))
+        markers = [
+            index
+            for index in range(len(ids) - 1)
+            if ids[index] == inkling_chat.IMAGE_MARKER_ID and ids[index + 1] == inkling_chat.IMAGE_PAD_ID
+        ]
+        if len(markers) != 1:
+            raise ValueError(f"Inkling's template rendered {len(markers)} images for one diagram")
+        (marker,) = markers
+        after = marker + 2
+        while after < len(ids) and ids[after] == inkling_chat.IMAGE_PAD_ID:
+            after += 1
+        return ModelInput(
+            chunks=(
+                EncodedTextChunk(tokens=tuple(ids[:marker])),
+                # The chunk stands for the marker and its pads, as the sampler expands it.
+                ImageChunk(data=png, format="png", expected_tokens=1 + inkling_chat.tiles(png)),
+                EncodedTextChunk(tokens=tuple(ids[after:])),
+            )
+        )
+
     def model_input(self, problem: GeometryProblem) -> ModelInput:
         """Text up to the image marker, the diagram, then the rest; the sampler writes the image tokens."""
+        if is_inkling(self.model):
+            return self._inkling_model_input(problem)
         before, after = self._chat_text(problem).split(self.processor.image_token, 1)
         tokenizer = self.processor.tokenizer
         return ModelInput(
@@ -283,6 +360,8 @@ class GeometryTask:
         from PIL import Image
 
         del renderer
+        if is_inkling(self.model):
+            return MediaPrompt(model_input=self.model_input(problem), kind="image", token_id=inkling_chat.IMAGE_PAD_ID)
         token_id = int(self.processor.image_token_id)
         if self.media_preprocessing == "server":
             return MediaPrompt(model_input=self.model_input(problem), kind="image", token_id=token_id)
@@ -306,7 +385,7 @@ class GeometryTask:
     ) -> tuple[float, dict[str, float]]:
         del max_tokens
         if not response:
-            response = self.processor.tokenizer.decode(result.get("token_ids") or [])
+            response = self.tokenizer.decode(result.get("token_ids") or [])
         return score_response(response, answer)
 
     def make_evaluator(
@@ -323,6 +402,6 @@ class GeometryTask:
         return GeometryAccuracyEvaluator(
             prompts=[self.model_input(problem) for problem, _ in test_problems],
             answers=[answer for _, answer in test_problems],
-            tokenizer=self.processor.tokenizer,
+            tokenizer=self.tokenizer,
             sampling_params=sampling_params,
         )

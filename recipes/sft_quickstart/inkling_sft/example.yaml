@@ -1,0 +1,12 @@
+id: inkling-image-sft
+title: Chat SFT with images on Inkling 2 Small
+status: experimental
+task: sft
+methods:
+  - lora
+  - full-parameter
+datasets: []
+precision:
+  - bfloat16
+provenance: null
+last_validated: null

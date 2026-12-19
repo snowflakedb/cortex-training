@@ -110,3 +110,70 @@ def normalize_lora_peft_config(
         "target_modules": target_modules,
         "target_parameters": target_parameters,
     }
+
+
+# Served expert weights of the Inkling 2 checkpoints whose sampler cannot apply expert LoRA, as each
+# checkpoint's config.json ``quantization_config`` gives them. vLLM's Inkling 2 experts take no LoRA when
+# they are served quantized, so an adapter on them would be trained and never sampled.
+INKLING2_SERVED_QUANTIZATION: dict[str, dict[str, Any]] = {
+    "thinkingmachines/Inkling-2-Small-MXFP8": {
+        "quant_method": "fp8",
+        "activation_scheme": "dynamic",
+        "weight_block_size": [1, 32],
+        "scale_fmt": "ue8m0",
+        "modules_to_not_convert": ["model.llm.unembed", "model.visual", "model.llm.layers.*.attn.*"],
+    },
+}
+
+
+def expert_precision_from_quantization(quantization: dict[str, Any] | None) -> str | None:
+    """The 8-bit format of the experts a ``quantization_config`` describes, or ``None`` for BF16 experts."""
+    if not quantization:
+        return None
+    method = quantization.get("quant_method")
+    if (
+        method == "fp8"
+        and list(quantization.get("weight_block_size") or []) == [1, 32]
+        and quantization.get("scale_fmt") == "ue8m0"
+    ):
+        return "MXFP8"
+    if method == "modelopt" and str(quantization.get("quant_algo", "")).upper() == "NVFP4":
+        return "NVFP4"
+    return None
+
+
+def served_expert_precision(model_name: Any) -> str | None:
+    """MXFP8 or NVFP4 when *model_name* is an Inkling 2 whose sampler serves its experts in 8 bits."""
+    if not isinstance(model_name, str) or model_name not in INKLING2_SERVED_QUANTIZATION:
+        return None
+    return expert_precision_from_quantization(INKLING2_SERVED_QUANTIZATION[model_name])
+
+
+def lora_expert_targets(peft_config: dict[str, Any]) -> list[str]:
+    """The ``target_parameters`` and ``target_modules`` of *peft_config* that name the MoE experts."""
+    targets = list(peft_config.get("target_parameters") or [])
+    modules = peft_config.get("target_modules") or []
+    targets += [modules] if isinstance(modules, str) else list(modules)
+    return [
+        target
+        for target in targets
+        if isinstance(target, str) and any(part.startswith("experts") for part in target.split("."))
+    ]
+
+
+def check_expert_lora_servable(model_name: Any, peft_config: Any, *, location: str = "peft_config") -> None:
+    """Refuse a sampler's LoRA on the experts of an Inkling 2 whose sampler serves them in 8 bits.
+
+    An early refusal for the names in ``INKLING2_SERVED_QUANTIZATION``: the service's check of the model it
+    serves is the authority, so any other name passes here."""
+    precision = served_expert_precision(model_name)
+    if precision is None or not isinstance(peft_config, dict):
+        return
+    expert_targets = lora_expert_targets(peft_config)
+    if expert_targets:
+        raise ValueError(
+            f"{location} targets the experts of {model_name} ({expert_targets}), whose sampler serves its "
+            f"experts in {precision}: vLLM cannot apply LoRA to {precision} experts, so the adapter would be "
+            "trained and never sampled. Expert LoRA needs BF16-served experts; attention-only targets "
+            "(target_modules) are accepted."
+        )
