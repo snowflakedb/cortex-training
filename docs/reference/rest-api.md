@@ -1231,6 +1231,44 @@ When per-step peak-memory reporting is enabled (see
 current `/forward-backward` plus `/step` cycle; `cpu_peak` is rank 0's current
 process RSS. The key is absent when the setting is disabled.
 
+#### Router gate drift
+
+For a mixture-of-experts model with router statistics enabled for the job
+(`extra_training={"router_stats_sample_stride": N}` with `N` greater than `0`;
+the typed client has no field for it), each `/step` result also carries
+`router_gate_drift`: how far every router's gate weights have moved since the
+job's model was built.
+
+```json
+{
+  "global_steps": 12,
+  "last_lr": 0.00002,
+  "router_gate_drift": {
+    "steps_since_reference": 12,
+    "routers": {
+      "<router-name>": {
+        "relative_distance": 0.0031,
+        "row_cosine_min": 0.9992,
+        "row_cosine_p05": 0.9997
+      }
+    }
+  }
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `steps_since_reference` | The number of `/step` calls since the reference copy of the gate weights was taken |
+| `routers` | One entry per router, keyed by the router's module name |
+| `relative_distance` | The Frobenius norm of the gate weight's change, divided by the norm of the reference weight. `null` when the reference is all zeros and the weight has changed |
+| `row_cosine_min`, `row_cosine_p05` | The minimum and the 5th percentile (linear interpolation) over experts of the cosine between an expert's gate row and its row in the reference. An unchanged all-zero row has cosine `1` |
+
+The reference is the gate weights the model was built with; a checkpoint
+restored afterwards does not replace it. The key is absent when router
+statistics are not enabled, for a model with no router, and when the server
+could not report the values: the step has still run, and a later step reports
+normally.
+
 ### 6.3 Save checkpoint - `POST /{job_id}/save`
 
 ```json
@@ -3438,7 +3476,7 @@ These are conventional backend results, not closed REST schemas:
 | Operation | Common result |
 |---|---|
 | `forward-backward` | `job_id`, `avg_loss`, `metrics`, `post_process_outputs`; `metrics` carries the ratio-control metrics when those controls are active (see [section 10.3](#103-arctictraining-extensions)) |
-| `step` | `global_steps`, `last_lr`, optional `peak_memory` |
+| `step` | `global_steps`, `last_lr`, optional `peak_memory`, optional `router_gate_drift` (see [section 6.2](#62-optimizer-step---post-job_idstep)) |
 | `save` | `job_id`, `stage_path` (carries the `cp_<uuid>` id), `checkpoint_path`, `checkpoint_tag`, `version` — no `checkpoint_id` key in the observed release (see 6.3) |
 | `load` | `checkpoint_id` and backend load metadata |
 | `generate` | `job_id`, `results[]` |
