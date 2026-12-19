@@ -1043,7 +1043,10 @@ cortex-training download-log JOB_ID --output-dir /path/to/dir --resume
 ```
 
 Files are written as `<output_dir>/<sub_job_id>/<filename>` so siblings
-do not collide, readable only by you. When `--output-dir` is omitted, the
+do not collide, readable only by you. A file in a subdirectory keeps it: a
+sampling sub-job's engine step profile (see
+[`engine_step_profile`](rest-api.md#engine-step-profile)) is written to
+`<output_dir>/<sub_job_id>/engine_step_profile/<file>`. When `--output-dir` is omitted, the
 current working directory is used instead. Each file goes straight to disk, so
 a large log does not need as much memory, and replaces the earlier copy only
 once it is complete. Progress is one line per file on stderr. The CLI also
