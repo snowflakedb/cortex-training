@@ -6,10 +6,17 @@ from recipes.rl_quickstart.runner import train
 
 QWEN3_8_27B = "Qwen/Qwen3.8-27B"
 QWEN3_6_35B_A3B = "Qwen/Qwen3.6-35B-A3B"
+QWEN4_35B_A3B = "Qwen/Qwen4-35B-A3B"
 EXAMPLE_MODELS = (QWEN3_6_35B_A3B, QWEN3_8_27B)
 # Qwen3.5's chat format without thinking, for the example's models: tinker-cookbook's default renderers for them
 # think, which 1,024 response tokens can't hold.
 EXAMPLE_RENDERER = "qwen3_5_disable_thinking"
+# Renderers without thinking for the models whose tinker-cookbook default thinks.
+RENDERERS = {
+    QWEN3_6_35B_A3B: EXAMPLE_RENDERER,
+    QWEN3_8_27B: EXAMPLE_RENDERER,
+    QWEN4_35B_A3B: "qwen4_disable_thinking",
+}
 # A serving image with the media support these models need (Arctic Platform's Qwen3.5 vision-language loading, a
 # vision tower whose attention stays local under sequence parallelism, and one that attends with SDPA under
 # FlashAttention 4), which the deployed image does not have yet.
@@ -31,8 +38,7 @@ class Config:
     hardware: str = "h200"
     lora: bool = True
     job_config: str | None = None
-    # None uses EXAMPLE_RENDERER for a model in EXAMPLE_MODELS, and tinker-cookbook's top recommended renderer for
-    # another.
+    # None uses the model's renderer in RENDERERS, and tinker-cookbook's top recommended renderer for another model.
     renderer_name: str | None = None
     # None keeps the job's value.
     lr: float | None = None
@@ -59,8 +65,9 @@ class Config:
     entropy_coeff: float = 0.0
     remove_constant_reward_groups: bool = True
 
+    # None uses EXAMPLE_IMAGE_TAG for a model in EXAMPLE_MODELS, and the image the service picks for another model.
     # Passing a tag also turns on the create-job debug options for the run.
-    debug_image_tag: str | None = EXAMPLE_IMAGE_TAG
+    debug_image_tag: str | None = None
     eval_every: int = 5
     eval_temperature: float | None = 0.0
     eval_max_tokens: int | None = None
@@ -76,8 +83,9 @@ class Config:
 
 
 def main(config: Config) -> None:
+    config = chz.replace(config, renderer_name=config.renderer_name or RENDERERS.get(config.model))
     if config.model in EXAMPLE_MODELS:
-        config = chz.replace(config, renderer_name=config.renderer_name or EXAMPLE_RENDERER)
+        config = chz.replace(config, debug_image_tag=config.debug_image_tag or EXAMPLE_IMAGE_TAG)
     n_test = 128 if config.n_test is None else config.n_test
     task = GeometryTask(
         model=config.model,

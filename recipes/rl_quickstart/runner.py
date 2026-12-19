@@ -269,7 +269,8 @@ def train(config: Config, task: Task) -> None:
     seed = 42 if seed is None else int(seed)
 
     tokenizer, renderer, renderer_name = build_renderer(model_name, config.renderer_name)
-    pad_token_id = tokenizer.pad_token_id or tokenizer.eos_token_id
+    # tinker-cookbook's tml-renderers tokenizers (Inkling, Qwen4) have no pad_token_id.
+    pad_token_id = getattr(tokenizer, "pad_token_id", None) or tokenizer.eos_token_id
     logger.info("Using renderer: %s", renderer_name)
 
     logger.info("Loading %s dataset...", task.name)

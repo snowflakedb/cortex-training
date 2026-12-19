@@ -283,7 +283,7 @@ class TestRunnerMediaPrompts:
         renderer = SimpleNamespace(get_stop_sequences=lambda: ["<|im_end|>"])
         ml_logger = SimpleNamespace(log_metrics=lambda *args, **kwargs: None, close=lambda: None)
         monkeypatch.setattr(runner, "job_body", lambda config: body)
-        tokenizer = SimpleNamespace(pad_token_id=0, eos_token_id=0)
+        tokenizer = SimpleNamespace(eos_token_id=0)
         monkeypatch.setattr(runner, "build_renderer", lambda model, renderer_name=None: (tokenizer, renderer, "fake"))
         monkeypatch.setattr(runner, "make_client", lambda *args, **kwargs: _Client())
         monkeypatch.setattr(runner, "running_job", lambda client, body, job_id=None: nullcontext(job_id or "job-1"))

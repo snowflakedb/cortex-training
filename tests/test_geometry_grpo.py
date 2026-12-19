@@ -110,10 +110,11 @@ RENDERER = geometry_train.EXAMPLE_RENDERER
         ({}, RENDERER),
         ({"renderer_name": "qwen3_5"}, "qwen3_5"),
         ({"model": geometry_train.QWEN3_8_27B, "lora": False}, RENDERER),
+        ({"model": geometry_train.QWEN4_35B_A3B, "lora": False}, "qwen4_disable_thinking"),
         ({"model": "Qwen/Qwen3-VL-8B-Instruct"}, None),
     ],
 )
-def test_example_models_take_the_examples_renderer(monkeypatch, overrides, renderer_name):
+def test_a_model_whose_default_renderer_thinks_takes_one_without_thinking(monkeypatch, overrides, renderer_name):
     seen = []
     monkeypatch.setattr(geometry_train, "GeometryTask", lambda **kwargs: SimpleNamespace(**kwargs))
     monkeypatch.setattr(geometry_train, "train", lambda config, task: seen.append((config, task)))
@@ -125,10 +126,28 @@ def test_example_models_take_the_examples_renderer(monkeypatch, overrides, rende
     assert task.model == config.model
 
 
-def test_a_default_run_takes_the_examples_release_image(catalog_job):
-    body = catalog_job()
+@pytest.mark.parametrize(
+    ("overrides", "image_tag"),
+    [
+        ({}, geometry_train.EXAMPLE_IMAGE_TAG),
+        ({"model": geometry_train.QWEN3_8_27B, "lora": False}, geometry_train.EXAMPLE_IMAGE_TAG),
+        ({"debug_image_tag": "release_other"}, "release_other"),
+        ({"model": geometry_train.QWEN4_35B_A3B, "lora": False}, None),
+        ({"model": geometry_train.QWEN4_35B_A3B, "lora": False, "debug_image_tag": "release_other"}, "release_other"),
+    ],
+)
+def test_only_the_example_models_default_to_the_examples_release_image(monkeypatch, overrides, image_tag):
+    from recipes.rl_quickstart import runner
 
-    assert body["debug"] == {"job": {"image_tag": geometry_train.EXAMPLE_IMAGE_TAG}}
+    monkeypatch.setenv("CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS", "0")
+    seen = []
+    monkeypatch.setattr(geometry_train, "GeometryTask", lambda **kwargs: SimpleNamespace(**kwargs))
+    monkeypatch.setattr(geometry_train, "train", lambda config, task: seen.append(config))
+
+    geometry_train.main(geometry_train.Config(**overrides))
+
+    [config] = seen
+    assert runner.job_body(config).get("debug") == ({"job": {"image_tag": image_tag}} if image_tag else None)
     assert geometry_train.EXAMPLE_IMAGE_TAG.startswith("release_")
 
 
