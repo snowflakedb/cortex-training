@@ -57,13 +57,44 @@ and tinker-cookbook's `distillation/train_on_policy.py`, applied per token over
 whole multi-turn episodes, with the KL advantage clipped and the learning rate
 decayed.
 
-The student and teacher must share a tokenizer, so pick a teacher from the
-student's model family. Before it creates any job, the example checks this,
-checks that the tool turns it appends match each model's chat template, and
-checks that the teacher's window fits the longest conversation it will score.
-It also checks every teacher score, and checks that the server's teacher term
-covered exactly the scored tokens. Updates are fully on-policy: no
-`old_log_probs_shifted` is sent, so `eps_clip` has no effect.
+A teacher from the student's model family scores the student's token ids
+directly. Before it creates any job, the example checks that the tool turns it
+appends match each model's chat template, and checks that the teacher's window
+fits the longest conversation it will score. It also checks every teacher score,
+and checks that the server's teacher term covered exactly the scored tokens.
+Updates are fully on-policy: no `old_log_probs_shifted` is sent, so `eps_clip`
+has no effect.
+
+### A teacher with its own tokenizer
+
+A teacher whose tokenizer differs from the student's (for example
+DeepSeek-V4.1-Flash or GLM-5.3-Flash teaching a Qwen3.5 student) cannot score the
+student's token ids. The example then renders each episode again in the
+teacher's chat format, with the same user message and tool results and each
+agent turn as an assistant message carrying the turn's text and tool calls,
+which the teacher's template writes in its own tool-call syntax. The teacher
+scores that conversation, and `cross_tokenizer.py` maps its log probabilities
+back onto the student's tokens:
+
+- **Anchors:** byte positions that mean the same in both renderings of a turn:
+  its start, the start and end of the turn's text, each function name and each
+  argument value, and inside them every offset that is a token boundary for both
+  tokenizers.
+- **Segments:** between two consecutive anchors that are token boundaries on both
+  sides, a segment's log probability is the sum over its tokens, under each
+  model. A segment between atoms is call syntax, which also carries the decision
+  to call a tool.
+- **Per token:** each student token in a segment trains on the segment's log
+  ratio divided by its student token count; the call syntax after a turn's last
+  argument, the end-of-turn token, and tokens that straddle an anchor get a ratio
+  of zero. `teacher/anchored_fraction` logs the share of student tokens that get
+  a ratio.
+
+This needs a byte-level BPE student tokenizer (Qwen's) and Qwen XML tool calls; an
+episode with a call it cannot parse, or whose turns the teacher's template
+renders differently once later turns follow, trains with a ratio of zero
+(`teacher/unrendered_episodes`). Such a teacher does not play the step-0
+evaluation and cannot judge, so set `judge=`.
 
 ## Run
 
@@ -186,10 +217,33 @@ turns. Logged metrics:
 | `train/kl/k1_per_token`, `train/kl/k3_per_token` | Reverse-KL estimates on the training episodes, from the student's sampling log probabilities |
 | `teacher_term_token_count`, `teacher_log_ratio_sum`, `teacher_clipped_log_ratio_sum` | The server's teacher-term metrics |
 | `teacher/clipped_fraction` | Share of trained tokens whose `log p_teacher - log p_student` falls outside the clip, using the student's sampling log probabilities |
+| `teacher/anchored_fraction` | With a teacher that has its own tokenizer, the share of student tokens that get a teacher ratio |
+| `teacher/unrendered_episodes`, `teacher/too_long_episodes` | With such a teacher, episodes that train with a ratio of zero: not renderable in its format, or longer than its window |
 
 Every episode is also written to `log_path`: `train_episodes.jsonl` and
 `eval_episodes.jsonl` record each final answer, its grade, and how the episode
 ended, with a few full transcripts per step.
+
+### Teachers with their own tokenizer
+
+Validated on B300s with the default settings, so with `eval_every=5`: the table
+gives the mean of the evaluations at steps 30, 35 and 40. One run per pair.
+
+| Teacher → student | Step 0 | Lowest (step) | Mean of steps 30, 35, 40 | Step 40 | `teacher/anchored_fraction` |
+|---|---|---|---|---|---|
+| DeepSeek-V4.1-Flash → Qwen3.5-4B | 72.0% | 72.0% (0) | 89.0% | 90.5% | 0.80 |
+| GLM-5.3-Flash → Qwen3.5-4B | 71.5% | 43.5% (5) | 87.0% | 87.0% | 0.76 |
+| DeepSeek-V4.1-Flash → Qwen3.5-2B | 37.0% | 37.0% (0) | 77.2% | 74.5% | 0.81 |
+| GLM-5.3-Flash → Qwen3.5-2B | 41.0% | 41.0% (0) | 77.5% | 76.5% | 0.74 |
+
+The catalog has no B300 sampling files for these teachers, so the runs passed
+their H200 inference files with `hardware` set to `B300` as
+`teacher_job_config=` (DeepSeek-V4.1-Flash's is its LoRA serving file without
+`peft_config`: TP8 with expert parallelism; GLM-5.3-Flash's is TP4). The judge
+was the default Qwen3-30B-A3B. A full-weight Qwen3.5 student on B300 needs a
+serving image in which its vision tower attends with SDPA under FlashAttention 4
+([Arctic-Platform#741](https://github.com/Snowflake-AI-Research/Arctic-Platform/pull/741)),
+passed with `debug_image_tag=`.
 
 ## Options
 
@@ -228,8 +282,13 @@ lower its `n_gpus`, and pass `job_config=serve.json` instead of `model=` and
 
 ## Troubleshooting
 
-- `student and teacher tokenizers differ`: pick a teacher from the same model
-  family; the teacher scores the student's token ids directly.
+- `cross-tokenizer distillation needs a byte-level BPE student tokenizer`: a
+  teacher with its own tokenizer needs a student whose tokens map to exact bytes;
+  pick a Qwen student.
+- `a teacher with its own tokenizer cannot judge`: set `judge=`.
+- `teacher/anchored_fraction` is low: most of the student's turns are tool-call
+  syntax the teacher writes differently, or the episodes do not render in the
+  teacher's format (`teacher/unrendered_episodes`).
 - `appended tool turns do not match its chat template`: the model's chat
   template formats tool results differently from the Qwen layout this example
   appends; pick a Qwen3 or Qwen3.5-family model.
