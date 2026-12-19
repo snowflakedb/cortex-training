@@ -3439,6 +3439,21 @@ which together decide which rows pack into a call. To fix it, lower `sp_size`
 (`sp_size` 1 never splits), or change `max_tokens_per_mb` or the rows' lengths
 so each item's tokens sit inside one window.
 
+Inkling 2 is the exception: its training job lets an image's tokens cross a
+window boundary, so an Inkling 2 image that straddles one is trained on, with
+no error, and no `sp_size`, `max_tokens_per_mb` or row-length change is needed
+for it. A row longer than the context length (`max_seq_len`) is still refused.
+
+Inkling 2 takes no `video` kind in a training batch: a clip is sent as
+timestamped frames, as sampling serves it. Each frame the engine's video loader
+picks (`num_frames`, 32 by default, spread evenly over the clip, or every frame
+of a shorter clip) is its timestamp text `<{t:.1f} seconds>` (t = the frame's
+index / the clip's fps), tokenized without special tokens, followed by the
+frame as an image: the marker `<|content_image|>` (200005), then one image pad
+(200054) per 40x40 tile, with the frame's pixels as one `image` item. The
+Python SDK's `cortex_training.media.video_as_frames` returns these `input_ids`
+and the frames as PNG images.
+
 ---
 
 ## 11. Result summary

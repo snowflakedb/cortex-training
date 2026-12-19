@@ -1,0 +1,11 @@
+id: video-inkling-synthetic-video-qa-sft
+title: Synthetic video QA SFT on Inkling 2 Small
+status: experimental
+task: sft
+methods:
+  - lora
+datasets: []
+precision:
+  - bfloat16
+provenance: null
+last_validated: null

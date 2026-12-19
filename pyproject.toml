@@ -39,6 +39,8 @@ cortex-training = "cortex_training.cli:main"
 ct = "cortex_training.cli:main"
 
 [project.optional-dependencies]
+# cortex_training.media.video_as_frames decodes video clips with OpenCV.
+video = ["opencv-python-headless"]
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
@@ -58,7 +60,8 @@ pythonpath = ["src"]
 
 # Docstring lint for the public API; see "Public API docstrings" in AGENTS.md.
 # Run it with `ruff check`. `include` lists the modules that define the names in
-# cortex_training.__all__ (tests/test_public_api_docstrings.py keeps it complete),
+# cortex_training.__all__ (tests/test_public_api_docstrings.py keeps it complete)
+# and the public module cortex_training.media,
 # and Ruff reads each module's own `__all__` to tell public from internal for D1xx.
 [tool.ruff]
 include = [
@@ -66,6 +69,7 @@ include = [
     "src/cortex_training/client/core.py",
     "src/cortex_training/model_deployment.py",
     "src/cortex_training/_artifact_download.py",
+    "src/cortex_training/media.py",
 ]
 
 [tool.ruff.lint]
