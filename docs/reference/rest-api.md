@@ -1213,7 +1213,10 @@ Typical result:
 {"global_steps": 12, "last_lr": 0.00002}
 ```
 
-`last_lr` may be a scalar or list depending on the backend.
+`last_lr` may be a scalar or list depending on the backend. With
+`moe_expert_bias_update_rate` set (see
+[section 8.7](#87-moe-expert-bias-balancing)), the result also carries
+`moe_expert_load` and `moe_expert_bias`.
 
 When per-step peak-memory reporting is enabled (see
 [section 8.5](#85-memory-diagnostics-settings)), the result also carries a
@@ -2899,6 +2902,62 @@ The flag is rejected unless all of these hold:
   `external_stage_path`.
 - `speculative_config.model` is not set. A job names its draft either by `model`
   or by this flag, not both.
+
+### 8.7 MoE expert-bias balancing
+
+`training_config.moe_expert_bias_update_rate` turns on auxiliary-loss-free
+load balancing ([arXiv 2408.15664](https://arxiv.org/abs/2408.15664)) for a
+mixture-of-experts training sub-job: after each applied optimizer step, the
+server nudges every MoE layer's `expert_bias` toward the experts that were
+routed fewer tokens. The bias only selects experts; it never weights their
+outputs. The typed client has no field for it, so pass it through
+`extra_training`.
+
+| Key | Type | Effect |
+|---|---|---|
+| `moe_expert_bias_update_rate` | finite number, at least `0` | The update rate `u`. `null` or `0` (the default) leaves the feature off |
+
+```python
+training = SubJobConfig.training_job(
+    model_name="<model>",
+    optimizer={"name": "AdamW", "lr": 1e-5},
+    max_seq_len=8192,
+    train_batch_size=64,
+    n_gpus=16,
+    extra_training={"moe_expert_bias_update_rate": 0.001},
+)
+```
+
+For each applied `/step`, with `c` the number of tokens routed to each expert
+by every `/forward-backward` request since the previous step (summed over all
+ranks) and `d = u * sign(mean(c) - c)`, each layer's bias moves by
+`d - mean(d)`. A step that the optimizer skips (`update_successful` of `0.0`)
+does not move the bias, and the load of the requests before it is dropped.
+
+An enabled rate is refused unless all of these hold:
+
+- the job trains full weights: it has an `optimizer` and no `peft_config`
+  (a LoRA weight sync sends adapters, never the bias);
+- the router is not frozen (`moe.freeze_router`);
+- `model_provider` is `arctic` and `ep_size` is greater than `1`;
+- the model is GLM-5.3, currently the only model whose weight sync to a
+  sampling sub-job is tested to deliver the updated bias.
+
+The field-level checks refuse the create request; the model checks fail the
+training sub-job when it starts, with a configuration error.
+
+With the feature on, the `/step` result also carries these keys:
+
+| Key | Meaning |
+|---|---|
+| `moe_expert_load` | An object from MoE layer name to a list with the number of tokens the step's requests routed to each expert, summed over ranks |
+| `moe_expert_bias` | The same layer names, each with the list of new per-expert bias values. Present only when the optimizer applied the step |
+| `moe_expert_bias_skipped` | A message, present only when the load of the step's requests could not be reported. The optimizer step has run, and the bias was not updated |
+
+If the bias update itself fails after the optimizer step has applied, the step
+fails and the training sub-job stops its workers, rather than let a retry run
+against weights and biases that may no longer agree. Resume from a saved
+checkpoint.
 
 ---
 
