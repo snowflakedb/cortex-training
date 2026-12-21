@@ -1384,15 +1384,15 @@ class TrainingConfig(BaseModel):
     block that holds only `gradient_clipping` moves that value to the `gradient_clipping` field
     and leaves `optimizer` empty. Other fields that you pass are kept in `model_extra` and sent to
     the service, but not all unchanged. A `peft_config` is checked and rewritten into a standard
-    form, and a `ds_config` that uses DeepSpeed ZeRO stage 3 is rejected. In the other fields and in
-    a `prime_rl` block, `fp32_lm_head` and `fused_lm_head_token_chunk_size` are rejected unless
+    form. The DeepSpeed batch settings must match the GPU layout, and ZeRO stage 3 is rejected.
+    In the other fields and in a `prime_rl` block, `fp32_lm_head` and `fused_lm_head_token_chunk_size` are rejected unless
     `fused_cross_entropy` is `false`. An invalid value raises `pydantic.ValidationError`.
 
     Attributes:
         optimizer: The optimizer settings, such as `{"name": "AdamW", "lr": 1e-4}`.
         max_seq_len: The maximum sequence length for training. Must be greater than 0.
         train_batch_size: The training batch size. Must be greater than 0.
-        n_gpus: The number of GPUs, which is the data-parallel size. Must be greater than 0.
+        n_gpus: The number of GPUs. Must be positive and divisible by `sp_size` (default 1).
         gradient_clipping: The gradient clipping threshold.
         multiplex_job_id: The sub-job, as `{job_id}:{sub_job_type}:{index}`, in another job
             whose GPUs this sub-job shares.
@@ -1439,6 +1439,7 @@ class TrainingConfig(BaseModel):
         extra = self.model_extra or {}
         _validate_primerl_lm_head_config(extra, location="training.extra")
         _reject_zero_stage_3(extra.get("ds_config"), location="training.extra.ds_config")
+        _validate_deepspeed_batch(self.n_gpus, extra, location="training")
         prime_rl = extra.get("prime_rl")
         if isinstance(prime_rl, dict):
             _validate_primerl_lm_head_config(prime_rl, location="training.extra.prime_rl")
@@ -1609,7 +1610,7 @@ class SubJobConfig(BaseModel):
             optimizer: The optimizer settings, such as `{"name": "AdamW", "lr": 0.0001}`.
             max_seq_len: The maximum sequence length for training.
             train_batch_size: The training batch size.
-            n_gpus: The number of GPUs, which is the data-parallel size.
+            n_gpus: The number of GPUs. Must be divisible by `sp_size` (default 1).
             gradient_clipping: The gradient clipping threshold.
             multiplex_job_id: The sub-job, as `{job_id}:{sub_job_type}:{index}`, in another job
                 whose GPUs this sub-job shares.
@@ -1757,6 +1758,32 @@ class SubJobConfig(BaseModel):
         return wire
 
 
+def _validate_deepspeed_batch(n_gpus: int, config: Mapping[str, Any], *, location: str) -> None:
+    """Check the effective DeepSpeed batch without adding server defaults to the request."""
+    sp_size = _positive_int(config.get("sp_size", 1), f"{location}.sp_size")
+    if n_gpus % sp_size:
+        raise ValueError(f"{location}.n_gpus={n_gpus} must be divisible by sp_size={sp_size}")
+
+    ds = config.get("ds_config")
+    if not isinstance(ds, dict):
+        return
+
+    # The service sets these defaults before applying overrides. The outer
+    # training_config.train_batch_size counts sequences and is independent.
+    dp_size = n_gpus // sp_size
+    path = f"{location}.ds_config"
+    micro = _positive_int(ds.get("train_micro_batch_size_per_gpu", 1), f"{path}.train_micro_batch_size_per_gpu")
+    steps = _positive_int(ds.get("gradient_accumulation_steps", 1), f"{path}.gradient_accumulation_steps")
+    batch = _positive_int(ds.get("train_batch_size", dp_size), f"{path}.train_batch_size")
+    expected = micro * steps * dp_size
+    if batch != expected:
+        raise ValueError(
+            f"{path}.train_batch_size={batch}, expected {expected} for "
+            f"train_micro_batch_size_per_gpu={micro}, gradient_accumulation_steps={steps}, "
+            f"n_gpus={n_gpus}, sp_size={sp_size}"
+        )
+
+
 def _reject_zero_stage_3(ds_config: Any, *, location: str) -> None:
     """Reject DeepSpeed ZeRO stage 3, which the service does not support."""
     zero_config = ds_config.get("zero_optimization") if isinstance(ds_config, dict) else None
@@ -1778,7 +1805,7 @@ _MODEL_PROVIDER_WIRE_ALIASES = {"arctic": "prime_rl"}
 
 
 def _validate_raw_sub_job_configs(sub_job_configs: list) -> None:
-    """Validate a raw create-job body in place: canonicalize every ``peft_config`` and reject ZeRO-3.
+    """Check the GPU layout and ZeRO stage and canonicalize every ``peft_config`` in place.
 
     The typed path validates these through :class:`TrainingConfig` /
     :class:`InferenceConfig`; this gives raw bodies the same guarantee so an
@@ -1798,6 +1825,10 @@ def _validate_raw_sub_job_configs(sub_job_configs: list) -> None:
                 job_config.get("ds_config"),
                 location=f"sub_job_configs[{index}].training_config.ds_config",
             )
+            if "n_gpus" in job_config:
+                location = f"sub_job_configs[{index}].training_config"
+                n_gpus = _positive_int(job_config["n_gpus"], f"{location}.n_gpus")
+                _validate_deepspeed_batch(n_gpus, job_config, location=location)
             provider = job_config.get("model_provider")
             if isinstance(provider, str) and provider in _MODEL_PROVIDER_WIRE_ALIASES:
                 job_config["model_provider"] = _MODEL_PROVIDER_WIRE_ALIASES[provider]
@@ -4321,9 +4352,9 @@ class CortexTrainingClient:
         """Create a job from a raw request body, for tooling that already has the JSON payload.
 
         `create_job` is the typed path for Python callers. The same sub-job rules apply: at most
-        one `training` sub-job, and no `log_probability` sub-jobs. An invalid `peft_config` or a
-        ZeRO stage 3 `ds_config` in the body raises `ValueError` before the request is sent, and a
-        valid `peft_config` is rewritten into a standard form. The rest of the body, including
+        one `training` sub-job, and no `log_probability` sub-jobs. An invalid `peft_config`, ZeRO
+        stage 3, or DeepSpeed batch settings that conflict with the GPU layout raise `ValueError`
+        before submission. A valid `peft_config` is rewritten into a standard form. The rest, including
         `optimizer`, is sent as given.
 
         Args:

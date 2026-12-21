@@ -719,6 +719,18 @@ def _write_lora_job(tmp_path, peft_config):
     return path
 
 
+def test_submit_dry_run_rejects_stale_deepspeed_batch(tmp_path):
+    path = tmp_path / "training.json"
+    training = {"n_gpus": 5, "ds_config": {"train_batch_size": 1}}
+    job = {"job_type": "training", "model_name": "gpt2", "training_config": training}
+    path.write_text(json.dumps({"sub_job_configs": [job]}), encoding="utf-8")
+    stderr = io.StringIO()
+
+    assert cli.main(["submit", str(path), "--dry-run"], stderr=stderr) == 1
+    assert "training_config.ds_config.train_batch_size=1" in stderr.getvalue()
+    assert "expected 5" in stderr.getvalue()
+
+
 def test_submit_dry_run_rejects_invalid_peft_config(tmp_path):
     stderr = io.StringIO()
     path = _write_lora_job(tmp_path, {"peft_type": "LORA", "target_modules": ["q_proj"]})

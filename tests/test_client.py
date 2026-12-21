@@ -193,6 +193,30 @@ class TestTrainingConfig:
             ds_config={"zero_optimization": {"stage": stage}},
         )
 
+    @pytest.mark.parametrize(
+        "ds_config",
+        [
+            {},
+            {"train_batch_size": 2},
+            {"train_micro_batch_size_per_gpu": 3, "gradient_accumulation_steps": 2, "train_batch_size": 12},
+        ],
+    )
+    def test_deepspeed_batch_uses_data_parallel_size(self, ds_config):
+        config = TrainingConfig(
+            optimizer={"type": "adamw"}, max_seq_len=128, train_batch_size=64,
+            n_gpus=8, sp_size=4, ds_config=dict(ds_config),
+        )
+        # Defaults participate in validation but stay out of the request.
+        assert config.to_wire()["ds_config"] == ds_config
+        assert config.to_wire()["train_batch_size"] == 64
+
+    def test_deepspeed_batch_uses_server_default_for_omitted_batch_size(self):
+        with pytest.raises(ValidationError, match=r"train_batch_size=2.*expected 4"):
+            TrainingConfig(
+                optimizer={"type": "adamw"}, max_seq_len=128, train_batch_size=64,
+                n_gpus=8, sp_size=4, ds_config={"gradient_accumulation_steps": 2},
+            )
+
     def test_validate_accepts_nested_primerl_fused_ce_false(self):
         TrainingConfig(
             optimizer={"type": "adamw"}, max_seq_len=128, train_batch_size=1, n_gpus=2,
@@ -2265,6 +2289,23 @@ class TestCreateJob:
             ValueError,
             match=r"sub_job_configs\[0\]\.training_config\.peft_config\.peft_type",
         ):
+            c.create_job_from_body(body)
+        c._session.post.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "training, message",
+        [
+            ({"n_gpus": 5, "ds_config": {"train_batch_size": 1}}, r"train_batch_size=1.*expected 5"),
+            ({"n_gpus": 5, "sp_size": 2}, r"n_gpus=5.*divisible by sp_size=2"),
+            ({"n_gpus": 4, "sp_size": 0}, r"sp_size must be a positive integer"),
+            ({"n_gpus": 4, "ds_config": {"train_micro_batch_size_per_gpu": False}},
+             r"train_micro_batch_size_per_gpu must be a positive integer"),
+        ],
+    )
+    def test_deepspeed_batch_rejected_before_post(self, training, message):
+        c = _make_client()
+        body = {"sub_job_configs": [{"job_type": "training", "training_config": training}]}
+        with pytest.raises(ValueError, match=message):
             c.create_job_from_body(body)
         c._session.post.assert_not_called()
 
