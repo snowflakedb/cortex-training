@@ -4326,7 +4326,7 @@ none of them.
 
 | Response field | Metadata key | Meaning |
 |---|---|---|
-| `desired_replicas` | `desired_replicas` | The number of replicas the deployment is set to serve with |
+| `desired_replicas` | `target_replicas` | The number of replicas the deployment is set to serve with |
 | `ready_replicas` | `ready_replicas` | The number of replicas ready to serve, or `null` when unknown |
 | `replicas` | `replica_details` | One entry per replica: `pod_status` (for example `Running`, `ContainerCreating`, or `CrashLoopBackOff`) and `last_ready_at`, an RFC 3339 time or `null` for a replica that was never ready |
 
@@ -4337,7 +4337,7 @@ The metadata's `replicas` key stays the replica count, so the list is
 ```json
 {"deployment": "sf-ct-<UUID>", "status": "SCALING", "class": "PRODUCTION",
  "name": "SUPPORT_BOT", "model": "DB.SCHEMA.SUPPORT_BOT",
- "desired_replicas": 3, "ready_replicas": 2,
+ "target_replicas": 3, "ready_replicas": 2,
  "replica_details": [{"pod_status": "Running", "last_ready_at": "2026-12-09T22:45:00Z"},
                      {"pod_status": "Running", "last_ready_at": "2026-12-09T22:45:00Z"},
                      {"pod_status": "ContainerCreating", "last_ready_at": null}]}
@@ -4541,25 +4541,25 @@ sends `POST /deployments/{id_or_name}:scale`, where the reference is an
 `sf-ct-<UUID>` ID or a `PRODUCTION` name as for `DELETE`, with the body:
 
 ```json
-{"target_replicas": 3}
+{"target_min_replicas": 3}
 ```
 
 `replicas` must be a whole number of at least 1; anything else is rejected
 before a request is sent. The service answers HTTP 202 with no body once it
 has saved the new count, and the client returns
-`{"deployment": <ID or name as given>, "desired_replicas": <N>}`. Replicas then
+`{"deployment": <ID or name as given>, "target_replicas": <N>}`. Replicas then
 start or stop: `get_model_deployment` shows `status` `SCALING` until they're
-done, and `desired_replicas` as the new count. Sending the same count again is
+done, and `target_replicas` as the new count. Sending the same count again is
 safe.
 
 | Answer | When | Retried |
 |---|---|---|
-| 400 | The body is missing, or `target_replicas` is below 1 | No |
+| 400 | The body is missing, or `target_min_replicas` is below 1 | No |
 | 403, code `517600` | The deployments API or deployment scaling isn't enabled for the account | No |
 | 403 | The role can see the deployment's MODEL DEPLOYMENT but lacks `ALTER` on it | No |
 | 404 | No such deployment in the schema, or the role can't see it | Only without the job-not-found code `517601` |
 | 409 | The deployment isn't running, isn't a `PRODUCTION` deployment that can scale, would need more GPUs than the account can use, or can never fit; or another scale is still in progress (try again when it finishes). Nothing changes | No |
-| 500, 503, or 504, code `517604` | The scale wasn't confirmed: the new count might or might not be saved. The client sends the same count again, which is safe. If it still fails, check `desired_replicas` with `get_model_deployment` | Yes ([section 3.5](#35-retries)) |
+| 500, 503, or 504, code `517604` | The scale wasn't confirmed: the new count might or might not be saved. The client sends the same count again, which is safe. If it still fails, check `target_replicas` with `get_model_deployment` | Yes ([section 3.5](#35-retries)) |
 
 Every error is shown as in [section 14.7](#147-errors), with the service's
 code and message, which say why. For example:

@@ -554,7 +554,7 @@ def test_a_record_with_replicas_shows_one_status_and_each_replica():
     assert out["deployment"] == DEPLOYMENT_ID
     assert out["status"] == "SCALING"
     assert (out["replicas"], out["gpus_per_replica"], out["max_seq_len"]) == (3, 2, 2048)
-    assert (out["desired_replicas"], out["ready_replicas"]) == (3, 2)
+    assert (out["target_replicas"], out["ready_replicas"]) == (3, 2)
     assert out["replica_details"] == REPLICA_DETAILS
     assert (out["name"], out["model"]) == (NAME, "DB.SCH.SUPPORT_BOT")
     assert_no_job_access(instance)
@@ -565,7 +565,7 @@ def test_describe_shows_the_replica_fields_beside_the_status():
 
     out = instance.describe_model_deployment(NAME)
 
-    assert (out["status"], out["desired_replicas"], out["ready_replicas"]) == ("SCALING", 3, 2)
+    assert (out["status"], out["target_replicas"], out["ready_replicas"]) == ("SCALING", 3, 2)
     assert out["replica_details"] == REPLICA_DETAILS
     assert out["spec"]["deployment"] == {
         "class": "PRODUCTION",
@@ -588,7 +588,7 @@ def test_a_record_with_its_sub_job_listed_reads_the_same_settings_without_replic
 
     assert out["status"] == "READY"
     assert (out["replicas"], out["gpus_per_replica"], out["max_seq_len"]) == (2, 2, 2048)
-    assert not {"desired_replicas", "ready_replicas", "replica_details"} & out.keys()
+    assert not {"target_replicas", "ready_replicas", "replica_details"} & out.keys()
 
 
 def test_an_evaluation_record_with_replicas_keeps_its_id_and_an_unknown_ready_count():
@@ -607,7 +607,7 @@ def test_an_evaluation_record_with_replicas_keeps_its_id_and_an_unknown_ready_co
     out = instance.get_model_deployment(DEPLOYMENT_ID)
 
     assert (out["deployment"], out["status"], out["replicas"]) == (DEPLOYMENT_ID, "READY", 1)
-    assert (out["desired_replicas"], out["ready_replicas"], out["replica_details"]) == (1, None, [])
+    assert (out["target_replicas"], out["ready_replicas"], out["replica_details"]) == (1, None, [])
     assert out["base_url"] == instance.model_deployment_base_url
 
 
@@ -757,7 +757,7 @@ def test_a_record_without_a_live_state_leaves_out_the_ready_count_and_replicas()
     out = instance.get_model_deployment(NAME)
     described = instance.describe_model_deployment(NAME)
 
-    assert out["desired_replicas"] == 3
+    assert out["target_replicas"] == 3
     assert not {"ready_replicas", "replica_details"} & (out.keys() | described.keys())
     assert out.get("ready_replicas") is None
     assert (out["replicas"], out["status"]) == (3, "SCALING")
@@ -810,7 +810,7 @@ def test_list_reads_job_record_rows_with_the_job_status_and_no_replica_fields():
     [ready] = instance.list_model_deployments(status="ready")
 
     assert (ready["deployment"], ready["status"], ready["replicas"]) == (DEPLOYMENT_ID, "READY", 1)
-    assert not {"desired_replicas", "ready_replicas", "replica_details"} & ready.keys()
+    assert not {"target_replicas", "ready_replicas", "replica_details"} & ready.keys()
     assert run_list(instance, "--status", "ready") == {
         "deployments": [
             {
@@ -864,12 +864,12 @@ def test_scale_posts_the_target_count_by_name_or_id(reference):
 
     assert instance.scale_model_deployment(reference, 3) == {
         "deployment": reference,
-        "desired_replicas": 3,
+        "target_replicas": 3,
     }
 
     instance._session.post.assert_called_once()
     assert instance._session.post.call_args.args[0] == f"{PREFIX}/deployments/{reference}:scale"
-    assert instance._session.post.call_args.kwargs["json"] == {"target_replicas": 3}
+    assert instance._session.post.call_args.kwargs["json"] == {"target_min_replicas": 3}
     instance._session.get.assert_not_called()
     assert_no_job_access(instance)
 
@@ -959,10 +959,10 @@ def test_scale_resends_an_unconfirmed_scale_but_not_a_refusal(monkeypatch, statu
     not_confirmed = {"code": "517604", "message": SCALE_NOT_CONFIRMED}
     instance._session.post.side_effect = [response(not_confirmed, status), empty(202)]
 
-    assert instance.scale_model_deployment(NAME, 3)["desired_replicas"] == 3
+    assert instance.scale_model_deployment(NAME, 3)["target_replicas"] == 3
     assert [call.kwargs["json"] for call in instance._session.post.call_args_list] == [
-        {"target_replicas": 3},
-        {"target_replicas": 3},
+        {"target_min_replicas": 3},
+        {"target_min_replicas": 3},
     ]
 
     refused = {"code": "517604", "message": "Cortex training scaleDeployment failed: over the GPU cap"}
@@ -1011,7 +1011,7 @@ def test_cli_scale_prints_the_new_count_and_shows_a_refusal_on_stderr():
     )
 
     assert result == 0, stderr.getvalue()
-    assert json.loads(stdout.getvalue()) == {"deployment": NAME, "desired_replicas": 3}
+    assert json.loads(stdout.getvalue()) == {"deployment": NAME, "target_replicas": 3}
 
     instance._session.post.return_value = response(
         {"code": "517604", "message": "Cortex training scaleDeployment failed: deployment is not RUNNING"},

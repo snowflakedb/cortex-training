@@ -169,7 +169,7 @@ from cortex_training.model_deployment import OUT_NOTE
 from cortex_training.model_deployment import OUT_NAME
 from cortex_training.model_deployment import OUT_OWNER_ROLE
 from cortex_training.model_deployment import OUT_REPLICAS
-from cortex_training.model_deployment import OUT_DESIRED_REPLICAS
+from cortex_training.model_deployment import OUT_TARGET_REPLICAS
 from cortex_training.model_deployment import OUT_READY_REPLICAS
 from cortex_training.model_deployment import OUT_REPLICA_DETAILS
 from cortex_training.model_deployment import OUT_SCHEMA
@@ -216,7 +216,7 @@ from cortex_training.model_deployment import WIRE_REGISTRY_MODEL_NAME
 from cortex_training.model_deployment import WIRE_REGISTRY_MODEL_VERSION
 from cortex_training.model_deployment import WIRE_REPLICA_LAST_READY_AT
 from cortex_training.model_deployment import WIRE_REPLICA_POD_STATUS
-from cortex_training.model_deployment import WIRE_TARGET_REPLICAS
+from cortex_training.model_deployment import WIRE_TARGET_MIN_REPLICAS
 
 # tenacity renamed wait_exponential_jitter's `initial` to `multiplier` (and warns on
 # `initial`); the oldest supported tenacity has only `initial`.
@@ -2283,7 +2283,7 @@ def _deployment_replica_fields(record: Mapping[str, Any]) -> dict[str, Any]:
     ``last_ready_at`` that's ``None`` for a replica that was never ready.
 
     Returns:
-        ``desired_replicas``, ``ready_replicas``, and ``replica_details``, each only when
+        ``target_replicas``, ``ready_replicas``, and ``replica_details``, each only when
         the record has it.
 
     Raises:
@@ -2291,7 +2291,7 @@ def _deployment_replica_fields(record: Mapping[str, Any]) -> dict[str, Any]:
     """
     fields: dict[str, Any] = {}
     if WIRE_DESIRED_REPLICAS in record:
-        fields[OUT_DESIRED_REPLICAS] = _deployment_int(
+        fields[OUT_TARGET_REPLICAS] = _deployment_int(
             record[WIRE_DESIRED_REPLICAS], location=WIRE_DESIRED_REPLICAS
         )
     if WIRE_READY_REPLICAS in record:
@@ -2426,7 +2426,7 @@ def _model_deployment_description(
             OUT_STATUS_REASON,
             OUT_STATUS_DETAILS,
             OUT_FAILURE,
-            OUT_DESIRED_REPLICAS,
+            OUT_TARGET_REPLICAS,
             OUT_READY_REPLICAS,
             OUT_REPLICA_DETAILS,
             OUT_BASE_URL,
@@ -5720,7 +5720,7 @@ class CortexTrainingClient:
 
         The call returns once the service accepts the new count. Replicas then start or
         stop, and `get_model_deployment` shows status `SCALING` until they're done, with
-        the new count as `desired_replicas`. Sending the same count again is safe. The
+        the new count as `target_replicas`. Sending the same count again is safe. The
         service refuses a deployment that isn't running, can't scale, or would need more
         GPUs than the account can use, and nothing changes. Scaling needs access to the
         deployment's job and the ALTER privilege on its MODEL DEPLOYMENT, and deployment
@@ -5731,7 +5731,7 @@ class CortexTrainingClient:
             replicas: The number of replicas to serve with, at least 1.
 
         Returns:
-            A dictionary with the `deployment` ID or name as given and `desired_replicas`,
+            A dictionary with the `deployment` ID or name as given and `target_replicas`,
                 the new count.
 
         Raises:
@@ -5745,10 +5745,10 @@ class CortexTrainingClient:
         self._send(
             "POST",
             f"{self._prefix}/deployments/{quote(deployment_id, safe='$')}:scale",
-            json={WIRE_TARGET_REPLICAS: replicas},
+            json={WIRE_TARGET_MIN_REPLICAS: replicas},
             retry_on=_is_transient_scale_error,
         )
-        return {OUT_DEPLOYMENT: deployment_id, OUT_DESIRED_REPLICAS: replicas}
+        return {OUT_DEPLOYMENT: deployment_id, OUT_TARGET_REPLICAS: replicas}
 
     def iter_jobs(
         self,

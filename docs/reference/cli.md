@@ -1260,7 +1260,7 @@ cortex-training to list it.
 the `database` and `schema` it lives in, `created_at`, `creator`,
 `owner_role`, and its configuration grouped under `spec`. Where deployment
 scaling is enabled for the account, `describe` also shows the live status
-(such as `SCALING`), `desired_replicas`, `ready_replicas`, and
+(such as `SCALING`), `target_replicas`, `ready_replicas`, and
 `replica_details`, one `{"pod_status", "last_ready_at"}` entry per replica.
 `ready_replicas` and `replica_details` are left out when the service doesn't
 know the replicas' live state. `list` shows none of these: its status comes
@@ -1321,7 +1321,7 @@ cortex-training model-deployment scale SUPPORT_BOT --replicas 3
 ```
 
 ```json
-{"deployment": "SUPPORT_BOT", "desired_replicas": 3}
+{"deployment": "SUPPORT_BOT", "target_replicas": 3}
 ```
 
 Replicas then start or stop, and `describe` shows status `SCALING` until

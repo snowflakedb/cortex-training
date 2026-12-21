@@ -309,7 +309,7 @@ an account with deployment scaling:
 cortex-training model-deployment scale SUPPORT_BOT --replicas 3
 ```
 
-`describe` then shows status `SCALING`, with `desired_replicas`,
+`describe` then shows status `SCALING`, with `target_replicas`,
 `ready_replicas`, and each replica's `pod_status`, until the new count is
 ready. Scaling needs access to the deployment's job and the `ALTER` privilege
 on the deployment.

@@ -120,7 +120,7 @@ WIRE_READY_REPLICAS = "ready_replicas"
 WIRE_REPLICAS = "replicas"
 WIRE_REPLICA_POD_STATUS = "pod_status"
 WIRE_REPLICA_LAST_READY_AT = "last_ready_at"
-WIRE_TARGET_REPLICAS = "target_replicas"
+WIRE_TARGET_MIN_REPLICAS = "target_min_replicas"
 WIRE_SOURCE_CHECKPOINT_INFO = "source_checkpoint_info"
 WIRE_SOURCE_JOB_ID = "source_job_id"
 # Set by the server on a deployment that serves a registered Model Registry
@@ -199,7 +199,7 @@ OUT_REPLICAS = "replicas"
 # Where the account has deployment scaling: the replica count the deployment is
 # set to, the count ready to serve (None when unknown), and one entry per
 # replica with its pod_status and last_ready_at.
-OUT_DESIRED_REPLICAS = "desired_replicas"
+OUT_TARGET_REPLICAS = "target_replicas"
 OUT_READY_REPLICAS = "ready_replicas"
 OUT_REPLICA_DETAILS = "replica_details"
 OUT_CREATED_AT = "created_at"
