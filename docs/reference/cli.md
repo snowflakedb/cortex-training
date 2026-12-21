@@ -1201,7 +1201,8 @@ must be at most 8 or a multiple of 8. `inference` may also carry `vllm_config`,
 engine options. If it sets `tensor_parallel_size` or `pipeline_parallel_size`,
 their product must equal `gpus_per_replica`; if it sets neither, each replica
 runs with tensor parallelism across its GPUs. An `extra_env` in it must be an
-object of string values; the server decides which names it accepts
+object with non-empty names; values must be strings, and the server may refuse
+names or values it does not support
 ([REST API reference section 14.2](rest-api.md#142-deployment-spec)). `create --help` shows a full example
 spec, and `create --dry-run` checks a spec and prints it without connecting.
 

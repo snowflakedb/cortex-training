@@ -103,7 +103,7 @@ WIRE_TENSOR_PARALLEL_SIZE = "tensor_parallel_size"
 WIRE_PIPELINE_PARALLEL_SIZE = "pipeline_parallel_size"
 WIRE_MAX_MODEL_LEN = "max_model_len"
 # Engine environment variables, an object of strings. The client checks its shape; the
-# server decides which names and values it accepts.
+# server may refuse names or values it does not support.
 VLLM_CONFIG_EXTRA_ENV = "extra_env"
 WIRE_SOURCE_CHECKPOINT_INFO = "source_checkpoint_info"
 WIRE_SOURCE_JOB_ID = "source_job_id"
@@ -285,7 +285,7 @@ class ModelDeploymentSpec:
             `tensor_parallel_size` or `pipeline_parallel_size`, their product (the other 1
             if unset) is `gpus_per_replica`; its `max_model_len`, if set, is `max_seq_len`.
             Its `extra_env`, if set, is an object of engine environment variables with
-            string values.
+            non-empty names; values must be strings.
         debug: Internal directives sent as the request's `debug`, or `None`. The server
             refuses them unless they're enabled for the account.
     """
@@ -339,8 +339,9 @@ class ModelDeploymentSpec:
                 engine options. If it sets `tensor_parallel_size` or `pipeline_parallel_size`,
                 their product (the other 1 if unset) must equal `gpus_per_replica`; if it sets
                 neither, `tensor_parallel_size` is `gpus_per_replica`. Its `max_model_len`, if
-                set, must equal `max_seq_len`. Its `extra_env`, if set, must be an object of
-                strings, such as `{"MY_FLAG": "1"}`; the server decides which names it accepts.
+                set, must equal `max_seq_len`. Its `extra_env`, if set, must be an object with
+                non-empty names; values must be strings, such as `{"MY_FLAG": "1"}`. The
+                server may refuse names or values it does not support.
 
         Returns:
             The validated spec.
@@ -700,7 +701,7 @@ def _check_extra_env(value: Any, *, location: str) -> None:
         raise ValueError(f"{location} must be an object")
     for name, setting in value.items():
         if not isinstance(name, str) or not name:
-            raise ValueError(f"{location} names must be non-empty strings")
+            raise ValueError(f"{location} name {name!r} must be a non-empty string")
         if not isinstance(setting, str):
             raise ValueError(f"{location}.{name} must be a string")
 
@@ -709,7 +710,7 @@ def _engine_options(value: Any, *, gpus_per_replica: int, max_seq_len: int) -> d
     """Check ``inference.vllm_config`` against the spec's sizes.
 
     The server checks the other options; only the client knows ``gpus_per_replica``. The
-    client checks only the shape of ``extra_env``: the server decides which names it accepts.
+    client checks only the shape of ``extra_env``; the server may refuse names or values.
 
     Returns:
         A copy of `value`.

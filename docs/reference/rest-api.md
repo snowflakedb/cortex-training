@@ -4106,10 +4106,10 @@ the deployment, for example speculative decoding:
 ```
 
 The client checks only the sizes it can compare with the spec and the shape of
-`extra_env`. The service checks the other options, including which `extra_env`
-names and values it accepts, so a new engine option needs no client release.
-`speculative_config.model` may name a base model as a draft; a training
-checkpoint can't be a draft yet.
+`extra_env`. The service checks the other options, so a new engine option
+needs no client release, and may refuse `extra_env` names or values it does not
+support. `speculative_config.model` may name a base model as a draft; a
+training checkpoint can't be a draft yet.
 
 Client-side checks (all others are left to the server):
 
@@ -4128,7 +4128,7 @@ Client-side checks (all others are left to the server):
 | `inference` | `max_seq_len` required; `vllm_config` optional, and an object |
 | `vllm_config.tensor_parallel_size`, `vllm_config.pipeline_parallel_size` | positive integers; their product (each 1 if unset) equals `gpus_per_replica` |
 | `vllm_config.max_model_len` | a positive integer equal to `max_seq_len` |
-| `vllm_config.extra_env` | optional; an object of engine environment variables whose names are non-empty strings and whose values are strings (`true` and numbers rejected). It is sent unchanged; the server decides which names and values it accepts |
+| `vllm_config.extra_env` | optional; an object of engine environment variables whose names are non-empty strings; values must be strings. It is sent unchanged; the server may refuse names or values it does not support |
 
 Which models can be deployed, and the minimum GPUs per replica each needs, is
 decided by the server (`Unsupported model for a model deployment: <name>`), as
@@ -4148,10 +4148,10 @@ The spec becomes a `POST /deployments` body:
 ```
 
 `vllm_config` is the spec's (including `extra_env`, unchanged), with
-`max_model_len` set to `max_seq_len`. When
-the spec sets neither `tensor_parallel_size` nor `pipeline_parallel_size`,
-`tensor_parallel_size` is `gpus_per_replica`. Either way the server runs
-`min_replicas * gpus_per_replica` GPUs. The source is sent as the spec gives it,
+`max_model_len` set to `max_seq_len`. When the spec sets neither
+`tensor_parallel_size` nor `pipeline_parallel_size`, `tensor_parallel_size` is
+`gpus_per_replica`. Either way the server runs `min_replicas * gpus_per_replica`
+GPUs. The source is sent as the spec gives it,
 except that a checkpoint source becomes
 `{"type": "checkpoint", "model": <the source job's model>, "checkpoint": {"job_id", "checkpoint_id"}}`
 and a `registry_model` source becomes

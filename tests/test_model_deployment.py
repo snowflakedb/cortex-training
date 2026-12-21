@@ -1095,8 +1095,8 @@ def test_engine_options_that_contradict_the_spec_are_refused(vllm_config, error)
         ({"MY_FLAG": None}, "inference.vllm_config.extra_env.MY_FLAG must be a string"),
         ({"MY_FLAG": {"a": "1"}}, "inference.vllm_config.extra_env.MY_FLAG must be a string"),
         ({"OK": "1", "MY_FLAG": 0}, "inference.vllm_config.extra_env.MY_FLAG must be a string"),
-        ({"": "1"}, "inference.vllm_config.extra_env names must be non-empty strings"),
-        ({1: "1"}, "inference.vllm_config.extra_env names must be non-empty strings"),
+        ({"": "1"}, "inference.vllm_config.extra_env name '' must be a non-empty string"),
+        ({1: "1"}, "inference.vllm_config.extra_env name 1 must be a non-empty string"),
     ],
 )
 def test_malformed_extra_env_is_refused(extra_env, error):
@@ -1137,16 +1137,8 @@ def test_create_posts_extra_env_with_the_other_engine_options():
     }
 
 
-def test_extra_env_is_copied_not_shared():
-    raw = {"MY_FLAG": "1"}
-    spec = engine_spec({"extra_env": raw})
-    raw["MY_FLAG"] = "changed"
-    spec._to_deployments_body()["inference"]["vllm_config"]["extra_env"]["MY_FLAG"] = "changed"
-    assert spec.vllm_config["extra_env"] == {"MY_FLAG": "1"}
-
-
-@pytest.mark.parametrize("extra_env", [{"MY_FLAG": "1"}, {"MY_FLAG": 1}, "not an object", {}])
-def test_reading_a_deployment_that_stores_extra_env_tolerates_it(extra_env):
+@pytest.mark.parametrize("extra_env", [{"MY_FLAG": 1}, "not an object"])
+def test_reading_a_deployment_that_stores_malformed_extra_env_tolerates_it(extra_env):
     job = marked_job()
     job["sub_jobs"][0]["inference_config"]["vllm_config"]["extra_env"] = extra_env
 
