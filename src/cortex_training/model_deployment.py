@@ -126,6 +126,11 @@ WIRE_SOURCE_JOB_ID = "source_job_id"
 # Set by the server on a deployment that serves a registered Model Registry
 # version: the version's folders (not its name).
 WIRE_MODEL_REGISTRY = "model_registry"
+# Where the account has deployment scaling, a GET of a deployment that serves a
+# registered version has this object in place of source_checkpoint_info:
+# {"type": "registry_model", "registry_model": {"name", "version"}}, with
+# registry_model left out when the name is unknown.
+WIRE_SOURCE = "source"
 # ``POST /deployments`` source keys: a registry_model source's version, and a
 # checkpoint source's job and checkpoint.
 WIRE_REGISTRY_MODEL = "registry_model"
@@ -144,19 +149,10 @@ DEPLOYMENT_STATUS_DROPPING = "DROPPING"
 DEPLOYMENT_STATUS_DROPPED = "DROPPED"
 DEPLOYMENT_STATUS_TERMINATED = "TERMINATED"
 DEPLOYMENT_STATUS_UNKNOWN = "UNKNOWN"
-# Shown, where the account has deployment scaling, as the status of a running
-# deployment: its replicas are starting, starting or stopping to reach the
-# desired count, or fewer are ready than it should have.
-DEPLOYMENT_STATUS_PROVISIONING = "PROVISIONING"
-DEPLOYMENT_STATUS_SCALING = "SCALING"
-DEPLOYMENT_STATUS_DEGRADED = "DEGRADED"
 DEPLOYMENT_STATUSES = (
     DEPLOYMENT_STATUS_PENDING,
     DEPLOYMENT_STATUS_INITIALIZING,
-    DEPLOYMENT_STATUS_PROVISIONING,
     DEPLOYMENT_STATUS_READY,
-    DEPLOYMENT_STATUS_SCALING,
-    DEPLOYMENT_STATUS_DEGRADED,
     DEPLOYMENT_STATUS_FAILED,
     DEPLOYMENT_STATUS_DROPPING,
     DEPLOYMENT_STATUS_DROPPED,

@@ -185,6 +185,7 @@ from cortex_training.model_deployment import SOURCE_TYPE_BASE_MODEL
 from cortex_training.model_deployment import SOURCE_TYPE_CHECKPOINT
 from cortex_training.model_deployment import SOURCE_TYPE_EXTERNAL
 from cortex_training.model_deployment import SOURCE_TYPE_REGISTRY_MODEL
+from cortex_training.model_deployment import SOURCE_VERSION
 from cortex_training.model_deployment import WIRE_MODEL_REGISTRY
 from cortex_training.model_deployment import SPEC_DEPLOYMENT
 from cortex_training.model_deployment import SPEC_INFERENCE
@@ -197,6 +198,7 @@ from cortex_training.model_deployment import WIRE_MAX_SEQ_LEN
 from cortex_training.model_deployment import WIRE_NUM_REPLICAS
 from cortex_training.model_deployment import WIRE_N_GPUS
 from cortex_training.model_deployment import WIRE_PIPELINE_PARALLEL_SIZE
+from cortex_training.model_deployment import WIRE_SOURCE
 from cortex_training.model_deployment import WIRE_SOURCE_CHECKPOINT_INFO
 from cortex_training.model_deployment import WIRE_SOURCE_JOB_ID
 from cortex_training.model_deployment import WIRE_TENSOR_PARALLEL_SIZE
@@ -209,6 +211,9 @@ from cortex_training.model_deployment import WIRE_JOB_TYPE_INFERENCE_DEPLOYMENT
 from cortex_training.model_deployment import WIRE_MIN_REPLICAS
 from cortex_training.model_deployment import WIRE_READY_REPLICAS
 from cortex_training.model_deployment import WIRE_REPLICAS
+from cortex_training.model_deployment import WIRE_REGISTRY_MODEL
+from cortex_training.model_deployment import WIRE_REGISTRY_MODEL_NAME
+from cortex_training.model_deployment import WIRE_REGISTRY_MODEL_VERSION
 from cortex_training.model_deployment import WIRE_REPLICA_LAST_READY_AT
 from cortex_training.model_deployment import WIRE_REPLICA_POD_STATUS
 from cortex_training.model_deployment import WIRE_TARGET_REPLICAS
@@ -1939,16 +1944,39 @@ def _model_deployment_sub_job(job: Any) -> dict[str, Any] | None:
     return sub_job
 
 
-def _deployment_settings_holder(sub_job: Mapping[str, Any]) -> dict[str, Any] | None:
+def _deployment_job_type(sub_job: Mapping[str, Any], *, flattened: bool) -> str | None:
+    """Return a deployment sub-job's normalized job type.
+
+    A sub-job, or a flattened record (one with no ``sub_jobs``) that has a ``job_type``,
+    gives it. A flattened record without one is told apart by the settings object it has:
+    ``deployment_config`` for ``inference_deployment``, else ``inference_config`` for
+    ``sampling``.
+
+    Returns:
+        The job type, or ``None`` when a flattened record has neither object.
+    """
+    if not flattened or sub_job.get("job_type") is not None:
+        return _normalized_job_type(sub_job.get("job_type"))
+    if isinstance(sub_job.get(WIRE_DEPLOYMENT_CONFIG), dict):
+        return WIRE_JOB_TYPE_INFERENCE_DEPLOYMENT
+    if isinstance(sub_job.get(WIRE_INFERENCE_CONFIG), dict):
+        return JobType.SAMPLING.value
+    return None
+
+
+def _deployment_settings_holder(
+    sub_job: Mapping[str, Any], *, flattened: bool = False
+) -> dict[str, Any] | None:
     """Find the object that holds a deployment sub-job's class.
 
     A ``sampling`` sub-job holds it in ``inference_config``; an ``inference_deployment``
-    sub-job in ``deployment_config.system``.
+    sub-job in ``deployment_config.system``. ``flattened`` says ``sub_job`` is a record
+    with no ``sub_jobs`` (see ``_deployment_job_type``).
 
     Returns:
         That object, or ``None`` for a sub-job that isn't a deployment.
     """
-    job_type = _normalized_job_type(sub_job.get("job_type"))
+    job_type = _deployment_job_type(sub_job, flattened=flattened)
     if job_type == JobType.SAMPLING.value:
         holder = sub_job.get(WIRE_INFERENCE_CONFIG)
     elif job_type == WIRE_JOB_TYPE_INFERENCE_DEPLOYMENT:
@@ -1970,14 +1998,15 @@ def _deployment_sub_job(record: Any) -> dict[str, Any] | None:
     """
     if not isinstance(record, dict):
         return None
-    if "sub_jobs" in record:
+    flattened = "sub_jobs" not in record
+    if flattened:
+        sub_job = record
+    else:
         sub_jobs = record["sub_jobs"]
         if not isinstance(sub_jobs, list) or len(sub_jobs) != 1:
             return None
         sub_job = sub_jobs[0]
-    else:
-        sub_job = record
-    if not isinstance(sub_job, dict) or _deployment_settings_holder(sub_job) is None:
+    if not isinstance(sub_job, dict) or _deployment_settings_holder(sub_job, flattened=flattened) is None:
         return None
     return sub_job
 
@@ -2004,8 +2033,13 @@ def _deployment_int(value: Any, *, location: str) -> int:
     return int(value)
 
 
-def _deployment_capacity(sub_job: Mapping[str, Any]) -> tuple[str, int, int, int]:
+def _deployment_capacity(
+    sub_job: Mapping[str, Any], *, flattened: bool = False
+) -> tuple[str, int, int, int]:
     """Read a deployment sub-job's class, replicas, GPUs per replica, and max sequence length.
+
+    ``flattened`` says ``sub_job`` is a record with no ``sub_jobs`` (see
+    ``_deployment_job_type``).
 
     Returns:
         The class, replica count, GPUs per replica, and ``max_seq_len``.
@@ -2014,11 +2048,11 @@ def _deployment_capacity(sub_job: Mapping[str, Any]) -> tuple[str, int, int, int
         ValueError: If a stored count or size isn't a positive whole number, or the
             stored sizes disagree.
     """
-    holder = _deployment_settings_holder(sub_job)
+    holder = _deployment_settings_holder(sub_job, flattened=flattened)
     if holder is None:
         raise ValueError("the requested resource is not a model deployment")
     deployment_class = holder[WIRE_DEPLOYMENT_CLASS]
-    if _normalized_job_type(sub_job.get("job_type")) == WIRE_JOB_TYPE_INFERENCE_DEPLOYMENT:
+    if _deployment_job_type(sub_job, flattened=flattened) == WIRE_JOB_TYPE_INFERENCE_DEPLOYMENT:
         system_location = f"{WIRE_DEPLOYMENT_CONFIG}.{WIRE_DEPLOYMENT_CONFIG_SYSTEM}"
         inference_location = f"{WIRE_DEPLOYMENT_CONFIG}.{WIRE_DEPLOYMENT_CONFIG_INFERENCE}"
         inference = sub_job[WIRE_DEPLOYMENT_CONFIG].get(WIRE_DEPLOYMENT_CONFIG_INFERENCE)
@@ -2095,7 +2129,12 @@ def _model_deployment_metadata(
     sub_job = _deployment_sub_job(job)
     if sub_job is None:
         raise ValueError("the requested resource is not a model deployment")
-    deployment_class, replicas, gpus_per_replica, max_seq_len = _deployment_capacity(sub_job)
+    # Only a flattened record, which a GET returns where the account has deployment
+    # scaling, has no job_id and has the replica fields.
+    flattened = "sub_jobs" not in job
+    deployment_class, replicas, gpus_per_replica, max_seq_len = _deployment_capacity(
+        sub_job, flattened=flattened
+    )
 
     # The server already admitted this deployment, so admission rules (supported
     # models, GPU minimums and shapes) are not re-checked here: a model or shape
@@ -2104,7 +2143,10 @@ def _model_deployment_metadata(
     if not isinstance(model_name, str) or not model_name.strip():
         raise ValueError("marked deployment model_name must be a non-empty string")
     checkpoint = sub_job.get(WIRE_SOURCE_CHECKPOINT_INFO)
-    if checkpoint is None:
+    source = job.get(WIRE_SOURCE) if flattened else None
+    if isinstance(source, dict) and source.get(SOURCE_TYPE) == SOURCE_TYPE_REGISTRY_MODEL:
+        model_source = _registry_model_source(source, model_name)
+    elif checkpoint is None:
         model_source = {SOURCE_TYPE: SOURCE_TYPE_BASE_MODEL, SOURCE_MODEL: model_name}
     elif isinstance(checkpoint, dict) and checkpoint.get(WIRE_MODEL_REGISTRY) is not None:
         # The server keeps the version's folders, not its name.
@@ -2140,7 +2182,8 @@ def _model_deployment_metadata(
         OUT_REPLICAS: replicas,
         OUT_GPU_TYPE: _hardware_wire(hardware) if hardware else None,
     }
-    result.update(_deployment_replica_fields(job))
+    if flattened:
+        result.update(_deployment_replica_fields(job))
     # Copy optional job fields to the output.
     for source_key, output_key in (
         (JOB_FIELD_CREATED_AT, OUT_CREATED_AT),
@@ -2158,14 +2201,17 @@ def _model_deployment_metadata(
         # The sentence may quote the backing job or sub-job ID. The sub-job ID
         # and the deployment ID both contain the job ID, so match the longest
         # ID first and rewrite each match to the deployment ID in a single
-        # pass; an existing deployment ID is left as it is.
+        # pass; an existing deployment ID is left as it is. A flattened record
+        # has no job_id, but its deployment ID is sf-ct-<job_id>.
         ids = sorted(
             {
                 value
                 for value in (
                     deployment_id,
                     sub_job.get("sub_job_id"),
-                    job.get(JOB_FIELD_JOB_ID),
+                    deployment_id.removeprefix(MODEL_DEPLOYMENT_ID_PREFIX)
+                    if flattened
+                    else job.get(JOB_FIELD_JOB_ID),
                 )
                 if isinstance(value, str) and value
             },
@@ -2204,6 +2250,28 @@ def _model_deployment_metadata(
         and result[OUT_DEPLOYMENT_CLASS] != PRODUCTION_DEPLOYMENT_CLASS
     ):
         result[OUT_BASE_URL] = base_url
+    return result
+
+
+def _registry_model_source(source: Mapping[str, Any], model_name: str) -> dict[str, Any]:
+    """Read a flattened record's ``registry_model`` source as the create spec writes it.
+
+    Returns:
+        ``{"type": "registry_model", "model": <name>, "version": <version>}``, without
+        ``version`` when it's unknown. When the name is unknown, ``model`` is the base
+        model, as for a record that keeps only the version's folders.
+    """
+    registry = source.get(WIRE_REGISTRY_MODEL)
+    registry = registry if isinstance(registry, dict) else {}
+    name, version = (
+        value if isinstance(value, str) and value.strip() else None
+        for value in (registry.get(WIRE_REGISTRY_MODEL_NAME), registry.get(WIRE_REGISTRY_MODEL_VERSION))
+    )
+    if name is None:
+        return {SOURCE_TYPE: SOURCE_TYPE_REGISTRY_MODEL, SOURCE_MODEL: model_name}
+    result = {SOURCE_TYPE: SOURCE_TYPE_REGISTRY_MODEL, SOURCE_MODEL: name}
+    if version is not None:
+        result[SOURCE_VERSION] = version
     return result
 
 
@@ -5303,10 +5371,6 @@ class CortexTrainingClient:
         if not isinstance(record, dict):
             raise ValueError("invalid deployment record: expected an object")
         deployment_id = record.get("model_id")
-        if deployment_id is None and isinstance(record.get(JOB_FIELD_JOB_ID), str):
-            # Where the account has deployment scaling, a named deployment's record has
-            # no model_id; its ID is still sf-ct-<job_id>.
-            deployment_id = MODEL_DEPLOYMENT_ID_PREFIX + record[JOB_FIELD_JOB_ID]
         _job_id_from_deployment_id(deployment_id)
         metadata = _model_deployment_metadata(
             record,
@@ -5379,11 +5443,11 @@ class CortexTrainingClient:
         if records is not None:
             deployments = []
             for record in records:
-                if isinstance(record, dict) and _deployment_sub_job(record) is None:
+                if isinstance(record, dict) and _model_deployment_sub_job(record) is None:
                     logger.warning(
                         "skipping deployment %r: this cortex-training version can't read its "
                         "configuration; upgrade cortex-training to list it",
-                        record.get("model_id") or record.get(OUT_NAME),
+                        record.get("model_id"),
                     )
                     continue
                 deployments.append(self._deployment_record_metadata(record))

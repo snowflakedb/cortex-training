@@ -1244,9 +1244,8 @@ show only deployments whose jobs the role can see. A deployment this client
 version can't read is left out, with a warning on stderr; upgrade
 cortex-training to list it.
 
-`--status` (repeatable, case-insensitive) keeps only `PENDING`, `INITIALIZING`,
-`PROVISIONING`, `READY`, `SCALING`, `DEGRADED`, `FAILED`, `DROPPING`, `DROPPED`,
-`TERMINATED`, or `UNKNOWN` deployments:
+`--status` (repeatable, case-insensitive) keeps only `PENDING`, `INITIALIZING`, `READY`,
+`FAILED`, `DROPPING`, `DROPPED`, `TERMINATED`, or `UNKNOWN` deployments:
 
 ```json
 {
@@ -1260,15 +1259,20 @@ cortex-training to list it.
 `status_details`, or `failure`, when present), `base_url` while it can serve,
 the `database` and `schema` it lives in, `created_at`, `creator`,
 `owner_role`, and its configuration grouped under `spec`. Where deployment
-scaling is enabled for the account, `describe` and each `list` row also show
-`desired_replicas`, `ready_replicas` (`null` when unknown), and
-`replica_details`, one `{"pod_status", "last_ready_at"}` entry per replica
-([REST API reference section 14.4](rest-api.md#144-reading-deployments)).
+scaling is enabled for the account, `describe` also shows the live status
+(such as `SCALING`), `desired_replicas`, `ready_replicas`, and
+`replica_details`, one `{"pod_status", "last_ready_at"}` entry per replica.
+`ready_replicas` and `replica_details` are left out when the service doesn't
+know the replicas' live state. `list` shows none of these: its status comes
+from the job status, so a running deployment is listed as `READY` even while
+it's scaling ([REST API reference section 14.4](rest-api.md#144-reading-deployments)).
 `spec` is a read view that may gain
 read-only fields, so don't rely on feeding it back to `create`. A `gpu_type`
 of `null` means the server did not report the hardware. `spec.source` reads
 back as `base_model`, `checkpoint`, or `registry_model` (with the base model,
-since the server keeps the version's files, not its name). A deployment of
+since the server keeps the version's files, not its name; where deployment
+scaling is enabled for the account and the service reports the name, with the
+registered `model` and `version` instead). A deployment of
 weights imported from a stage reads back as `{"type": "external", "model": <base
 model>}`, without its stage path. A `PRODUCTION` deployment has no
 `base_url`: while it can serve, `describe` shows `model` and `note` instead

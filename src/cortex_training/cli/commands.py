@@ -43,9 +43,6 @@ from cortex_training._job_config import make_catalog_config
 from cortex_training.model_deployment import DEPLOYMENT_STATUSES_WITHOUT_ENDPOINT
 from cortex_training.model_deployment import OUT_BASE_URL
 from cortex_training.model_deployment import OUT_DEPLOYMENT
-from cortex_training.model_deployment import OUT_DESIRED_REPLICAS
-from cortex_training.model_deployment import OUT_READY_REPLICAS
-from cortex_training.model_deployment import OUT_REPLICA_DETAILS
 from cortex_training.model_deployment import OUT_FAILURE
 from cortex_training.model_deployment import OUT_MODEL
 from cortex_training.model_deployment import OUT_NOTE
@@ -2739,7 +2736,7 @@ def _cmd_model_deployment_create(
 
 
 def _cmd_model_deployment_list(args: argparse.Namespace, client, stdout: TextIO) -> int:
-    """List IDs and statuses, with PRODUCTION names and models and any replica fields, oldest first."""
+    """List IDs and statuses, with PRODUCTION names and models, oldest first."""
     deployments = _jobs_latest_last(client.list_model_deployments(status=args.status))
     rows = []
     for item in deployments:
@@ -2747,13 +2744,6 @@ def _cmd_model_deployment_list(args: argparse.Namespace, client, stdout: TextIO)
         if item.get(OUT_DEPLOYMENT_CLASS) == PRODUCTION_DEPLOYMENT_CLASS:
             row["class"] = item[OUT_DEPLOYMENT_CLASS]
             row.update({key: item[key] for key in (OUT_NAME, OUT_MODEL) if key in item})
-        row.update(
-            {
-                key: item[key]
-                for key in (OUT_DESIRED_REPLICAS, OUT_READY_REPLICAS, OUT_REPLICA_DETAILS)
-                if key in item
-            }
-        )
         rows.append(row)
     _print_json({"deployments": rows}, stdout, compact=args.compact)
     return 0

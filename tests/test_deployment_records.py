@@ -493,15 +493,33 @@ def llm_d_sub_job(min_replicas=3) -> dict:
     }
 
 
+# Fields a flattened record no longer has: the client must not need any of them.
+REMOVED_FLATTENED_FIELDS = (
+    "job_id",
+    "job_type",
+    "updated_at",
+    "state_changed_at",
+    "expires_at",
+    "pending_timeout_seconds",
+    "idle_timeout_seconds",
+    "image_tag",
+)
+
+
+def flattened(sub_job: dict) -> dict:
+    """A sub-job's fields as a flattened record has them: without its job_type."""
+    return {key: value for key, value in sub_job.items() if key not in REMOVED_FLATTENED_FIELDS}
+
+
 def scaling_record() -> dict:
-    """GET /deployments/{name} where the account has deployment scaling: no sub_jobs, no model_id."""
+    """GET /deployments/{name} where the account has deployment scaling: no sub_jobs, job_id, or job_type."""
     return {
-        "job_id": JOB_ID,
+        "model_id": DEPLOYMENT_ID,
         "status": "SCALING",
         "created_at": "2026-12-09T22:40:00Z",
         "hardware": "H200",
         "owner_role": "ML_ENGINEER",
-        **llm_d_sub_job(),
+        **flattened(llm_d_sub_job()),
         "class": "PRODUCTION",
         "name": NAME,
         "desired_replicas": 3,
@@ -576,9 +594,8 @@ def test_a_record_with_its_sub_job_listed_reads_the_same_settings_without_replic
 def test_an_evaluation_record_with_replicas_keeps_its_id_and_an_unknown_ready_count():
     [sub_job] = evaluation_job()["sub_jobs"]
     record = {
-        "job_id": JOB_ID,
         "status": "RUNNING",
-        **sub_job,
+        **flattened(sub_job),
         "model_id": DEPLOYMENT_ID,
         "class": "EVALUATION",
         "desired_replicas": 1,
@@ -592,6 +609,158 @@ def test_an_evaluation_record_with_replicas_keeps_its_id_and_an_unknown_ready_co
     assert (out["deployment"], out["status"], out["replicas"]) == (DEPLOYMENT_ID, "READY", 1)
     assert (out["desired_replicas"], out["ready_replicas"], out["replica_details"]) == (1, None, [])
     assert out["base_url"] == instance.model_deployment_base_url
+
+
+def test_a_flattened_record_has_none_of_the_removed_fields():
+    assert not set(REMOVED_FLATTENED_FIELDS) & scaling_record().keys()
+
+
+@pytest.mark.parametrize(
+    "sub_job, deployment_class, capacity",
+    [
+        # llm-d: the settings are in deployment_config.
+        (llm_d_sub_job(min_replicas=2), "PRODUCTION", (2, 2, 2048)),
+        # sampling: the settings are in inference_config.
+        (evaluation_job()["sub_jobs"][0], "EVALUATION", (1, 1, 2048)),
+    ],
+    ids=["llm-d", "sampling"],
+)
+def test_a_flattened_record_without_a_job_type_is_read_by_its_settings_object(
+    sub_job, deployment_class, capacity
+):
+    record = {
+        "model_id": DEPLOYMENT_ID,
+        "status": "RUNNING",
+        **flattened(sub_job),
+        "class": deployment_class,
+        "desired_replicas": capacity[0],
+    }
+    assert "job_type" not in record
+    instance = api_client(response(record))
+
+    out = instance.get_model_deployment(DEPLOYMENT_ID)
+
+    assert (out["deployment"], out["deployment_class"]) == (DEPLOYMENT_ID, deployment_class)
+    assert (out["replicas"], out["gpus_per_replica"], out["max_seq_len"]) == capacity
+    assert_no_job_access(instance)
+
+
+def test_a_flattened_record_with_both_settings_objects_is_read_as_llm_d():
+    record = {
+        **scaling_record(),
+        "inference_config": {"deployment_class": "EVALUATION", "num_replicas": 1.0,
+                             "n_gpus": 1.0, "max_seq_len": 4096.0},
+    }
+    instance = api_client(response(record))
+
+    out = instance.get_model_deployment(NAME)
+
+    assert (out["deployment_class"], out["replicas"], out["max_seq_len"]) == ("PRODUCTION", 3, 2048)
+
+
+def test_a_flattened_record_with_no_settings_object_is_not_a_deployment():
+    unreadable = {
+        key: value for key, value in scaling_record().items() if key != "deployment_config"
+    }
+    instance = api_client(response(unreadable))
+
+    with pytest.raises(ValueError, match="not a model deployment"):
+        instance.get_model_deployment(NAME)
+    assert_no_job_access(instance)
+
+
+def test_a_sub_job_listed_without_a_job_type_is_still_not_a_deployment():
+    # Only a flattened record is read by its settings object; a listed sub-job needs its type.
+    record = {**deployment_record(), "sub_jobs": [flattened(llm_d_sub_job())]}
+    instance = api_client(response(record))
+
+    with pytest.raises(ValueError, match="not a model deployment"):
+        instance.get_model_deployment(DEPLOYMENT_ID)
+
+
+def test_reason_details_hide_the_job_id_of_a_flattened_record():
+    record = {
+        **scaling_record(),
+        "status": "FAILED",
+        "reason": "sub_job_failed",
+        "reason_details": f"job {JOB_ID} failed; see job {JOB_ID.upper()}",
+    }
+    instance = api_client(response(record))
+
+    out = instance.get_model_deployment(NAME)
+
+    assert out["failure"] == {
+        "code": "sub_job_failed",
+        "message": f"job {DEPLOYMENT_ID} failed; see job {DEPLOYMENT_ID}",
+    }
+
+
+REGISTRY_SOURCE = {
+    "type": "registry_model",
+    "registry_model": {"name": "MY_DB.MY_SCHEMA.MY_MODEL", "version": "V1"},
+}
+SOURCE_JOB_ID = "12345678-1234-4234-8234-123456789abc"
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        (
+            REGISTRY_SOURCE,
+            {"type": "registry_model", "model": "MY_DB.MY_SCHEMA.MY_MODEL", "version": "V1"},
+        ),
+        # The service doesn't know the version's name: the base model is shown, as before.
+        ({"type": "registry_model"}, {"type": "registry_model", "model": "Qwen/Qwen3-0.6B"}),
+    ],
+    ids=["name-and-version", "no-name"],
+)
+def test_a_flattened_registry_record_reads_its_source(source, expected):
+    record = {**scaling_record(), "source": source}
+    instance = api_client(response(record), response(record))
+
+    assert instance.get_model_deployment(NAME)["model_source"] == expected
+    assert instance.describe_model_deployment(NAME)["spec"]["source"] == expected
+
+
+def test_a_flattened_checkpoint_record_still_reads_source_checkpoint_info():
+    record = {
+        **scaling_record(),
+        "source_checkpoint_info": {"source_job_id": SOURCE_JOB_ID, "checkpoint_id": "step_100"},
+    }
+    instance = api_client(response(record))
+
+    assert instance.get_model_deployment(NAME)["model_source"] == {
+        "type": "checkpoint",
+        "job_id": SOURCE_JOB_ID,
+        "checkpoint_id": "step_100",
+    }
+
+
+def test_a_source_beside_listed_sub_jobs_is_ignored():
+    # Only a flattened record has the source object; other records read as before.
+    record = {**deployment_record(), "source": REGISTRY_SOURCE}
+    instance = api_client(response(record), response({"deployments": [record]}))
+
+    expected = {"type": "base_model", "model": "Qwen/Qwen3-0.6B"}
+    assert instance.get_model_deployment(DEPLOYMENT_ID)["model_source"] == expected
+    assert instance.list_model_deployments()[0]["model_source"] == expected
+
+
+def test_a_record_without_a_live_state_leaves_out_the_ready_count_and_replicas():
+    record = {
+        key: value
+        for key, value in scaling_record().items()
+        if key not in {"ready_replicas", "replicas"}
+    }
+    instance = api_client(response(record), response(record))
+
+    out = instance.get_model_deployment(NAME)
+    described = instance.describe_model_deployment(NAME)
+
+    assert out["desired_replicas"] == 3
+    assert not {"ready_replicas", "replica_details"} & (out.keys() | described.keys())
+    assert out.get("ready_replicas") is None
+    assert (out["replicas"], out["status"]) == (3, "SCALING")
 
 
 @pytest.mark.parametrize(
@@ -611,35 +780,81 @@ def test_malformed_replica_fields_are_rejected(changes):
         instance.get_model_deployment(NAME)
 
 
-def test_list_filters_on_a_scaling_status_and_prints_the_replica_fields():
-    ready = {**scaling_record(), "job_id": "22345678-1234-4234-8234-123456789abc",
-             "name": "OTHER_BOT", "status": "READY"}
-    instance = api_client(response({"deployments": [ready, scaling_record()]}))
-    stdout, stderr = io.StringIO(), io.StringIO()
+def list_row(**changes) -> dict:
+    """A GET /deployments row, the same job-record shape as without deployment scaling."""
+    return {**deployment_record(), "job_id": JOB_ID, "status": "JOB_STATE_RUNNING", **changes}
 
+
+def llm_d_list_row() -> dict:
+    return list_row(sub_jobs=[{**llm_d_sub_job(), "sub_job_id": f"{JOB_ID}:sampling:0"}])
+
+
+def run_list(instance, *args):
+    stdout, stderr = io.StringIO(), io.StringIO()
     result = cli.main(
         ["--base-url", "http://test.local", "--database", "DB", "--schema", "SCH",
-         "model-deployment", "list", "--status", "scaling"],
+         "model-deployment", "list", *args],
         client_factory=lambda _: instance,
         stdout=stdout,
         stderr=stderr,
     )
-
     assert result == 0, stderr.getvalue()
-    assert json.loads(stdout.getvalue()) == {
+    return json.loads(stdout.getvalue())
+
+
+def test_list_reads_job_record_rows_with_the_job_status_and_no_replica_fields():
+    other = list_row(model_id="sf-ct-22345678-1234-4234-8234-123456789abc", name="OTHER_BOT",
+                     status="JOB_STATE_PENDING")
+    instance = api_client(*[response({"deployments": [other, list_row()]})] * 2)
+
+    [ready] = instance.list_model_deployments(status="ready")
+
+    assert (ready["deployment"], ready["status"], ready["replicas"]) == (DEPLOYMENT_ID, "READY", 1)
+    assert not {"desired_replicas", "ready_replicas", "replica_details"} & ready.keys()
+    assert run_list(instance, "--status", "ready") == {
         "deployments": [
             {
                 "deployment": DEPLOYMENT_ID,
-                "status": "SCALING",
+                "status": "READY",
                 "class": "PRODUCTION",
                 "name": NAME,
                 "model": "DB.SCH.SUPPORT_BOT",
-                "desired_replicas": 3,
-                "ready_replicas": 2,
-                "replica_details": REPLICA_DETAILS,
             }
         ]
     }
+    assert_no_job_access(instance)
+
+
+def test_list_skips_an_llm_d_row_with_a_warning_but_get_reads_the_same_deployment(caplog):
+    instance = api_client(
+        response({"deployments": [llm_d_list_row()]}),
+        response(llm_d_list_row()),
+        response(scaling_record()),
+    )
+
+    with caplog.at_level(logging.WARNING, logger="cortex_training"):
+        assert instance.list_model_deployments() == []
+    assert (
+        f"skipping deployment {DEPLOYMENT_ID!r}: this cortex-training version can't read its "
+        "configuration; upgrade cortex-training to list it"
+    ) in caplog.text
+    # GET reads it, with its sub-job listed or flattened.
+    for _ in range(2):
+        out = instance.get_model_deployment(DEPLOYMENT_ID)
+        assert (out["deployment"], out["deployment_class"], out["replicas"]) == (
+            DEPLOYMENT_ID, "PRODUCTION", 3
+        )
+    assert_no_job_access(instance)
+
+
+@pytest.mark.parametrize("status", ["PROVISIONING", "SCALING", "DEGRADED"])
+def test_list_rejects_a_live_phase_filter_as_before(status):
+    instance = api_client()
+
+    with pytest.raises(ValueError, match="unknown deployment status"):
+        instance.list_model_deployments(status=status)
+
+    instance._session.get.assert_not_called()
 
 
 @pytest.mark.parametrize("reference", [NAME, DEPLOYMENT_ID])

@@ -4171,7 +4171,12 @@ The client sends the model fully qualified: a name without a database or schema 
 client's `database` and `schema` (the CLI's `--database` and `--schema`) filled in.
 The server reads the version's base model and folders. Read back, such a
 deployment shows `{"type": "registry_model", "model": <base model>}`: the job keeps the
-version's folders, not its name. An external source reads back, and `create` returns
+version's folders, not its name. Where deployment scaling is enabled for the
+account, `GET /deployments/{id_or_name}` reports the version as
+`"source": {"type": "registry_model", "registry_model": {"name", "version"}}` in
+place of `source_checkpoint_info`; `get_model_deployment` and `describe` then
+show `{"type": "registry_model", "model": <name>, "version": <version>}`, and
+the base model as before when the response has no name. An external source reads back, and `create` returns
 it, as `{"type": "external", "model": <base model>}`: the job does not echo the stage
 path back.
 
@@ -4241,12 +4246,16 @@ Deployment statuses are derived from the job status
 | `terminated` | `TERMINATED` |
 | anything else | the job status upper-cased (e.g. `UNKNOWN`) |
 
-Where deployment scaling is enabled for the account, a deployment record has
-one `status`. While the job is running, it is the deployment's phase when the
-service knows it, and is shown as it is: `PENDING`, `PROVISIONING` (replicas
+Where deployment scaling is enabled for the account, a
+`GET /deployments/{id_or_name}` response has one `status`. While the job is
+running, it is the deployment's phase when the service knows it, and is shown
+as it is: `PENDING`, `PROVISIONING` (replicas
 are starting), `READY`, `SCALING` (replicas are starting or stopping to reach
 `desired_replicas`), `DEGRADED` (fewer replicas are ready than it should have),
 or `FAILED`. Otherwise it is the job status, read as in the table above.
+`GET /deployments` rows keep the job-record shape, so their `status` is always
+the job status: a running deployment is listed as `READY` even while it's
+scaling.
 
 `wait_for_model_deployment` returns on `READY`. It raises
 `ModelDeploymentWaitError` on `FAILED` or `TERMINATED` (naming the failure
@@ -4300,12 +4309,20 @@ can be an `sf-ct-<UUID>` ID or a PRODUCTION name such as `SUPPORT_BOT`.
 Deployment responses contain job-shaped fields plus `model_id` (the public
 deployment ID), `class`, and the stored `name` when present.
 
-Where deployment scaling is enabled for the account, a deployment response
-has another shape: no `sub_jobs` list, the one sub-job's fields at the top
-level, one `status` ([section 14.3](#143-statuses)), and the replica fields
-below. A deployment with a `name` has no `model_id` there; the client then
-builds the deployment ID from `job_id`. The client reads both shapes, and adds
-the replica fields to its metadata only when the response has them:
+Where deployment scaling is enabled for the account, a
+`GET /deployments/{id_or_name}` response has another shape: no `sub_jobs`
+list, the one sub-job's fields at the top level, one `status`
+([section 14.3](#143-statuses)), and the replica fields below. When that
+response has no `job_type`, the client reads it as an `inference_deployment`
+sub-job if it has a `deployment_config` object, and otherwise as a `sampling`
+sub-job if it has an `inference_config` object. When it has no `job_id`, the
+client takes the job ID from `model_id` (`sf-ct-<job_id>`) to rewrite
+`reason_details`. The client reads both shapes, and adds the replica fields to
+its metadata only when the response has them. `ready_replicas` and `replicas`
+are left out of the response, and so of the metadata, when the service doesn't
+know the replicas' live state. `GET /deployments` rows keep the job-record
+shape and have no replica fields, so `list_model_deployments` and `list` show
+none of them.
 
 | Response field | Metadata key | Meaning |
 |---|---|---|
@@ -4315,7 +4332,7 @@ the replica fields to its metadata only when the response has them:
 
 The metadata's `replicas` key stays the replica count, so the list is
 `replica_details`. `describe` shows these keys at the top level, beside
-`status`, and `list` adds them to each row that has them. For example:
+`status`. For example, `get_model_deployment` returns:
 
 ```json
 {"deployment": "sf-ct-<UUID>", "status": "SCALING", "class": "PRODUCTION",
@@ -4324,10 +4341,11 @@ The metadata's `replicas` key stays the replica count, so the list is
  "replica_details": [{"pod_status": "Running", "last_ready_at": "2026-12-09T22:45:00Z"},
                      {"pod_status": "Running", "last_ready_at": "2026-12-09T22:45:00Z"},
                      {"pod_status": "ContainerCreating", "last_ready_at": null}]}
-``` These reads and
-the list use visibility of the MODEL DEPLOYMENT for PRODUCTION, so a role
-doesn't also need access to the backing job. A name-based wait keeps the
-first returned ID for later polls, even if the name is reused.
+```
+
+These reads and the list use visibility of the MODEL DEPLOYMENT for
+PRODUCTION, so a role doesn't also need access to the backing job. A
+name-based wait keeps the first returned ID for later polls, even if the name is reused.
 
 When the first list request or an ID read answers HTTP 403 with code
 `517600` (deployments API disabled), the client falls back to `GET /` or
@@ -4352,10 +4370,10 @@ that don't fill `n_gpus` across `num_replicas` (for a record with no
 stored `max_model_len` that differs from `max_seq_len`. `list_model_deployments` leaves out, with a
 warning, a record whose sub-job isn't a deployment configuration this client
 reads (a single `SAMPLING` sub-job whose `inference_config.deployment_class` is
-`EVALUATION` or `PRODUCTION`, or a single `INFERENCE_DEPLOYMENT` sub-job whose
-`deployment_config.system.deployment_class` is), so one such record doesn't
-fail the whole list. Reading that record by ID still
-raises "not a model deployment".
+`EVALUATION` or `PRODUCTION`), so one such record doesn't fail the whole list. Reading that record by ID still
+raises "not a model deployment", except for a deployment with an
+`INFERENCE_DEPLOYMENT` sub-job: the list leaves it out, but
+`get_model_deployment` and `describe_model_deployment` read it.
 
 `list --status STATUS` (repeatable, case-insensitive) keeps only deployments in
 the given statuses ([section 14.3](#143-statuses)); an unknown status is
