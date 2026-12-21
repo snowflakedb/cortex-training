@@ -5443,7 +5443,7 @@ class CortexTrainingClient:
         if records is not None:
             deployments = []
             for record in records:
-                if isinstance(record, dict) and _model_deployment_sub_job(record) is None:
+                if isinstance(record, dict) and _deployment_sub_job(record) is None:
                     logger.warning(
                         "skipping deployment %r: this cortex-training version can't read its "
                         "configuration; upgrade cortex-training to list it",

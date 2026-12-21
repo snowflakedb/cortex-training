@@ -825,25 +825,45 @@ def test_list_reads_job_record_rows_with_the_job_status_and_no_replica_fields():
     assert_no_job_access(instance)
 
 
-def test_list_skips_an_llm_d_row_with_a_warning_but_get_reads_the_same_deployment(caplog):
-    instance = api_client(
-        response({"deployments": [llm_d_list_row()]}),
-        response(llm_d_list_row()),
-        response(scaling_record()),
+def test_list_reads_an_llm_d_row_as_get_does_and_skips_an_unreadable_row_with_a_warning(caplog):
+    other_id = "sf-ct-32345678-1234-4234-8234-123456789abc"
+    unreadable = list_row(
+        model_id=other_id,
+        sub_jobs=[
+            {
+                "job_type": "SOME_FUTURE_TYPE",
+                "deployment_config": {"system": {"deployment_class": "PRODUCTION"}},
+            }
+        ],
     )
+    page = response({"deployments": [unreadable, llm_d_list_row()]})
+    instance = api_client(page, response(llm_d_list_row()), page)
 
     with caplog.at_level(logging.WARNING, logger="cortex_training"):
-        assert instance.list_model_deployments() == []
+        [listed] = instance.list_model_deployments()
+
+    assert (listed["deployment"], listed["deployment_class"], listed["status"]) == (
+        DEPLOYMENT_ID, "PRODUCTION", "READY"
+    )
+    assert (listed["replicas"], listed["gpus_per_replica"], listed["max_seq_len"]) == (3, 2, 2048)
+    assert not {"target_replicas", "ready_replicas", "replica_details"} & listed.keys()
+    assert listed == instance.get_model_deployment(DEPLOYMENT_ID)
     assert (
-        f"skipping deployment {DEPLOYMENT_ID!r}: this cortex-training version can't read its "
+        f"skipping deployment {other_id!r}: this cortex-training version can't read its "
         "configuration; upgrade cortex-training to list it"
     ) in caplog.text
-    # GET reads it, with its sub-job listed or flattened.
-    for _ in range(2):
-        out = instance.get_model_deployment(DEPLOYMENT_ID)
-        assert (out["deployment"], out["deployment_class"], out["replicas"]) == (
-            DEPLOYMENT_ID, "PRODUCTION", 3
-        )
+    assert f"skipping deployment {DEPLOYMENT_ID!r}" not in caplog.text
+    assert run_list(instance) == {
+        "deployments": [
+            {
+                "deployment": DEPLOYMENT_ID,
+                "status": "READY",
+                "class": "PRODUCTION",
+                "name": NAME,
+                "model": "DB.SCH.SUPPORT_BOT",
+            }
+        ]
+    }
     assert_no_job_access(instance)
 
 

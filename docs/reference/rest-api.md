@@ -4369,11 +4369,12 @@ that don't fill `n_gpus` across `num_replicas` (for a record with no
 `vllm_config`, an `n_gpus` that `num_replicas` doesn't divide evenly), or a
 stored `max_model_len` that differs from `max_seq_len`. `list_model_deployments` leaves out, with a
 warning, a record whose sub-job isn't a deployment configuration this client
-reads (a single `SAMPLING` sub-job whose `inference_config.deployment_class` is
-`EVALUATION` or `PRODUCTION`), so one such record doesn't fail the whole list. Reading that record by ID still
-raises "not a model deployment", except for a deployment with an
-`INFERENCE_DEPLOYMENT` sub-job: the list leaves it out, but
-`get_model_deployment` and `describe_model_deployment` read it.
+reads, so one such record doesn't fail the whole list. The client reads a single
+`SAMPLING` sub-job whose `inference_config.deployment_class` is `EVALUATION` or
+`PRODUCTION`, and a single `INFERENCE_DEPLOYMENT` sub-job whose
+`deployment_config.system.deployment_class` is, the same way
+`get_model_deployment` and `describe_model_deployment` do. Reading a record it
+leaves out by ID still raises "not a model deployment".
 
 `list --status STATUS` (repeatable, case-insensitive) keeps only deployments in
 the given statuses ([section 14.3](#143-statuses)); an unknown status is
