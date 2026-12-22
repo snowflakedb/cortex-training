@@ -78,14 +78,57 @@ prompts with its own tokenizer.
 
 - **Inkling 2 Small:** LoRA training uses the `arctic` provider and
   FlexAttention on 32 H200s across four nodes (EP32/SP8, ZeRO-2), with
-  rank-16 adapters on the attention `wq_du`/`wv_dv` projections and the routed
-  experts (`experts.w1`/`w2`/`w3`). Expert parallelism uses UCCL with a
-  2,048-token MoE chunk, and the LM head is chunked at 2,048 tokens with
+  rank-16 adapters on the attention `wq_du`/`wv_dv` projections only. LoRA
+  goes on the routed experts only when the sampler serves them in BF16; on
+  today's samplers the experts are served in 8 bits and take no LoRA, so a
+  sampling sub-job's expert target such as `experts.w1` is refused: the
+  service decides from the model it serves, and the client refuses early for
+  the model names it knows (see the
+  [REST API](rest-api.md#optimizer-canonicalization)). Expert parallelism uses
+  UCCL with a 2,048-token MoE chunk, and the LM head is chunked at 2,048 tokens with
   `prime_rl.fused_cross_entropy=false`. The `long` tier offloads activations to
   CPU. Sampling serves the MXFP8 checkpoint with TP8 on eight H200s and the
   `inkling` tokenizer, reasoning and tool-call parsers; LoRA sampling runs
-  with prefix caching off. Router replay is disabled, and there are no
-  full-parameter training files.
+  with prefix caching off. Router replay is disabled.
+
+  Full-parameter training files (`h200-training-full`, both tiers) are not
+  yet validated by a live run (`null` in `model.json`). They keep the LoRA
+  layout's FlexAttention, MoE backend and LM-head chunking on the same 32
+  H200s (EP32; SP8 with `train_batch_size` 4 for `standard`, SP16 with
+  `train_batch_size` 2 and activation-checkpoint offload for `long`), and
+  follow DeepSeek V4.1-Flash's full-parameter file for the optimizer: at EP32
+  on 32 GPUs the expert data-parallel size is 1, so ZeRO-2 shards nothing for
+  the experts, and the optimizer is offloaded to CPU with bf16 master weights,
+  gradients and Adam states (set in the file's own `bf16` block). Gradients
+  accumulate in bf16 (`data_types.grad_accum_dtype`). Left unset, accumulation
+  defaults to fp32, and ZeRO-2 with CPU offload then keeps an fp32 gradient
+  buffer for all of a GPU's 18.3B expert parameters on the GPU until the
+  optimizer step, about 73 GB, which does not fit beside the weights and
+  activations. A step is one micro-batch (`gradient_accumulation_steps` 1), so
+  bf16 accumulation sums no micro-batches, and cross-GPU gradient reductions
+  stay in fp32. Estimates, from the model's configuration (48 MoE layers of
+  384 experts, hidden size 4,608, expert width 2,304: about 587B expert and 7B
+  other parameters, trained in bf16):
+
+  | Per GPU | `standard` (8,192 tokens per GPU) | `long` (16,384 tokens per GPU) |
+  |---|---|---|
+  | Weights: 1/32 of the experts plus the replicated rest, bf16 | about 51 GB | about 51 GB |
+  | Gradients, bf16: the reduce bucket and the CPU-offload staging buffer, streamed to the host | about 3 GB | about 3 GB |
+  | Layer checkpoints, 48 layers (`standard` also keeps each layer's MoE output for `combine_replay`) | about 7 GB on GPU | about 7 GB, offloaded to CPU |
+  | Working set: one layer's recompute and backward, MoE dispatch and expert activations, one 2,048-token LM-head chunk | about 6 GB | about 10 GB |
+  | Total, of 141 GB, before CUDA, NCCL and UCCL buffers | about 67 GB | about 64 GB |
+
+  Images add to this: the vision tower isn't checkpointed, and every GPU that
+  holds part of an image encodes the whole image, about 4 MB per image token.
+
+  Host RAM: each GPU's optimizer partition (its 18.3B expert parameters and
+  1/32 of the rest) holds bf16 master weights, gradients and two Adam moments,
+  8 bytes per parameter, about 148 GB, so an 8-GPU node needs about 1.2 TB for
+  the optimizer alone, plus about 60 GB of offloaded checkpoints on `long`.
+  RL pairs these files with the full-weight inference files, which use the
+  LoRA files' engine settings (`inkling` tokenizer mode, bf16, prefix caching
+  and FlashInfer autotuning off). Weights sync to the sampler as `hf`: the
+  training adapter has no direct vLLM export.
 
 - **Gemma 4 31B:** both training tiers use SDPA. Full-attention layers have head
   dimension 512, which FlashAttention 3 rejects. Gemma 3 and MedGemma keep

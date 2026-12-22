@@ -112,7 +112,7 @@ from cortex_training.client.auth import SnowflakeProfileError
 from cortex_training.client.auth import SnowflakeTelemetryTokenProvider
 from cortex_training.client.auth import rest_host
 from cortex_training.client.optimizer import normalize_optimizer_config
-from cortex_training.client.peft import normalize_lora_peft_config
+from cortex_training.client.peft import check_expert_lora_servable, normalize_lora_peft_config
 from cortex_training.client.telemetry import CachedSessionTokenProvider
 from cortex_training.client.telemetry import OtlpMetricEmitter
 from cortex_training.model_input import BYTE_FIELDS
@@ -1581,6 +1581,13 @@ class SubJobConfig(BaseModel):
         elif self.job_type in (JobType.SAMPLING, JobType.LOG_PROBABILITY):
             if self.sampling is None:
                 raise ValueError(f"{self.job_type.value} sub-job requires a `sampling` block")
+        # Only a sampler applies the adapter, so a training sub-job's peft_config is never refused here.
+        if self.sampling is not None:
+            check_expert_lora_servable(
+                self.model_name,
+                (self.sampling.model_extra or {}).get("peft_config"),
+                location="sub_job.sampling.extra.peft_config",
+            )
         return self
 
     @classmethod
@@ -1804,10 +1811,10 @@ def _validate_raw_sub_job_configs(sub_job_configs: list) -> None:
         peft_config = job_config.get("peft_config") if isinstance(job_config, dict) else None
         if peft_config is None:
             continue
-        job_config["peft_config"] = normalize_lora_peft_config(
-            peft_config,
-            location=f"sub_job_configs[{index}].{config_key}.peft_config",
-        )
+        location = f"sub_job_configs[{index}].{config_key}.peft_config"
+        job_config["peft_config"] = normalize_lora_peft_config(peft_config, location=location)
+        if config_key == "inference_config":
+            check_expert_lora_servable(sub_job.get("model_name"), job_config["peft_config"], location=location)
 
 
 # ─── Relaunching a job ───────────────────────────────────────────────────

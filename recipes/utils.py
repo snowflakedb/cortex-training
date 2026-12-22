@@ -285,6 +285,8 @@ def log_saved_checkpoints(
     max_tokens: int | None = None,
     top_p: float | None = None,
     max_examples: int | None = None,
+    eval_task: str | None = None,
+    debug_image_tag: str | None = None,
 ) -> None:
     weights = saved["weights-only"]
     checkpoint_id = str(weights.get("checkpoint_id") or "").strip()
@@ -308,7 +310,11 @@ def log_saved_checkpoints(
         extra += f" {name}={str(value).lower() if isinstance(value, bool) else value}"
     if checkpoint_id:
         extra += f" checkpoint_id={checkpoint_id}"
+    if debug_image_tag:
+        extra += f" debug_image_tag={debug_image_tag}"
     if sampling_command == "evaluate":
+        if eval_task:
+            extra += f" task={eval_task}"
         if temperature is not None:
             extra += f" temperature={temperature}"
         if max_tokens is not None:

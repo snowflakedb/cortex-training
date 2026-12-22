@@ -345,6 +345,17 @@ def _file_errors(catalog_file: CatalogFile, model_id: str | None) -> tuple[list[
         errors.append(f"lora files carry {config_key}.peft_config, a LoRA adapter object")
     if catalog_file.mode == "full" and "peft_config" in config:
         errors.append(f"full files must not carry {config_key}.peft_config")
+    if catalog_file.mode == "lora" and job_type == "training" and isinstance(config.get("peft_config"), dict):
+        # The client refuses expert LoRA on a sampling sub-job only, but a catalog training file's adapter is the
+        # one its paired sampler serves, so it is held to the sampler's check here.
+        from cortex_training.client.peft import check_expert_lora_servable
+
+        try:
+            check_expert_lora_servable(
+                sub_job.get("model_name"), config["peft_config"], location=f"{config_key}.peft_config"
+            )
+        except ValueError as exc:
+            errors.append(str(exc))
     errors.extend(_parallel_errors(config))
     max_seq_len = config.get("max_seq_len")
     return errors, [max_seq_len] if _positive_int(max_seq_len) else []

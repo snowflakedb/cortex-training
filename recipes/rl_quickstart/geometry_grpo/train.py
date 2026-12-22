@@ -1,6 +1,8 @@
 """Geometry3K entrypoint for the shared GRPO runner (experimental; needs a server with media turned on)."""
 
 import chz
+from recipes.inkling_image_tag import QWEN_IMAGE_TAG
+from recipes.inkling_image_tag import check_inkling_image_tag
 from recipes.rl_quickstart.geometry_grpo.task import GeometryTask
 from recipes.rl_quickstart.runner import train
 
@@ -8,6 +10,11 @@ QWEN3_8_27B = "Qwen/Qwen3.8-27B"
 QWEN3_6_35B_A3B = "Qwen/Qwen3.6-35B-A3B"
 QWEN4_35B_A3B = "Qwen/Qwen4-35B-A3B"
 EXAMPLE_MODELS = (QWEN3_6_35B_A3B, QWEN3_8_27B)
+# Experimental, on H200 only (its catalog entry): takes tinker-cookbook's renderer for it (tml_v0) when the
+# installed cookbook has one, else its own tokenizer and eos; no Qwen renderer default. Full-weight (lora=false)
+# syncs weights as hf: its training adapter has no direct vLLM export, so a vllm sync is refused.
+INKLING_2_SMALL = "thinkingmachines/Inkling-2-Small-MXFP8"
+INKLING_FULL_WEIGHT_SYNC_FORMAT = "hf"
 # Qwen3.5's chat format without thinking, for the example's models: tinker-cookbook's default renderers for them
 # think, which 1,024 response tokens can't hold.
 EXAMPLE_RENDERER = "qwen3_5_disable_thinking"
@@ -20,7 +27,7 @@ RENDERERS = {
 # A serving image with the media support these models need (Arctic Platform's Qwen3.5 vision-language loading, a
 # vision tower whose attention stays local under sequence parallelism, and one that attends with SDPA under
 # FlashAttention 4), which the deployed image does not have yet.
-EXAMPLE_IMAGE_TAG = "release_20261211_103616_632bd207193"
+EXAMPLE_IMAGE_TAG = QWEN_IMAGE_TAG
 
 
 @chz.chz
@@ -38,7 +45,8 @@ class Config:
     hardware: str = "h200"
     lora: bool = True
     job_config: str | None = None
-    # None uses the model's renderer in RENDERERS, and tinker-cookbook's top recommended renderer for another model.
+    # None uses the model's renderer in RENDERERS, and tinker-cookbook's top recommended renderer for another model
+    # (for a model it has none for, such as Inkling 2 Small on an older cookbook, the model's tokenizer and eos).
     renderer_name: str | None = None
     # None keeps the job's value.
     lr: float | None = None
@@ -50,7 +58,7 @@ class Config:
     n_test: int | None = 128
     # Where the training batch's diagrams are preprocessed: "server" sends each PNG for the training job to
     # process with the sampling job's media settings, as the sampler did; "client" sends the pixels this client
-    # makes with the model's Hugging Face processor (Qwen-VL layout only).
+    # makes with the model's Hugging Face processor (Qwen-VL layout only; Inkling 2 Small refuses it).
     media_preprocessing: str = "server"
     # A diagram is a few hundred image tokens, so a step can take many groups.
     problems_per_batch: int = 8
@@ -66,13 +74,14 @@ class Config:
     remove_constant_reward_groups: bool = True
 
     # None uses EXAMPLE_IMAGE_TAG for a model in EXAMPLE_MODELS, and the image the service picks for another model.
-    # Passing a tag also turns on the create-job debug options for the run.
+    # Passing a tag also turns on the create-job debug options for the run. EXAMPLE_IMAGE_TAG is for the Qwen
+    # models only: an Inkling 2 model must name its own image (debug_image_tag=), or main refuses the run.
     debug_image_tag: str | None = None
     eval_every: int = 5
     eval_temperature: float | None = 0.0
     eval_max_tokens: int | None = None
-    # Full-parameter weight sync format, vllm or hf; None uses the server default.
-    # LoRA jobs always sync lora.
+    # Full-parameter weight sync format, vllm or hf; None uses the server default (hf for Inkling 2 Small, which
+    # refuses vllm). LoRA jobs always sync lora.
     weight_sync_format: str | None = None
     weight_sync_bucket_size: int | None = None
 
@@ -82,7 +91,22 @@ class Config:
     sf_tracking: bool = False
 
 
+def full_weight_sync_format(config: Config) -> Config:
+    """``config`` with Inkling 2 Small's full-weight sync format: hf by default, and vllm refused."""
+    if config.lora or config.model != INKLING_2_SMALL:
+        return config
+    if config.weight_sync_format not in (None, INKLING_FULL_WEIGHT_SYNC_FORMAT):
+        raise ValueError(
+            f"Inkling 2 Small with lora=false syncs weights as {INKLING_FULL_WEIGHT_SYNC_FORMAT} only: its training "
+            f"adapter has no direct vLLM export, so weight_sync_format={config.weight_sync_format} is refused. "
+            f"Omit weight_sync_format or pass weight_sync_format={INKLING_FULL_WEIGHT_SYNC_FORMAT}."
+        )
+    return chz.replace(config, weight_sync_format=INKLING_FULL_WEIGHT_SYNC_FORMAT)
+
+
 def main(config: Config) -> None:
+    check_inkling_image_tag(config.model, config.debug_image_tag)
+    config = full_weight_sync_format(config)
     config = chz.replace(config, renderer_name=config.renderer_name or RENDERERS.get(config.model))
     if config.model in EXAMPLE_MODELS:
         config = chz.replace(config, debug_image_tag=config.debug_image_tag or EXAMPLE_IMAGE_TAG)
