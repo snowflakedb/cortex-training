@@ -1388,7 +1388,9 @@ class TrainingConfig(BaseModel):
         load_optimizer_states: Whether to load optimizer states when you resume from a
             checkpoint. `False` keeps the saved master weights and starts the optimizer and
             learning-rate scheduler fresh. That works only at the checkpoint's number of GPUs and with ZeRO stage 1 or 2.
-            To change the number of GPUs, or with ZeRO stage 0, also set `load_module_only=True` on this object,
+            To change the number of GPUs and keep the optimizer state, set
+            `universal_checkpoint_resize=True` on this object instead. For a weights-only load at a new
+            number of GPUs, or with ZeRO stage 0, also set `load_module_only=True` on this object,
             which loads the model weights only and rebuilds the master weights from them. The master
             weights are fp32 only when you set `fp32_masters=True`; by default they're bf16, so
             keeping and rebuilding them give the same values.
@@ -1400,7 +1402,7 @@ class TrainingConfig(BaseModel):
     n_gpus: int = PydanticField(gt=0, description="Number of GPUs (data-parallel size).")
     gradient_clipping: float | None = PydanticField(default=None, description="Optional gradient clipping threshold.")
     multiplex_job_id: str | None = PydanticField(default=None, description="Optional multiplex job identifier.")
-    load_optimizer_states: bool | None = PydanticField(default=None, description="Whether to load optimizer states from checkpoints. False keeps the saved master weights (fp32 only with fp32_masters=True; bf16 by default) and starts the optimizer and LR scheduler fresh; it only works at the same DP size and with ZeRO stage 1 or 2. To change DP size, or with ZeRO stage 0, also set load_module_only=True.")
+    load_optimizer_states: bool | None = PydanticField(default=None, description="Whether to load optimizer states from checkpoints. False keeps the saved master weights (fp32 only with fp32_masters=True; bf16 by default) and starts the optimizer and LR scheduler fresh; it only works at the same DP size and with ZeRO stage 1 or 2. To change DP size and keep the optimizer state, set universal_checkpoint_resize=True instead; for a weights-only load at a new DP size, or with ZeRO stage 0, also set load_module_only=True.")
 
     model_config = ConfigDict(extra="allow", validate_assignment=True)
 
@@ -1610,7 +1612,9 @@ class SubJobConfig(BaseModel):
             load_optimizer_states: Whether to load optimizer states when you resume from a
                 checkpoint. `False` keeps the saved master weights and starts the optimizer and
                 learning-rate scheduler fresh. That works only at the checkpoint's number of GPUs
-                (`n_gpus`) and with ZeRO stage 1 or 2. To change `n_gpus`, or with ZeRO stage 0, also pass
+                (`n_gpus`) and with ZeRO stage 1 or 2. To change `n_gpus` and keep the optimizer state,
+                pass `extra_training={"universal_checkpoint_resize": True}` instead. For a weights-only
+                load at a new `n_gpus`, or with ZeRO stage 0, also pass
                 `extra_training={"load_module_only": True}`, which loads the model weights only and
                 rebuilds the master weights from them. The master weights are fp32 only with
                 `extra_training={"fp32_masters": True}`; by default they're bf16. If you omit it, the service default is
@@ -9062,8 +9066,11 @@ class CortexTrainingClient:
 
         Poll for the result with `poll_request`. If the target sub-job has a different number of
         GPUs (`n_gpus`) than the job the checkpoint was saved from, you must have created the job
-        with `load_optimizer_states=False` and `extra_training={"load_module_only": True}`. The
-        load then restores the model weights only, rebuilds the master weights from them, and
+        with `extra_training={"universal_checkpoint_resize": True}`. The load then restores the
+        checkpoint at the new number of GPUs, including the master weights in their saved
+        precision and the optimizer and learning-rate scheduler state. Alternatively, create it
+        with `load_optimizer_states=False` and `extra_training={"load_module_only": True}`, and
+        the load restores the model weights only, rebuilds the master weights from them, and
         starts the optimizer fresh. These settings can't be changed after you create the job.
 
         Args:

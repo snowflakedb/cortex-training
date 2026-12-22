@@ -891,10 +891,14 @@ sampling sub-jobs and can be repeated — see
 #### DP Size Compatibility
 
 When changing `n_gpus` from the checkpoint's source job, create the target
-training sub-job with `"load_optimizer_states": false` and
-`"load_module_only": true` in its `training_config`. Both are fixed at creation
-time and cannot be changed at load time. See
-[DP size compatibility](rest-api.md#dp-size-compatibility) for the constraint.
+training sub-job with `"universal_checkpoint_resize": true` in its
+`training_config`, which keeps the optimizer state. To set the conversion's
+worker counts on every node, add `"universal_checkpoint_conversion"`, for
+example `{"extract_workers": 8, "merge_workers": 16}`. For a weights-only load
+with a fresh optimizer, use `"load_optimizer_states": false` and
+`"load_module_only": true` instead. These are fixed at creation time and cannot
+be changed at load time. See
+[DP size compatibility](rest-api.md#dp-size-compatibility) for the constraints.
 
 This is the runtime load path. Create-time initialization from a checkpoint
 saved by Cortex Training still uses
