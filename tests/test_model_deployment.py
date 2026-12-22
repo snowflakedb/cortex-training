@@ -1086,17 +1086,20 @@ def test_engine_options_that_contradict_the_spec_are_refused(vllm_config, error)
 @pytest.mark.parametrize(
     ("extra_env", "error"),
     [
-        ("MY_FLAG=1", "inference.vllm_config.extra_env must be an object"),
-        (["MY_FLAG"], "inference.vllm_config.extra_env must be an object"),
-        (None, "inference.vllm_config.extra_env must be an object"),
-        ({"MY_FLAG": 1}, "inference.vllm_config.extra_env.MY_FLAG must be a string"),
-        ({"MY_FLAG": 1.5}, "inference.vllm_config.extra_env.MY_FLAG must be a string"),
-        ({"MY_FLAG": True}, "inference.vllm_config.extra_env.MY_FLAG must be a string"),
-        ({"MY_FLAG": None}, "inference.vllm_config.extra_env.MY_FLAG must be a string"),
-        ({"MY_FLAG": {"a": "1"}}, "inference.vllm_config.extra_env.MY_FLAG must be a string"),
-        ({"OK": "1", "MY_FLAG": 0}, "inference.vllm_config.extra_env.MY_FLAG must be a string"),
-        ({"": "1"}, "inference.vllm_config.extra_env name '' must be a non-empty string"),
-        ({1: "1"}, "inference.vllm_config.extra_env name 1 must be a non-empty string"),
+        ("MY_FLAG=1", "inference.vllm_config.extra_env must be an object, got str"),
+        (["MY_FLAG"], "inference.vllm_config.extra_env must be an object, got list"),
+        (None, "inference.vllm_config.extra_env must be an object, got NoneType"),
+        ({"MY_FLAG": 1}, "inference.vllm_config.extra_env.MY_FLAG must be a string, got int"),
+        ({"MY_FLAG": 1.5}, "inference.vllm_config.extra_env.MY_FLAG must be a string, got float"),
+        ({"MY_FLAG": True}, "inference.vllm_config.extra_env.MY_FLAG must be a string, got bool"),
+        ({"MY_FLAG": None}, "inference.vllm_config.extra_env.MY_FLAG must be a string, got NoneType"),
+        ({"MY_FLAG": {"a": "1"}}, "inference.vllm_config.extra_env.MY_FLAG must be a string, got dict"),
+        ({"OK": "1", "MY_FLAG": 0}, "inference.vllm_config.extra_env.MY_FLAG must be a string, got int"),
+        ({"": "1"}, "inference.vllm_config.extra_env name must not be empty"),
+        ({1: "1"}, "inference.vllm_config.extra_env names must be strings, got int"),
+        ({"A=B": "1"}, "inference.vllm_config.extra_env name 'A=B' must not contain '=' or NUL"),
+        ({"A\0B": "1"}, "inference.vllm_config.extra_env name 'A\\x00B' must not contain '=' or NUL"),
+        ({"MY_FLAG": "x\0y"}, "inference.vllm_config.extra_env.MY_FLAG must not contain NUL"),
     ],
 )
 def test_malformed_extra_env_is_refused(extra_env, error):
@@ -1104,7 +1107,16 @@ def test_malformed_extra_env_is_refused(extra_env, error):
         engine_spec({"extra_env": extra_env})
 
 
-@pytest.mark.parametrize("extra_env", [{}, {"MY_FLAG": "1"}, {"MY_FLAG": ""}, {"a": "x", "B_2": "y z"}])
+@pytest.mark.parametrize("setting", [12345, "s3cr\0t"])
+def test_extra_env_errors_never_echo_the_value(setting):
+    with pytest.raises(ValueError) as error:
+        engine_spec({"extra_env": {"MY_TOKEN": setting}})
+    assert str(setting) not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "extra_env", [{}, {"MY_FLAG": "1"}, {"MY_FLAG": ""}, {"a": "x", "B_2": "y z"}, {"MY_FLAG": "a=b"}]
+)
 def test_extra_env_of_strings_is_accepted_and_sent_unchanged(extra_env):
     spec = engine_spec({"extra_env": extra_env})
     assert spec._to_deployments_body()["inference"]["vllm_config"] == {
@@ -1135,6 +1147,23 @@ def test_create_posts_extra_env_with_the_other_engine_options():
             "max_model_len": 8192,
         },
     }
+
+
+@pytest.mark.parametrize(
+    ("extra_env", "error"),
+    [
+        ({"A=B": "1"}, "extra_env name 'A=B' must not contain '=' or NUL"),
+        ({"MY_FLAG": "x\0y"}, "extra_env.MY_FLAG must not contain NUL"),
+    ],
+)
+def test_create_refuses_extra_env_the_os_rejects_without_posting(extra_env, error):
+    instance = posting_client()
+    value = deployment_spec(gpus=4)
+    value["inference"]["vllm_config"] = {"extra_env": extra_env}
+
+    with pytest.raises(ValueError, match=re.escape(error)):
+        instance.create_model_deployment(value)
+    instance._session.post.assert_not_called()
 
 
 @pytest.mark.parametrize("extra_env", [{"MY_FLAG": 1}, "not an object"])

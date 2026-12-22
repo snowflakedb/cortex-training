@@ -284,7 +284,7 @@ class ModelDeploymentSpec:
             `tensor_parallel_size` or `pipeline_parallel_size`, their product (the other 1
             if unset) is `gpus_per_replica`; its `max_model_len`, if set, is `max_seq_len`.
             Its `extra_env`, if set, is an object of engine environment variables with
-            non-empty names; values must be strings.
+            non-empty names without "="; values must be strings.
         debug: Internal directives sent as the request's `debug`, or `None`. The server
             refuses them unless they're enabled for the account.
     """
@@ -339,9 +339,10 @@ class ModelDeploymentSpec:
                 their product (the other 1 if unset) must equal `gpus_per_replica`; if it sets
                 neither, `tensor_parallel_size` is `gpus_per_replica`. Its `max_model_len`, if
                 set, must equal `max_seq_len`. Its `extra_env`, if set, must be an object with
-                non-empty names and string values. The server accepts only the names it
-                supports and lists them when it refuses one; on some deployments, it passes
-                a name it doesn't use to the engine unchanged.
+                string values and non-empty names without "=", and neither may hold NUL. The
+                service refuses a name it doesn't support, and its error at create lists the
+                supported names. On some deployments it doesn't check names and passes any
+                name to the engine unchanged.
 
         Returns:
             The validated spec.
@@ -696,14 +697,27 @@ def _debug_options(value: Any) -> dict[str, dict[str, str]]:
 
 
 def _check_extra_env(value: Any, *, location: str) -> None:
-    """Check that ``extra_env`` is an object of strings with non-empty names (raises ValueError)."""
+    """Check that ``extra_env`` is an object of strings the OS accepts as environment variables.
+
+    Errors name the received type, never a value, which may be a secret.
+
+    Raises:
+        ValueError: If `value` isn't an object, a name is empty or holds "=" or NUL, or a
+            value isn't a string or holds NUL.
+    """
     if not isinstance(value, dict):
-        raise ValueError(f"{location} must be an object")
+        raise ValueError(f"{location} must be an object, got {type(value).__name__}")
     for name, setting in value.items():
-        if not isinstance(name, str) or not name:
-            raise ValueError(f"{location} name {name!r} must be a non-empty string")
+        if not isinstance(name, str):
+            raise ValueError(f"{location} names must be strings, got {type(name).__name__}")
+        if not name:
+            raise ValueError(f"{location} name must not be empty")
+        if "=" in name or "\0" in name:
+            raise ValueError(f"{location} name {name!r} must not contain '=' or NUL")
         if not isinstance(setting, str):
-            raise ValueError(f"{location}.{name} must be a string")
+            raise ValueError(f"{location}.{name} must be a string, got {type(setting).__name__}")
+        if "\0" in setting:
+            raise ValueError(f"{location}.{name} must not contain NUL")
 
 
 def _engine_options(value: Any, *, gpus_per_replica: int, max_seq_len: int) -> dict[str, Any]:
@@ -717,7 +731,7 @@ def _engine_options(value: Any, *, gpus_per_replica: int, max_seq_len: int) -> d
 
     Raises:
         ValueError: If `value` isn't an object, `extra_env` isn't an object of strings with
-            non-empty names, a size isn't a positive integer, or the sizes contradict
+            non-empty names free of "=" and NUL, a size isn't a positive integer, or the sizes contradict
             `gpus_per_replica` or `max_seq_len`.
     """
     location = f"{SPEC_INFERENCE}.{INFERENCE_VLLM_CONFIG}"

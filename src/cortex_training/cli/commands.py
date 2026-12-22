@@ -396,9 +396,8 @@ options). If it sets tensor_parallel_size or pipeline_parallel_size, their
 product (the other 1 if unset) must equal gpus_per_replica; if it sets neither,
 tensor_parallel_size is gpus_per_replica. A max_model_len must equal
 max_seq_len. An extra_env (engine environment variables), if set, is an object
-with non-empty names and string values. The server accepts only the names it
-supports and lists them when it refuses one; on some deployments, it passes a
-name it doesn't use to the engine unchanged. Use --dry-run to check a spec
+of strings with non-empty names; see the guide "Deploy a Model for Streaming
+Inference" for which names the server accepts. Use --dry-run to check a spec
 without creating anything.
 """
 

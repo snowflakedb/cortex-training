@@ -1200,11 +1200,10 @@ checkpoint, or stage source, or `PRODUCTION` for a registered version; see
 must be at most 8 or a multiple of 8. `inference` may also carry `vllm_config`,
 engine options. If it sets `tensor_parallel_size` or `pipeline_parallel_size`,
 their product must equal `gpus_per_replica`; if it sets neither, each replica
-runs with tensor parallelism across its GPUs. An `extra_env` in it must be an
-object with non-empty names and string values. The server accepts only the
-names it supports, and its error at create lists them; on some deployments, a
-name it doesn't use is passed to the engine unchanged
-([REST API reference section 14.2](rest-api.md#142-deployment-spec)). `create --help` shows a full example
+runs with tensor parallelism across its GPUs. An `extra_env` in `vllm_config`
+must be an object of strings with non-empty names; the server checks the names
+([Deploy a Model for Streaming Inference](../guides/inference/deploy-model.md#8-tune-the-engine),
+[REST API reference section 14.2](rest-api.md#142-deployment-spec)). `create --help` shows a full example
 spec, and `create --dry-run` checks a spec and prints it without connecting.
 
 `create`, `create --wait`, and `wait` print the same summary (plus `failure`
