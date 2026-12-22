@@ -283,8 +283,10 @@ class ModelDeploymentSpec:
         vllm_config: Engine options sent with the deployment, or `None`. When it sets
             `tensor_parallel_size` or `pipeline_parallel_size`, their product (the other 1
             if unset) is `gpus_per_replica`; its `max_model_len`, if set, is `max_seq_len`.
-            Its `extra_env`, if set, holds engine environment variables; see
-            `docs/reference/rest-api.md` section 14.2 for its rules.
+            Its `extra_env`, if set, holds engine environment variables: an object of string
+            values whose names are non-empty and can't contain `=` or NUL, and whose values
+            can't contain NUL. The full rules are in the deployment spec reference:
+            https://github.com/snowflakedb/cortex-training/blob/main/docs/reference/rest-api.md#142-deployment-spec
         debug: Internal directives sent as the request's `debug`, or `None`. The server
             refuses them unless they're enabled for the account.
     """
@@ -338,8 +340,10 @@ class ModelDeploymentSpec:
                 engine options. If it sets `tensor_parallel_size` or `pipeline_parallel_size`,
                 their product (the other 1 if unset) must equal `gpus_per_replica`; if it sets
                 neither, `tensor_parallel_size` is `gpus_per_replica`. Its `max_model_len`, if
-                set, must equal `max_seq_len`. Its `extra_env`, if set, must follow the
-                rules in `docs/reference/rest-api.md` section 14.2.
+                set, must equal `max_seq_len`. Its `extra_env`, if set, must be an object of
+                string values whose names are non-empty and can't contain `=` or NUL, and
+                whose values can't contain NUL. The full rules are in the deployment spec
+                reference: https://github.com/snowflakedb/cortex-training/blob/main/docs/reference/rest-api.md#142-deployment-spec
 
         Returns:
             The validated spec.
