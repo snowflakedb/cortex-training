@@ -4130,7 +4130,7 @@ Client-side checks (all others are left to the server):
 | `inference` | `max_seq_len` required; `vllm_config` optional, and an object |
 | `vllm_config.tensor_parallel_size`, `vllm_config.pipeline_parallel_size` | positive integers; their product (each 1 if unset) equals `gpus_per_replica` |
 | `vllm_config.max_model_len` | a positive integer equal to `max_seq_len` |
-| `vllm_config.extra_env` | optional; an object of engine environment variables whose names are non-empty strings without `=`; values must be strings; neither may hold NUL. It's sent unchanged; the server checks the names (see above) |
+| `vllm_config.extra_env` | optional; an object of engine environment variables whose names are non-empty strings without `=`; values must be strings; neither can contain NUL. It's sent unchanged; the server refuses names it doesn't support, and on some deployments doesn't check names (see above) |
 
 Which models can be deployed, and the minimum GPUs per replica each needs, is
 decided by the server (`Unsupported model for a model deployment: <name>`), as

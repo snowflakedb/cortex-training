@@ -283,8 +283,8 @@ class ModelDeploymentSpec:
         vllm_config: Engine options sent with the deployment, or `None`. When it sets
             `tensor_parallel_size` or `pipeline_parallel_size`, their product (the other 1
             if unset) is `gpus_per_replica`; its `max_model_len`, if set, is `max_seq_len`.
-            Its `extra_env`, if set, is an object of engine environment variables with
-            non-empty names without "="; values must be strings.
+            Its `extra_env`, if set, holds engine environment variables; see
+            `docs/reference/rest-api.md` section 14.2 for its rules.
         debug: Internal directives sent as the request's `debug`, or `None`. The server
             refuses them unless they're enabled for the account.
     """
@@ -338,11 +338,8 @@ class ModelDeploymentSpec:
                 engine options. If it sets `tensor_parallel_size` or `pipeline_parallel_size`,
                 their product (the other 1 if unset) must equal `gpus_per_replica`; if it sets
                 neither, `tensor_parallel_size` is `gpus_per_replica`. Its `max_model_len`, if
-                set, must equal `max_seq_len`. Its `extra_env`, if set, must be an object with
-                string values and non-empty names without "=", and neither may hold NUL. The
-                service refuses a name it doesn't support, and its error at create lists the
-                supported names. On some deployments it doesn't check names and passes any
-                name to the engine unchanged.
+                set, must equal `max_seq_len`. Its `extra_env`, if set, must follow the
+                rules in `docs/reference/rest-api.md` section 14.2.
 
         Returns:
             The validated spec.
@@ -696,10 +693,15 @@ def _debug_options(value: Any) -> dict[str, dict[str, str]]:
     return copy.deepcopy(value)
 
 
+_SHOWN_NAME_LIMIT = 64
+
+
 def _check_extra_env(value: Any, *, location: str) -> None:
     """Check that ``extra_env`` is an object of strings the OS accepts as environment variables.
 
-    Errors name the received type, never a value, which may be a secret.
+    Errors name the received type, never a value, which might be a secret. A name with
+    "=" or NUL is shown only up to that character, since a `NAME=value` mistake puts the
+    value in the name.
 
     Raises:
         ValueError: If `value` isn't an object, a name is empty or holds "=" or NUL, or a
@@ -713,7 +715,8 @@ def _check_extra_env(value: Any, *, location: str) -> None:
         if not name:
             raise ValueError(f"{location} name must not be empty")
         if "=" in name or "\0" in name:
-            raise ValueError(f"{location} name {name!r} must not contain '=' or NUL")
+            key = name.split("=", 1)[0].split("\0", 1)[0][:_SHOWN_NAME_LIMIT]
+            raise ValueError(f"{location} name starting {key!r} must not contain '=' or NUL")
         if not isinstance(setting, str):
             raise ValueError(f"{location}.{name} must be a string, got {type(setting).__name__}")
         if "\0" in setting:
@@ -724,14 +727,15 @@ def _engine_options(value: Any, *, gpus_per_replica: int, max_seq_len: int) -> d
     """Check ``inference.vllm_config`` against the spec's sizes.
 
     The server checks the other options; only the client knows ``gpus_per_replica``. The
-    client checks only the shape of ``extra_env``; the server checks the names.
+    client checks only the shape of ``extra_env``; ``docs/reference/rest-api.md``
+    section 14.2 says how the server treats the names.
 
     Returns:
         A copy of `value`.
 
     Raises:
-        ValueError: If `value` isn't an object, `extra_env` isn't an object of strings with
-            non-empty names free of "=" and NUL, a size isn't a positive integer, or the sizes contradict
+        ValueError: If `value` isn't an object, `extra_env` breaks a rule of
+            `_check_extra_env`, a size isn't a positive integer, or the sizes contradict
             `gpus_per_replica` or `max_seq_len`.
     """
     location = f"{SPEC_INFERENCE}.{INFERENCE_VLLM_CONFIG}"
