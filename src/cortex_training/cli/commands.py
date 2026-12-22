@@ -397,7 +397,8 @@ product (the other 1 if unset) must equal gpus_per_replica; if it sets neither,
 tensor_parallel_size is gpus_per_replica. A max_model_len must equal
 max_seq_len. An extra_env (engine environment variables) must be an object of
 string values; names must be non-empty and can't contain = or NUL, and values
-can't contain NUL. Full rules:
+can't contain NUL. Don't put secrets in extra_env: describe shows it as stored.
+Full rules:
 https://github.com/snowflakedb/cortex-training/blob/main/docs/reference/rest-api.md#142-deployment-spec
 Use --dry-run to check a spec without creating anything.
 """

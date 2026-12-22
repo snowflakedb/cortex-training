@@ -1126,25 +1126,35 @@ def test_extra_env_name_errors_show_only_the_key_before_an_equals_or_nul(name):
     assert "s3cret" not in message
 
 
-def test_extra_env_name_errors_bound_the_shown_key():
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("K" * 1000 + "=v", f"name starting '{'K' * 64}'"),
+        ("=s3cret", "name starting with '='"),
+        ("\0s3cret", "name starting with NUL"),
+    ],
+)
+def test_extra_env_name_errors_bound_the_shown_key(name, shown):
     with pytest.raises(ValueError) as error:
-        engine_spec({"extra_env": {"K" * 1000 + "=v": ""}})
-    assert f"name starting '{'K' * 64}' must not contain" in str(error.value)
+        engine_spec({"extra_env": {name: ""}})
+    assert str(error.value) == f"inference.vllm_config.extra_env {shown} must not contain '=' or NUL"
 
 
 @pytest.mark.parametrize(("setting", "suffix"), [(1, "must be a string, got int"), ("x\0y", "must not contain NUL")])
 @pytest.mark.parametrize(
     ("name", "shown"),
     [
-        ("MY TOKEN s3cret", "'MY TOKEN s3cret'"),
-        ("A\nB", "'A\\nB'"),
-        ("K" * 1000, f"'{'K' * 64}'"),
+        ("MY TOKEN s3cret", "['MY TOKEN s3cret']"),
+        ("A\nB", "['A\\nB']"),
+        ("K" * 64, f"['{'K' * 64}']"),
+        ("K" * 65, f" name starting '{'K' * 64}'"),
+        ("K" * 1000, f" name starting '{'K' * 64}'"),
     ],
 )
 def test_extra_env_value_errors_quote_and_bound_the_name(name, shown, setting, suffix):
     with pytest.raises(ValueError) as error:
         engine_spec({"extra_env": {name: setting}})
-    assert str(error.value) == f"inference.vllm_config.extra_env[{shown}] {suffix}"
+    assert str(error.value) == f"inference.vllm_config.extra_env{shown} {suffix}"
 
 
 @pytest.mark.parametrize(

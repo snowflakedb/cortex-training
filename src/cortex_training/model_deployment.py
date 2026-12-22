@@ -286,7 +286,8 @@ class ModelDeploymentSpec:
             Its `extra_env`, if set, holds engine environment variables: an object of string
             values whose names are non-empty and can't contain `=` or NUL, and whose values
             can't contain NUL. Don't put secrets in `extra_env`:
-            `describe_model_deployment` shows it as stored. The full rules are in the deployment spec reference:
+            `CortexTrainingClient.describe_model_deployment` shows it as stored. The full
+            rules are in the deployment spec reference:
             https://github.com/snowflakedb/cortex-training/blob/main/docs/reference/rest-api.md#142-deployment-spec
         debug: Internal directives sent as the request's `debug`, or `None`. The server
             refuses them unless they're enabled for the account.
@@ -343,8 +344,10 @@ class ModelDeploymentSpec:
                 neither, `tensor_parallel_size` is `gpus_per_replica`. Its `max_model_len`, if
                 set, must equal `max_seq_len`. Its `extra_env`, if set, must be an object of
                 string values whose names are non-empty and can't contain `=` or NUL, and
-                whose values can't contain NUL. The full rules are in the deployment spec
-                reference: https://github.com/snowflakedb/cortex-training/blob/main/docs/reference/rest-api.md#142-deployment-spec
+                whose values can't contain NUL. Don't put secrets in `extra_env`:
+                `CortexTrainingClient.describe_model_deployment` shows it as stored. The full
+                rules are in the deployment spec reference:
+                https://github.com/snowflakedb/cortex-training/blob/main/docs/reference/rest-api.md#142-deployment-spec
 
         Returns:
             The validated spec.
@@ -698,12 +701,25 @@ def _debug_options(value: Any) -> dict[str, dict[str, str]]:
     return copy.deepcopy(value)
 
 
+# Keeps an error with a long name on one readable line.
 _SHOWN_NAME_LIMIT = 64
 
 
-def _shown_name(name: str) -> str:
-    """Quote `name` for an error, cut at the first "=" or NUL and capped in length."""
-    return repr(name.split("=", 1)[0].split("\0", 1)[0][:_SHOWN_NAME_LIMIT])
+def _shown_name(name: str, *, location: str) -> str:
+    """Show `name` in an error, after `location`, without any value it holds.
+
+    Returns:
+        `location['NAME']` if the name has no "=" or NUL and is at most `_SHOWN_NAME_LIMIT`
+        characters; otherwise `location name starting 'START'`, where START is the name up
+        to its first "=" or NUL, capped, or "with '='" or "with NUL" if that's empty.
+    """
+    start = name.split("=", 1)[0].split("\0", 1)[0]
+    if start == name and len(name) <= _SHOWN_NAME_LIMIT:
+        return f"{location}[{name!r}]"
+    if not start:
+        first = "'='" if name[0] == "=" else "NUL"
+        return f"{location} name starting with {first}"
+    return f"{location} name starting {start[:_SHOWN_NAME_LIMIT]!r}"
 
 
 def _check_extra_env(value: Any, *, location: str) -> None:
@@ -724,13 +740,13 @@ def _check_extra_env(value: Any, *, location: str) -> None:
             raise ValueError(f"{location} names must be strings, got {type(name).__name__}")
         if not name:
             raise ValueError(f"{location} name must not be empty")
-        shown = _shown_name(name)
+        shown = _shown_name(name, location=location)
         if "=" in name or "\0" in name:
-            raise ValueError(f"{location} name starting {shown} must not contain '=' or NUL")
+            raise ValueError(f"{shown} must not contain '=' or NUL")
         if not isinstance(setting, str):
-            raise ValueError(f"{location}[{shown}] must be a string, got {type(setting).__name__}")
+            raise ValueError(f"{shown} must be a string, got {type(setting).__name__}")
         if "\0" in setting:
-            raise ValueError(f"{location}[{shown}] must not contain NUL")
+            raise ValueError(f"{shown} must not contain NUL")
 
 
 def _engine_options(value: Any, *, gpus_per_replica: int, max_seq_len: int) -> dict[str, Any]:

@@ -1202,8 +1202,10 @@ engine options. If it sets `tensor_parallel_size` or `pipeline_parallel_size`,
 their product must equal `gpus_per_replica`; if it sets neither, each replica
 runs with tensor parallelism across its GPUs. For the rules of an `extra_env`
 in `vllm_config` (engine environment variables), see
-[REST API reference section 14.2](rest-api.md#142-deployment-spec). `create --help` shows a full example
-spec, and `create --dry-run` checks a spec and prints it without connecting.
+[REST API reference section 14.2](rest-api.md#142-deployment-spec). Don't put
+secrets in `extra_env`: `describe` shows it as stored. `create --help` shows a
+full example spec, and `create --dry-run` checks a spec and prints it without
+connecting.
 
 `create`, `create --wait`, and `wait` print the same summary (plus `failure`
 when the deployment failed):
