@@ -4110,9 +4110,9 @@ and characters of `extra_env`: names can't be empty or contain `=` or NUL, and
 values can't contain NUL. The service checks the other options, so a new engine
 option needs no client release. The service refuses an `extra_env` name or a
 value it doesn't support, and its error at create lists the supported ones. On
-some deployments it doesn't check names and passes any name to the engine
-unchanged. `speculative_config.model` may name a base model as a draft; a
-training checkpoint can't be a draft yet.
+some deployments it doesn't check names or values and passes them to the
+engine unchanged. `speculative_config.model` may name a base model as a
+draft; a training checkpoint can't be a draft yet.
 
 Client-side checks (all others are left to the server):
 
@@ -4131,7 +4131,7 @@ Client-side checks (all others are left to the server):
 | `inference` | `max_seq_len` required; `vllm_config` optional, and an object |
 | `vllm_config.tensor_parallel_size`, `vllm_config.pipeline_parallel_size` | positive integers; their product (each 1 if unset) equals `gpus_per_replica` |
 | `vllm_config.max_model_len` | a positive integer equal to `max_seq_len` |
-| `vllm_config.extra_env` | optional; an object of engine environment variables whose names are non-empty strings without `=`; values must be strings; neither can contain NUL. It's sent unchanged; the server refuses a name or a value it doesn't support, and its error at create lists the supported ones; on some deployments it doesn't check names (see above). Don't put secrets in it: `describe` shows it as stored |
+| `vllm_config.extra_env` | optional; an object of engine environment variables whose names are non-empty strings without `=`; values must be strings; neither can contain NUL. It's sent unchanged; the server refuses a name or a value it doesn't support, and its error at create lists the supported ones; on some deployments it doesn't check names or values (see above). Don't put secrets in it: `describe` shows it as stored |
 
 Which models can be deployed, and the minimum GPUs per replica each needs, is
 decided by the server (`Unsupported model for a model deployment: <name>`), as
