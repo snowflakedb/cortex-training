@@ -753,8 +753,9 @@ def _engine_options(value: Any, *, gpus_per_replica: int, max_seq_len: int) -> d
     """Check ``inference.vllm_config`` against the spec's sizes.
 
     The server checks the other options; only the client knows ``gpus_per_replica``. The
-    client checks only the shape of ``extra_env``; ``docs/reference/rest-api.md``
-    section 14.2 says how the server treats the names.
+    client checks only the shape and characters of ``extra_env`` (names can't be empty
+    or contain ``=`` or NUL, and values can't contain NUL); ``docs/reference/rest-api.md``
+    section 14.2 says how the server treats the names and values.
 
     Returns:
         A copy of `value`.
