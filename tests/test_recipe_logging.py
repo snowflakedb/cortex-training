@@ -586,11 +586,8 @@ def test_set_experiment_receives_parsed_location_parts(
     )
     client = FakeClient(fake_tracking_env.active_sessions, experiment_name=experiment_name)
 
-    lg = setup_logging(_make_config(), client=client, job_id="j1")
-    try:
+    with setup_logging(_make_config(), client=client, job_id="j1"):
         assert ("set_experiment", expected_set_experiment) in fake_tracking_env.events
-    finally:
-        lg.close()
     assert existing.close_count == 0
 
 

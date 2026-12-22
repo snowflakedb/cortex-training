@@ -43,19 +43,12 @@ def _parse_experiment_name(experiment_name: str) -> tuple[str | None, str | None
     parts: list[str] = []
     start = 0
     in_quotes = False
-    index = 0
-    length = len(text)
-    while index < length:
-        char = text[index]
+    for index, char in enumerate(text):
         if char == '"':
-            if in_quotes and index + 1 < length and text[index + 1] == '"':
-                index += 2
-                continue
             in_quotes = not in_quotes
         elif char == "." and not in_quotes:
             parts.append(text[start:index].strip())
             start = index + 1
-        index += 1
     if in_quotes:
         raise ValueError(f"unterminated quote in experiment_name: {experiment_name!r}")
     parts.append(text[start:].strip())
@@ -98,6 +91,13 @@ def _resolve_snowpark_session(client: Any, session: Any | None) -> tuple[Any, bo
     return client.create_snowpark_session(), True
 
 
+def _close_quietly(resource: Any, label: str) -> None:
+    try:
+        resource.close()
+    except Exception:
+        logger.warning("Failed to close %s after setup error", label, exc_info=True)
+
+
 class SnowflakeExperimentLogger:
     """Logs metrics to Snowflake experiment tracking.
 
@@ -111,12 +111,17 @@ class SnowflakeExperimentLogger:
         experiment_name: str,
         run_name: str,
         *,
+        database_name: str | None = None,
+        schema_name: str | None = None,
         owns_session: bool = False,
     ) -> None:
         self._exp: Any = None
         self._owned_session: Any | None = session if owns_session else None
         try:
-            database_name, schema_name, bare_name = _parse_experiment_name(experiment_name)
+            if database_name is None and schema_name is None:
+                database_name, schema_name, bare_name = _parse_experiment_name(experiment_name)
+            else:
+                bare_name = experiment_name
             from snowflake.ml.experiment import ExperimentTracking
 
             location: dict[str, str] = {}
@@ -133,10 +138,7 @@ class SnowflakeExperimentLogger:
             self._exp.set_experiment(bare_name, **location)
             self._exp.start_run(run_name)
         except BaseException:
-            try:
-                self.close()
-            except Exception:
-                logger.warning("Failed to close Snowpark session after logger setup error", exc_info=True)
+            _close_quietly(self, "Snowpark session")
             raise
 
     def __enter__(self) -> SnowflakeExperimentLogger:
@@ -234,26 +236,21 @@ def setup_logging(
     sf_logger: SnowflakeExperimentLogger | None = None
     try:
         run_info = client.get_experiment_run(job_id)
-        experiment_name = run_info["experiment_name"]
+        database_name, schema_name, bare_name = _parse_experiment_name(run_info["experiment_name"])
         run_name = run_info["experiment_run_name"]
-        _parse_experiment_name(experiment_name)
         resolved_session, owns_session = _resolve_snowpark_session(client, session)
         sf_logger = SnowflakeExperimentLogger(
             resolved_session,
-            experiment_name,
+            bare_name,
             run_name,
+            database_name=database_name,
+            schema_name=schema_name,
             owns_session=owns_session,
         )
         sf_logger.log_params(vars(config))
     except BaseException:
         if sf_logger is not None:
-            try:
-                sf_logger.close()
-            except Exception:
-                logger.warning("Failed to close Snowflake experiment logger after setup error", exc_info=True)
-        try:
-            ml_logger.close()
-        except Exception:
-            logger.warning("Failed to close training logger after setup error", exc_info=True)
+            _close_quietly(sf_logger, "Snowflake experiment logger")
+        _close_quietly(ml_logger, "training logger")
         raise
     return _CompositeLogger([ml_logger, sf_logger])
