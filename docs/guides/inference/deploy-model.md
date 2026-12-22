@@ -446,12 +446,13 @@ Other vLLM options go in by name, such as `reasoning_parser`,
 ```
 
 `extra_env` sets environment variables for the engine. The client checks that
-it is an object whose names are non-empty strings; values must be strings, so
-write `"extra_env": {"MY_FLAG": "1"}`, not `1`. The service may refuse names
-or values it does not support.
+it's an object whose names are non-empty strings; values must be strings, so
+write `"1"`, not `1`. The service accepts only the names it supports, and its
+error at create lists them. On some deployments, a name the service doesn't
+use is passed to the engine unchanged.
 
-The service checks these options and refuses one it doesn't accept when you
-create the deployment. `describe` shows the engine options as the service
+The service checks the other engine options and refuses one it doesn't accept
+when you create the deployment. `describe` shows the engine options as the service
 stored them, including the sizes filled in at create; `list` doesn't show them.
 
 ## Reference

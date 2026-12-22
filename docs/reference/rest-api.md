@@ -4107,8 +4107,9 @@ the deployment, for example speculative decoding:
 
 The client checks only the sizes it can compare with the spec and the shape of
 `extra_env`. The service checks the other options, so a new engine option
-needs no client release, and may refuse `extra_env` names or values it does not
-support. `speculative_config.model` may name a base model as a draft; a
+needs no client release. It accepts only the `extra_env` names it supports, and
+its error at create lists them; on some deployments, a name it doesn't use is
+passed to the engine unchanged. `speculative_config.model` may name a base model as a draft; a
 training checkpoint can't be a draft yet.
 
 Client-side checks (all others are left to the server):
@@ -4128,7 +4129,7 @@ Client-side checks (all others are left to the server):
 | `inference` | `max_seq_len` required; `vllm_config` optional, and an object |
 | `vllm_config.tensor_parallel_size`, `vllm_config.pipeline_parallel_size` | positive integers; their product (each 1 if unset) equals `gpus_per_replica` |
 | `vllm_config.max_model_len` | a positive integer equal to `max_seq_len` |
-| `vllm_config.extra_env` | optional; an object of engine environment variables whose names are non-empty strings; values must be strings. It is sent unchanged; the server may refuse names or values it does not support |
+| `vllm_config.extra_env` | optional; an object of engine environment variables whose names are non-empty strings; values must be strings. It's sent unchanged; the server checks the names (see above) |
 
 Which models can be deployed, and the minimum GPUs per replica each needs, is
 decided by the server (`Unsupported model for a model deployment: <name>`), as

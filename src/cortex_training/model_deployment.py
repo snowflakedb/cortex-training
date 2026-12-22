@@ -102,8 +102,7 @@ WIRE_VLLM_CONFIG = "vllm_config"
 WIRE_TENSOR_PARALLEL_SIZE = "tensor_parallel_size"
 WIRE_PIPELINE_PARALLEL_SIZE = "pipeline_parallel_size"
 WIRE_MAX_MODEL_LEN = "max_model_len"
-# Engine environment variables, an object of strings. The client checks its shape; the
-# server may refuse names or values it does not support.
+# Engine environment variables, an object of strings.
 VLLM_CONFIG_EXTRA_ENV = "extra_env"
 WIRE_SOURCE_CHECKPOINT_INFO = "source_checkpoint_info"
 WIRE_SOURCE_JOB_ID = "source_job_id"
@@ -340,8 +339,9 @@ class ModelDeploymentSpec:
                 their product (the other 1 if unset) must equal `gpus_per_replica`; if it sets
                 neither, `tensor_parallel_size` is `gpus_per_replica`. Its `max_model_len`, if
                 set, must equal `max_seq_len`. Its `extra_env`, if set, must be an object with
-                non-empty names; values must be strings, such as `{"MY_FLAG": "1"}`. The
-                server may refuse names or values it does not support.
+                non-empty names and string values. The server accepts only the names it
+                supports and lists them when it refuses one; on some deployments, it passes
+                a name it doesn't use to the engine unchanged.
 
         Returns:
             The validated spec.
@@ -710,7 +710,7 @@ def _engine_options(value: Any, *, gpus_per_replica: int, max_seq_len: int) -> d
     """Check ``inference.vllm_config`` against the spec's sizes.
 
     The server checks the other options; only the client knows ``gpus_per_replica``. The
-    client checks only the shape of ``extra_env``; the server may refuse names or values.
+    client checks only the shape of ``extra_env``; the server checks the names.
 
     Returns:
         A copy of `value`.
