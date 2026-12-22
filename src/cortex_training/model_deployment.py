@@ -709,16 +709,10 @@ def _shown_name(name: str, *, location: str) -> str:
     """Show `name` in an error, after `location`, without any value it holds.
 
     Returns:
-        `location['NAME']` if the name has no "=" or NUL and is at most `_SHOWN_NAME_LIMIT`
-        characters; otherwise `location name starting 'START'`, where START is the name up
-        to its first "=" or NUL, capped, or "with '='" or "with NUL" if that's empty.
+        `location name starting 'START'`, where START is the name up to its first "=" or
+        NUL, capped at `_SHOWN_NAME_LIMIT` characters.
     """
     start = name.split("=", 1)[0].split("\0", 1)[0]
-    if start == name and len(name) <= _SHOWN_NAME_LIMIT:
-        return f"{location}[{name!r}]"
-    if not start:
-        first = "'='" if name[0] == "=" else "NUL"
-        return f"{location} name starting with {first}"
     return f"{location} name starting {start[:_SHOWN_NAME_LIMIT]!r}"
 
 

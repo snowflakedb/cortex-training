@@ -1083,28 +1083,36 @@ def test_engine_options_that_contradict_the_spec_are_refused(vllm_config, error)
         engine_spec(vllm_config)
 
 
+EXTRA_ENV = "inference.vllm_config.extra_env"
+
+
 @pytest.mark.parametrize(
     ("extra_env", "error"),
     [
-        ("MY_FLAG=1", "inference.vllm_config.extra_env must be an object, got str"),
-        (["MY_FLAG"], "inference.vllm_config.extra_env must be an object, got list"),
-        (None, "inference.vllm_config.extra_env must be an object, got NoneType"),
-        ({"MY_FLAG": 1}, "inference.vllm_config.extra_env['MY_FLAG'] must be a string, got int"),
-        ({"MY_FLAG": 1.5}, "inference.vllm_config.extra_env['MY_FLAG'] must be a string, got float"),
-        ({"MY_FLAG": True}, "inference.vllm_config.extra_env['MY_FLAG'] must be a string, got bool"),
-        ({"MY_FLAG": None}, "inference.vllm_config.extra_env['MY_FLAG'] must be a string, got NoneType"),
-        ({"MY_FLAG": {"a": "1"}}, "inference.vllm_config.extra_env['MY_FLAG'] must be a string, got dict"),
-        ({"OK": "1", "MY_FLAG": 0}, "inference.vllm_config.extra_env['MY_FLAG'] must be a string, got int"),
-        ({"": "1"}, "inference.vllm_config.extra_env name must not be empty"),
-        ({1: "1"}, "inference.vllm_config.extra_env names must be strings, got int"),
-        ({"A=B": "1"}, "inference.vllm_config.extra_env name starting 'A' must not contain '=' or NUL"),
-        ({"A\0B": "1"}, "inference.vllm_config.extra_env name starting 'A' must not contain '=' or NUL"),
-        ({"MY_FLAG": "x\0y"}, "inference.vllm_config.extra_env['MY_FLAG'] must not contain NUL"),
+        ("MY_FLAG=1", f"{EXTRA_ENV} must be an object, got str"),
+        (["MY_FLAG"], f"{EXTRA_ENV} must be an object, got list"),
+        (None, f"{EXTRA_ENV} must be an object, got NoneType"),
+        *[
+            ({"MY_FLAG": v}, f"{EXTRA_ENV} name starting 'MY_FLAG' must be a string, got {type(v).__name__}")
+            for v in (1, 1.5, True, None, {"a": "1"})
+        ],
+        ({"OK": "1", "MY_FLAG": 0}, f"{EXTRA_ENV} name starting 'MY_FLAG' must be a string, got int"),
+        ({"": "1"}, f"{EXTRA_ENV} name must not be empty"),
+        ({1: "1"}, f"{EXTRA_ENV} names must be strings, got int"),
+        ({"MY_TOKEN=s3cret": ""}, f"{EXTRA_ENV} name starting 'MY_TOKEN' must not contain '=' or NUL"),
+        ({"MY_TOKEN\0x=s3cret": ""}, f"{EXTRA_ENV} name starting 'MY_TOKEN' must not contain '=' or NUL"),
+        ({"=s3cret": ""}, f"{EXTRA_ENV} name starting '' must not contain '=' or NUL"),
+        ({"K" * 1000 + "=v": ""}, f"{EXTRA_ENV} name starting '{'K' * 64}' must not contain '=' or NUL"),
+        ({"K" * 1000: 1}, f"{EXTRA_ENV} name starting '{'K' * 64}' must be a string, got int"),
+        ({"A\nB": 1}, f"{EXTRA_ENV} name starting 'A\\nB' must be a string, got int"),
+        ({"MY_FLAG": "x\0y"}, f"{EXTRA_ENV} name starting 'MY_FLAG' must not contain NUL"),
     ],
 )
 def test_malformed_extra_env_is_refused(extra_env, error):
-    with pytest.raises(ValueError, match=re.escape(error)):
+    # An exact match also proves nothing past the cut, such as a secret, is shown.
+    with pytest.raises(ValueError) as raised:
         engine_spec({"extra_env": extra_env})
+    assert str(raised.value) == error
 
 
 @pytest.mark.parametrize(("setting", "fragment"), [(12345, "12345"), ("s3cr\0t", "s3cr")])
@@ -1115,46 +1123,6 @@ def test_extra_env_errors_never_echo_the_value(setting, fragment):
     assert str(setting) not in message
     assert repr(setting) not in message
     assert fragment not in message
-
-
-@pytest.mark.parametrize("name", ["MY_TOKEN=s3cret", "MY_TOKEN\0s3cret", "MY_TOKEN\0x=s3cret"])
-def test_extra_env_name_errors_show_only_the_key_before_an_equals_or_nul(name):
-    with pytest.raises(ValueError) as error:
-        engine_spec({"extra_env": {name: ""}})
-    message = str(error.value)
-    assert "name starting 'MY_TOKEN' must not contain" in message
-    assert "s3cret" not in message
-
-
-@pytest.mark.parametrize(
-    ("name", "shown"),
-    [
-        ("K" * 1000 + "=v", f"name starting '{'K' * 64}'"),
-        ("=s3cret", "name starting with '='"),
-        ("\0s3cret", "name starting with NUL"),
-    ],
-)
-def test_extra_env_name_errors_bound_the_shown_key(name, shown):
-    with pytest.raises(ValueError) as error:
-        engine_spec({"extra_env": {name: ""}})
-    assert str(error.value) == f"inference.vllm_config.extra_env {shown} must not contain '=' or NUL"
-
-
-@pytest.mark.parametrize(("setting", "suffix"), [(1, "must be a string, got int"), ("x\0y", "must not contain NUL")])
-@pytest.mark.parametrize(
-    ("name", "shown"),
-    [
-        ("MY TOKEN s3cret", "['MY TOKEN s3cret']"),
-        ("A\nB", "['A\\nB']"),
-        ("K" * 64, f"['{'K' * 64}']"),
-        ("K" * 65, f" name starting '{'K' * 64}'"),
-        ("K" * 1000, f" name starting '{'K' * 64}'"),
-    ],
-)
-def test_extra_env_value_errors_quote_and_bound_the_name(name, shown, setting, suffix):
-    with pytest.raises(ValueError) as error:
-        engine_spec({"extra_env": {name: setting}})
-    assert str(error.value) == f"inference.vllm_config.extra_env{shown} {suffix}"
 
 
 @pytest.mark.parametrize(
@@ -1196,7 +1164,7 @@ def test_create_posts_extra_env_with_the_other_engine_options():
     ("extra_env", "error"),
     [
         ({"A=B": "1"}, "extra_env name starting 'A' must not contain '=' or NUL"),
-        ({"MY_FLAG": "x\0y"}, "extra_env['MY_FLAG'] must not contain NUL"),
+        ({"MY_FLAG": "x\0y"}, "extra_env name starting 'MY_FLAG' must not contain NUL"),
     ],
 )
 def test_create_refuses_extra_env_the_os_rejects_without_posting(extra_env, error):
