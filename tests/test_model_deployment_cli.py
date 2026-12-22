@@ -448,10 +448,10 @@ def test_create_dry_run_keeps_engine_options(tmp_path, monkeypatch):
     ("extra_env", "error"),
     [
         ({"MY_FLAG": "1"}, None),
-        ({"MY_FLAG": 1}, "inference.vllm_config.extra_env.MY_FLAG must be a string, got int"),
+        ({"MY_FLAG": 1}, "inference.vllm_config.extra_env['MY_FLAG'] must be a string, got int"),
         ({"A=B": "1"}, "inference.vllm_config.extra_env name starting 'A' must not contain '=' or NUL"),
         ({"A\0B": "1"}, "inference.vllm_config.extra_env name starting 'A' must not contain '=' or NUL"),
-        ({"MY_FLAG": "x\0y"}, "inference.vllm_config.extra_env.MY_FLAG must not contain NUL"),
+        ({"MY_FLAG": "x\0y"}, "inference.vllm_config.extra_env['MY_FLAG'] must not contain NUL"),
     ],
 )
 def test_create_dry_run_checks_the_shape_of_extra_env(tmp_path, extra_env, error):

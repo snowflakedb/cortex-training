@@ -1270,7 +1270,8 @@ model>}`, without its stage path. A `PRODUCTION` deployment has no
 shows the engine options as the service stored them, which can differ from the
 spec: sizes such as `tensor_parallel_size` and `max_model_len` are filled in at
 create, and numbers may read back as floats. A deployment that stored no engine
-options has no `vllm_config`.
+options has no `vllm_config`. Don't put secrets in `extra_env`: `describe` shows
+it as stored.
 
 ```json
 {

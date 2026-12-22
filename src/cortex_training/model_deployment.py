@@ -285,7 +285,8 @@ class ModelDeploymentSpec:
             if unset) is `gpus_per_replica`; its `max_model_len`, if set, is `max_seq_len`.
             Its `extra_env`, if set, holds engine environment variables: an object of string
             values whose names are non-empty and can't contain `=` or NUL, and whose values
-            can't contain NUL. The full rules are in the deployment spec reference:
+            can't contain NUL. Don't put secrets in `extra_env`:
+            `describe_model_deployment` shows it as stored. The full rules are in the deployment spec reference:
             https://github.com/snowflakedb/cortex-training/blob/main/docs/reference/rest-api.md#142-deployment-spec
         debug: Internal directives sent as the request's `debug`, or `None`. The server
             refuses them unless they're enabled for the account.
@@ -700,12 +701,17 @@ def _debug_options(value: Any) -> dict[str, dict[str, str]]:
 _SHOWN_NAME_LIMIT = 64
 
 
+def _shown_name(name: str) -> str:
+    """Quote `name` for an error, cut at the first "=" or NUL and capped in length."""
+    return repr(name.split("=", 1)[0].split("\0", 1)[0][:_SHOWN_NAME_LIMIT])
+
+
 def _check_extra_env(value: Any, *, location: str) -> None:
     """Check that ``extra_env`` is an object of strings the OS accepts as environment variables.
 
-    Errors name the received type, never a value, which might be a secret. A name with
-    "=" or NUL is shown only up to that character, since a `NAME=value` mistake puts the
-    value in the name.
+    Errors name the received type, never a value, which might be a secret. A name is shown
+    only up to its first "=" or NUL, since a `NAME=value` mistake puts the value in the
+    name, and quoted so a newline or control character can't break the message.
 
     Raises:
         ValueError: If `value` isn't an object, a name is empty or holds "=" or NUL, or a
@@ -718,13 +724,13 @@ def _check_extra_env(value: Any, *, location: str) -> None:
             raise ValueError(f"{location} names must be strings, got {type(name).__name__}")
         if not name:
             raise ValueError(f"{location} name must not be empty")
+        shown = _shown_name(name)
         if "=" in name or "\0" in name:
-            key = name.split("=", 1)[0].split("\0", 1)[0][:_SHOWN_NAME_LIMIT]
-            raise ValueError(f"{location} name starting {key!r} must not contain '=' or NUL")
+            raise ValueError(f"{location} name starting {shown} must not contain '=' or NUL")
         if not isinstance(setting, str):
-            raise ValueError(f"{location}.{name} must be a string, got {type(setting).__name__}")
+            raise ValueError(f"{location}[{shown}] must be a string, got {type(setting).__name__}")
         if "\0" in setting:
-            raise ValueError(f"{location}.{name} must not contain NUL")
+            raise ValueError(f"{location}[{shown}] must not contain NUL")
 
 
 def _engine_options(value: Any, *, gpus_per_replica: int, max_seq_len: int) -> dict[str, Any]:

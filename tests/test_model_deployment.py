@@ -1089,17 +1089,17 @@ def test_engine_options_that_contradict_the_spec_are_refused(vllm_config, error)
         ("MY_FLAG=1", "inference.vllm_config.extra_env must be an object, got str"),
         (["MY_FLAG"], "inference.vllm_config.extra_env must be an object, got list"),
         (None, "inference.vllm_config.extra_env must be an object, got NoneType"),
-        ({"MY_FLAG": 1}, "inference.vllm_config.extra_env.MY_FLAG must be a string, got int"),
-        ({"MY_FLAG": 1.5}, "inference.vllm_config.extra_env.MY_FLAG must be a string, got float"),
-        ({"MY_FLAG": True}, "inference.vllm_config.extra_env.MY_FLAG must be a string, got bool"),
-        ({"MY_FLAG": None}, "inference.vllm_config.extra_env.MY_FLAG must be a string, got NoneType"),
-        ({"MY_FLAG": {"a": "1"}}, "inference.vllm_config.extra_env.MY_FLAG must be a string, got dict"),
-        ({"OK": "1", "MY_FLAG": 0}, "inference.vllm_config.extra_env.MY_FLAG must be a string, got int"),
+        ({"MY_FLAG": 1}, "inference.vllm_config.extra_env['MY_FLAG'] must be a string, got int"),
+        ({"MY_FLAG": 1.5}, "inference.vllm_config.extra_env['MY_FLAG'] must be a string, got float"),
+        ({"MY_FLAG": True}, "inference.vllm_config.extra_env['MY_FLAG'] must be a string, got bool"),
+        ({"MY_FLAG": None}, "inference.vllm_config.extra_env['MY_FLAG'] must be a string, got NoneType"),
+        ({"MY_FLAG": {"a": "1"}}, "inference.vllm_config.extra_env['MY_FLAG'] must be a string, got dict"),
+        ({"OK": "1", "MY_FLAG": 0}, "inference.vllm_config.extra_env['MY_FLAG'] must be a string, got int"),
         ({"": "1"}, "inference.vllm_config.extra_env name must not be empty"),
         ({1: "1"}, "inference.vllm_config.extra_env names must be strings, got int"),
         ({"A=B": "1"}, "inference.vllm_config.extra_env name starting 'A' must not contain '=' or NUL"),
         ({"A\0B": "1"}, "inference.vllm_config.extra_env name starting 'A' must not contain '=' or NUL"),
-        ({"MY_FLAG": "x\0y"}, "inference.vllm_config.extra_env.MY_FLAG must not contain NUL"),
+        ({"MY_FLAG": "x\0y"}, "inference.vllm_config.extra_env['MY_FLAG'] must not contain NUL"),
     ],
 )
 def test_malformed_extra_env_is_refused(extra_env, error):
@@ -1130,6 +1130,21 @@ def test_extra_env_name_errors_bound_the_shown_key():
     with pytest.raises(ValueError) as error:
         engine_spec({"extra_env": {"K" * 1000 + "=v": ""}})
     assert f"name starting '{'K' * 64}' must not contain" in str(error.value)
+
+
+@pytest.mark.parametrize(("setting", "suffix"), [(1, "must be a string, got int"), ("x\0y", "must not contain NUL")])
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("MY TOKEN s3cret", "'MY TOKEN s3cret'"),
+        ("A\nB", "'A\\nB'"),
+        ("K" * 1000, f"'{'K' * 64}'"),
+    ],
+)
+def test_extra_env_value_errors_quote_and_bound_the_name(name, shown, setting, suffix):
+    with pytest.raises(ValueError) as error:
+        engine_spec({"extra_env": {name: setting}})
+    assert str(error.value) == f"inference.vllm_config.extra_env[{shown}] {suffix}"
 
 
 @pytest.mark.parametrize(
@@ -1171,7 +1186,7 @@ def test_create_posts_extra_env_with_the_other_engine_options():
     ("extra_env", "error"),
     [
         ({"A=B": "1"}, "extra_env name starting 'A' must not contain '=' or NUL"),
-        ({"MY_FLAG": "x\0y"}, "extra_env.MY_FLAG must not contain NUL"),
+        ({"MY_FLAG": "x\0y"}, "extra_env['MY_FLAG'] must not contain NUL"),
     ],
 )
 def test_create_refuses_extra_env_the_os_rejects_without_posting(extra_env, error):
