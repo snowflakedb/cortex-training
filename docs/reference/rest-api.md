@@ -4109,8 +4109,8 @@ The client checks only the sizes it can compare with the spec and the shape of
 `extra_env`. The service checks the other options, so a new engine option
 needs no client release. It accepts only the `extra_env` names it supports, and
 its error at create lists them; on some deployments, a name it doesn't use is
-passed to the engine unchanged. `speculative_config.model` may name a base model as a draft; a
-training checkpoint can't be a draft yet.
+passed to the engine unchanged. `speculative_config.model` may name a base
+model as a draft; a training checkpoint can't be a draft yet.
 
 Client-side checks (all others are left to the server):
 

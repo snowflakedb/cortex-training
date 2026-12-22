@@ -452,8 +452,9 @@ error at create lists them. On some deployments, a name the service doesn't
 use is passed to the engine unchanged.
 
 The service checks the other engine options and refuses one it doesn't accept
-when you create the deployment. `describe` shows the engine options as the service
-stored them, including the sizes filled in at create; `list` doesn't show them.
+when you create the deployment. `describe` shows the engine options as the
+service stored them, including the sizes filled in at create; `list` doesn't
+show them.
 
 ## Reference
 
