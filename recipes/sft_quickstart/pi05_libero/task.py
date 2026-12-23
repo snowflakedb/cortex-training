@@ -34,7 +34,10 @@ import io
 import json
 import logging
 import math
+import os
+import threading
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from dataclasses import field
 from pathlib import Path
@@ -67,6 +70,8 @@ STATE_KEY = "observation.state"
 ACTION_KEY = "action"
 # LeRobot's tolerance for a decoded video frame's timestamp (LeRobotDataset tolerance_s).
 VIDEO_TOLERANCE_S = 1e-4
+# How long before a frame asked for an h264 video decodes every frame again (VideoFrames.frame).
+SKIP_NONREF_UNTIL_S = 1.0
 BATCH_KEYS = ("observation_images", "observation_image_mask", "actions", "action_is_pad", "input_ids", "attention_mask")
 # "lerobot": LeRobot's and openpi's resize_with_pad; "transformers": PI0ImageProcessor.
 IMAGE_RESIZES = ("lerobot", "transformers")
@@ -191,6 +196,11 @@ def decode_image(cell: Any) -> np.ndarray:
     return np.asarray(cell, dtype=np.uint8)
 
 
+def cpu_count() -> int:
+    """The CPUs this process may run on."""
+    return len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+
+
 def action_window(row: int, episode_end: int, chunk_size: int = CHUNK_SIZE) -> tuple[list[int], list[bool]]:
     """The rows of a frame's action chunk, clamped to its episode, and which of them are past its end.
 
@@ -228,14 +238,29 @@ class VideoFrames:
         """
         container = self._container(path)
         stream = container.streams.video[0]
+        codec = stream.codec_context
         container.seek(max(0, int(timestamp / stream.time_base)), stream=stream, backward=True, any_frame=False)
+        # From the keyframe, h264 frames no other frame is predicted from (nal_ref_idc 0) are skipped until
+        # SKIP_NONREF_UNTIL_S before the timestamp: every frame decoded is the same, for about a fifth less work.
+        skip_until = timestamp - SKIP_NONREF_UNTIL_S if codec.name == "h264" else -math.inf
+
+        def decoded() -> Any:
+            for packet in container.demux(stream):
+                if codec.skip_frame != "DEFAULT" and (packet.pts is None or float(packet.pts * stream.time_base) >= skip_until):
+                    codec.skip_frame = "DEFAULT"
+                yield from packet.decode()
+
         best, best_gap = None, math.inf
-        for frame in container.decode(stream):
-            gap = abs(float(frame.time) - timestamp)
-            if gap < best_gap:
-                best, best_gap = frame, gap
-            if float(frame.time) > timestamp + tolerance:
-                break
+        codec.skip_frame = "NONREF" if skip_until > -math.inf else "DEFAULT"
+        try:
+            for frame in decoded():
+                gap = abs(float(frame.time) - timestamp)
+                if gap < best_gap:
+                    best, best_gap = frame, gap
+                if float(frame.time) > timestamp + tolerance:
+                    break
+        finally:
+            codec.skip_frame = "DEFAULT"
         if best is None or best_gap > tolerance:
             raise ValueError(f"{path} has no frame within {tolerance}s of {timestamp}s (closest is {best_gap}s away)")
         return best.to_ndarray(format="rgb24")
@@ -310,7 +335,9 @@ class LeRobotDataset:
         self.episode_end = np.repeat(ends, ends - starts)
         self._episodes: dict[int, dict] | None = None
         self._images: dict[str, Any] = {}
-        self._videos = VideoFrames()
+        # image() can run on several threads: each has its own open video files, and the lazy loads take a lock.
+        self._local = threading.local()
+        self._load_lock = threading.Lock()
 
     def __len__(self) -> int:
         return len(self.episode_index)
@@ -344,40 +371,50 @@ class LeRobotDataset:
             tolerance = VIDEO_TOLERANCE_S + float(np.spacing(np.abs(stored)))
             if tolerance >= 0.5 / self.fps:
                 raise ValueError(f"{self.root}'s timestamp {float(stored)}s at row {row} is too coarse to name one video frame")
-            return self._videos.frame(path, offset + float(stored), tolerance)
+            return self._videos().frame(path, offset + float(stored), tolerance)
         raise ValueError(f"{self.root} has no image or video feature {key!r}")
+
+    def _videos(self) -> VideoFrames:
+        """The calling thread's video reader: PyAV containers are not shared between threads."""
+        videos = getattr(self._local, "videos", None)
+        if videos is None:
+            videos = self._local.videos = VideoFrames()
+        return videos
 
     def _image_cell(self, row: int, key: str) -> Any:
         if self.episodes is not None:
             raise ValueError(f"{self.root}: image columns are read from whole data files; select episodes only with videos")
-        if key not in self._images:
-            import datasets
+        with self._load_lock:
+            if key not in self._images:
+                import datasets
 
-            # The data files in order, so a row of the Arrow copy is the frame of the same row.
-            self._images[key] = datasets.load_dataset(
-                "parquet",
-                data_files=[str(path) for path in self.files],
-                split="train",
-                columns=[key],
-                cache_dir=self.cache_dir,
-            )
-            if len(self._images[key]) != len(self):
-                raise ValueError(f"{self.root}'s {key} column has {len(self._images[key])} rows, not {len(self)}")
+                # The data files in order, so a row of the Arrow copy is the frame of the same row.
+                images = datasets.load_dataset(
+                    "parquet",
+                    data_files=[str(path) for path in self.files],
+                    split="train",
+                    columns=[key],
+                    cache_dir=self.cache_dir,
+                )
+                if len(images) != len(self):
+                    raise ValueError(f"{self.root}'s {key} column has {len(images)} rows, not {len(self)}")
+                self._images[key] = images
         return self._images[key][row][key]
 
     def _video_file(self, row: int, key: str) -> tuple[Path, float]:
         """The video file holding camera ``key`` of frame ``row``'s episode, and the episode's start in it."""
         import pyarrow.parquet as pq
 
-        if self._episodes is None:
-            paths = sorted((self.root / "meta" / "episodes").glob("*/*.parquet"))
-            if not paths:
-                raise FileNotFoundError(f"{self.root / 'meta' / 'episodes'} holds no parquet files")
-            self._episodes = {
-                int(episode["episode_index"]): episode
-                for path in paths
-                for episode in pq.read_table(path).to_pylist()
-            }
+        with self._load_lock:
+            if self._episodes is None:
+                paths = sorted((self.root / "meta" / "episodes").glob("*/*.parquet"))
+                if not paths:
+                    raise FileNotFoundError(f"{self.root / 'meta' / 'episodes'} holds no parquet files")
+                self._episodes = {
+                    int(episode["episode_index"]): episode
+                    for path in paths
+                    for episode in pq.read_table(path).to_pylist()
+                }
         episode = self._episodes[int(self.episode_index[row])]
         path = self.root / self.info["video_path"].format(
             video_key=key,
@@ -385,6 +422,11 @@ class LeRobotDataset:
             file_index=int(episode[f"videos/{key}/file_index"]),
         )
         return path, float(episode[f"videos/{key}/from_timestamp"])
+
+
+def camera_pixels(image: np.ndarray, image_resize: str = "lerobot") -> torch.Tensor:
+    """One camera's ``[H, W, 3]`` uint8 image as its ``[3, 224, 224]`` slot of ``observation_images``."""
+    return resize_with_pad(image) if image_resize == "lerobot" else resize_image(image)
 
 
 def pad_last(values: torch.Tensor, size: int) -> torch.Tensor:
@@ -411,20 +453,19 @@ def build_sample(
 ) -> dict[str, torch.Tensor]:
     """One sample's tensors (:data:`BATCH_KEYS`, no batch dimension) from its raw frame.
 
-    ``images`` holds the uint8 ``[H, W, 3]`` image of each camera slot, None for an empty one;
-    ``state`` is the raw state, ``actions`` the raw ``[50, d]`` chunk and ``past_end`` marks its
-    steps past the episode's end. :class:`Pi05Batcher` checks the settings before calling it.
+    ``images`` holds the uint8 ``[H, W, 3]`` image of each camera slot (or the ``[3, 224, 224]`` tensor
+    :func:`camera_pixels` makes of it), None for an empty one; ``state`` is the raw state, ``actions``
+    the raw ``[50, d]`` chunk and ``past_end`` marks its steps past the episode's end. :class:`Pi05Batcher` checks the settings before calling it.
     """
     state = quantile_normalize(state, *state_quantiles)
     actions = quantile_normalize(actions, *action_quantiles)
     action_is_pad = past_end.bool() | (torch.arange(CHUNK_SIZE) >= action_horizon)
 
     # An empty slot is black (-1) as in LeRobot, or zeros as PI05Processor pads it; the model skips it either way.
-    lerobot = image_resize == "lerobot"
-    pixels = torch.full((NUM_CAMERA_SLOTS, 3, IMAGE_SIZE, IMAGE_SIZE), -1.0 if lerobot else 0.0)
+    pixels = torch.full((NUM_CAMERA_SLOTS, 3, IMAGE_SIZE, IMAGE_SIZE), -1.0 if image_resize == "lerobot" else 0.0)
     for slot, image in enumerate(images):
         if image is not None:
-            pixels[slot] = resize_with_pad(image) if lerobot else resize_image(image)
+            pixels[slot] = image if isinstance(image, torch.Tensor) else camera_pixels(image, image_resize)
     image_mask = torch.tensor([image is not None for image in images])
     num_cameras = int(image_mask.sum())
 
@@ -454,7 +495,8 @@ class Pi05Batcher:
     ``cameras`` names the dataset feature of each camera slot, None for an empty slot.
     ``action_horizon`` steps of each chunk are supervised (all 50 by default): the rest are marked in
     ``action_is_pad``. ``image_resize`` is ``"lerobot"`` (the preprocessing pi0.5 was trained with) or
-    ``"transformers"`` (``PI0ImageProcessor``'s).
+    ``"transformers"`` (``PI0ImageProcessor``'s). ``workers`` threads read and resize the camera images
+    of a batch (0 is one per CPU, 1 reads them on the calling thread); the images are the same either way.
     """
 
     dataset: LeRobotDataset
@@ -464,8 +506,10 @@ class Pi05Batcher:
     max_text_tokens: int = MAX_TEXT_TOKENS
     image_dtype: str = DEFAULT_IMAGE_DTYPE
     image_resize: str = "lerobot"
+    workers: int = 0
     _state_quantiles: tuple[torch.Tensor, torch.Tensor] = field(init=False, repr=False)
     _action_quantiles: tuple[torch.Tensor, torch.Tensor] = field(init=False, repr=False)
+    _pool: ThreadPoolExecutor | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if len(self.cameras) != NUM_CAMERA_SLOTS:
@@ -484,6 +528,8 @@ class Pi05Batcher:
             raise ValueError(f"image_dtype must be one of {sorted(IMAGE_DTYPES)}, got {self.image_dtype!r}")
         if self.image_resize not in IMAGE_RESIZES:
             raise ValueError(f"image_resize must be one of {list(IMAGE_RESIZES)}, got {self.image_resize!r}")
+        if isinstance(self.workers, bool) or not isinstance(self.workers, int) or self.workers < 0:
+            raise ValueError(f"workers must be an int of at least 0, got {self.workers!r}")
         self._state_quantiles = self.dataset.quantiles(STATE_KEY)
         self._action_quantiles = self.dataset.quantiles(ACTION_KEY)
         pad_last(self.dataset.action[:1], MAX_ACTION_DIM)
@@ -501,12 +547,15 @@ class Pi05Batcher:
         """``L``: the image tokens of the present cameras plus ``max_text_tokens``."""
         return IMAGE_SEQ_LENGTH * self.num_cameras + self.max_text_tokens
 
-    def sample(self, row: int) -> dict[str, torch.Tensor]:
-        """The tensors of frame ``row``: :data:`BATCH_KEYS` without the batch dimension."""
+    def sample(self, row: int, images: list[torch.Tensor | None] | None = None) -> dict[str, torch.Tensor]:
+        """The tensors of frame ``row``: :data:`BATCH_KEYS` without the batch dimension.
+
+        ``images`` are the row's :meth:`camera_images` if they are already made; None makes them here.
+        """
         dataset = self.dataset
         rows, past_end = action_window(row, int(dataset.episode_end[row]))
         return build_sample(
-            images=[dataset.image(row, key) if key else None for key in self.cameras],
+            images=self.camera_images(row) if images is None else images,
             task=dataset.task(row),
             state=dataset.state[row],
             actions=dataset.action[rows],
@@ -520,9 +569,21 @@ class Pi05Batcher:
             image_resize=self.image_resize,
         )
 
+    def camera_images(self, row: int) -> list[torch.Tensor | None]:
+        """Each camera slot of frame ``row`` as its ``[3, 224, 224]`` image (:func:`camera_pixels`), None if empty."""
+        return [camera_pixels(self.dataset.image(row, key), self.image_resize) if key else None for key in self.cameras]
+
     def batch(self, rows: list[int]) -> dict[str, torch.Tensor]:
         """The forward-backward ``kwargs`` of ``rows``: each of :data:`BATCH_KEYS` stacked on a batch dimension."""
-        samples = [self.sample(row) for row in rows]
+        # The images (video decoding, most of the time) on the worker threads; the prompts on this one.
+        workers = self.workers or cpu_count()
+        if workers > 1 and len(rows) > 1:
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(workers, thread_name_prefix="pi05-images")
+            images = list(self._pool.map(self.camera_images, rows))
+        else:
+            images = [None] * len(rows)
+        samples = [self.sample(row, row_images) for row, row_images in zip(rows, images)]
         return {key: torch.stack([sample[key] for sample in samples]) for key in BATCH_KEYS}
 
 
