@@ -4983,8 +4983,9 @@ class CortexTrainingClient:
             result[_registry.OUT_DROPPED] = False
             result[_registry.OUT_WARNING] = (
                 "a named model deployment still uses this model or version, so Snowflake "
-                "refused to drop it: drop those deployments first (cortex-training "
-                "model-deployment drop)."
+                "refused to drop it. The deployment can be in any schema. To list "
+                "deployments, run `cortex-training model-deployment list --database <db> "
+                "--schema <schema>`."
             )
             return result
         result[_registry.OUT_DROPPED] = True

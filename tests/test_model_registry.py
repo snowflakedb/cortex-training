@@ -538,7 +538,7 @@ def test_drop_reports_snowflakes_in_use_refusal(statement, version):
     result = instance.drop_registered_model("M", version)
 
     assert result["dropped"] is False
-    assert "drop those deployments first" in result["warning"]
+    assert "The deployment can be in any schema" in result["warning"]
     assert statements[-1].startswith(statement)
 
 
@@ -797,7 +797,7 @@ def test_profile_clients_get_snowflakes_in_use_refusal_as_a_warning():
     result = instance.drop_registered_model("M", "V1", force=True)
 
     assert result["dropped"] is False
-    assert "drop those deployments first" in result["warning"]
+    assert "The deployment can be in any schema" in result["warning"]
 
 
 def test_profile_clients_find_versions_on_their_connector_session():
