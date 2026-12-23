@@ -1,0 +1,13 @@
+{
+  "$schema": "../../schema.json",
+  "model_id": "lerobot/pi05_base",
+  "license": {
+    "name": "Gemma",
+    "url": "https://ai.google.dev/gemma/terms"
+  },
+  "architecture": "dense",
+  "last_validated": {
+    "standard/h200-training-full": null,
+    "standard/h200-training-lora": null
+  }
+}

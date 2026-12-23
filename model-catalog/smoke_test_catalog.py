@@ -33,6 +33,22 @@ CONTEXTS = ("standard", "long")
 HARDWARE = ("h200", "b200", "b300")
 DEBUG_OPTIONS_ENV = "CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS"
 
+# The batch a model_provider='pi05' job trains on (docs/reference/rest-api.md,
+# section 8.7), laid out for LIBERO: three 224 x 224 camera slots, two of them
+# present; a prompt of 256 <image> tokens per present camera, then <bos> and the
+# text, right-padded to max_text_tokens; a 50-step chunk of 32 action columns,
+# the first 7 of them real (LIBERO's actions).
+PI05_PROVIDER = "pi05"
+PI05_IMAGE_SIZE = 224
+PI05_CAMERA_SLOTS = (True, True, False)
+PI05_IMAGE_SEQ_LENGTH = 256
+PI05_IMAGE_TOKEN_ID = 257152
+PI05_BOS_TOKEN_ID = 2
+PI05_MAX_TEXT_TOKENS = 200
+PI05_CHUNK_SIZE = 50
+PI05_MAX_ACTION_DIM = 32
+PI05_ACTION_DIM = 7
+
 
 def _model_folder(catalog_dir: Path, model_id: str) -> Path:
     info_path = catalog_dir / examples_utils().model_slug(model_id) / "model.json"
@@ -160,6 +176,8 @@ def build_forward_backward_probe_spec(
         or batch_size <= 0
     ):
         raise ValueError("training_config.train_batch_size must be a positive integer")
+    if training.get("model_provider") == PI05_PROVIDER:
+        return _pi05_probe_spec(training, batch_size, full_context=full_context)
 
     sequence_tokens = training["max_seq_len"] if full_context else 8
     token_ids = [1] * sequence_tokens if full_context else [1, 2, 3, 4, 5, 6, 7, 8]
@@ -230,6 +248,94 @@ def build_forward_backward_probe_spec(
     return spec
 
 
+def _pi05_probe_spec(
+    training: dict[str, Any],
+    batch_size: int,
+    *,
+    full_context: bool,
+) -> dict[str, Any]:
+    """A pi0.5 batch of ``batch_size`` rows with the ``pi05_flow`` loss.
+
+    The images and actions are given by shape and fill value (``full``), since
+    a batch of them as JSON lists would take gigabytes; the payload builder
+    makes them with ``torch.full``. With ``full_context`` every row's prompt
+    fills ``max_seq_len``; otherwise it is 8 text tokens, right-padded as the
+    recipe pads it.
+    """
+    image_tokens = PI05_IMAGE_SEQ_LENGTH * sum(PI05_CAMERA_SLOTS)
+    if full_context:
+        sequence_tokens = training["max_seq_len"]
+        text_tokens = sequence_tokens - image_tokens
+    else:
+        sequence_tokens = image_tokens + PI05_MAX_TEXT_TOKENS
+        text_tokens = 8
+    if text_tokens < 1:
+        raise ValueError(
+            f"max_seq_len {sequence_tokens} leaves no room for a prompt after "
+            f"{image_tokens} image tokens"
+        )
+    real_tokens = image_tokens + text_tokens
+    token_ids = (
+        [PI05_IMAGE_TOKEN_ID] * image_tokens
+        + [PI05_BOS_TOKEN_ID]
+        + list(range(100, 100 + text_tokens - 1))
+        + [0] * (sequence_tokens - real_tokens)
+    )
+    attention_mask = [1] * real_tokens + [0] * (sequence_tokens - real_tokens)
+    n_slots = len(PI05_CAMERA_SLOTS)
+    return {
+        "payload": {
+            "kwargs": {
+                "observation_images": {
+                    "full": [batch_size, n_slots, 3, PI05_IMAGE_SIZE, PI05_IMAGE_SIZE],
+                    "fill": 0.0,
+                    "dtype": "bfloat16",
+                },
+                "observation_image_mask": {
+                    "data": [list(PI05_CAMERA_SLOTS) for _ in range(batch_size)],
+                    "dtype": "bool",
+                },
+                "actions": {
+                    "full": [batch_size, PI05_CHUNK_SIZE, PI05_MAX_ACTION_DIM],
+                    "fill": 0.0,
+                    "dtype": "float32",
+                },
+                "action_is_pad": {
+                    "full": [batch_size, PI05_CHUNK_SIZE],
+                    "fill": False,
+                    "dtype": "bool",
+                },
+                "input_ids": {
+                    "data": [token_ids[:] for _ in range(batch_size)],
+                    "dtype": "long",
+                },
+                "attention_mask": {
+                    "data": [attention_mask[:] for _ in range(batch_size)],
+                    "dtype": "long",
+                },
+            }
+        },
+        "context": {},
+        "processing": {
+            "loss_fn": "pi05_flow",
+            "config": {"action_dim": PI05_ACTION_DIM},
+        },
+    }
+
+
+def _full_tensors(kwargs: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Split ``kwargs`` into its ``full`` (shape and fill) entries, made as tensors, and the rest."""
+    import torch
+
+    dtypes = {"bfloat16": torch.bfloat16, "float32": torch.float32, "bool": torch.bool}
+    full = {
+        key: torch.full(value["full"], value["fill"], dtype=dtypes[value["dtype"]])
+        for key, value in kwargs.items()
+        if isinstance(value, dict) and "full" in value
+    }
+    return full, {key: value for key, value in kwargs.items() if key not in full}
+
+
 def _build_forward_backward_probe_payload(
     request: dict[str, Any],
     job: str,
@@ -248,8 +354,13 @@ def _build_forward_backward_probe_payload(
     if "processing" not in spec:
         return build_forward_backward_payload(spec)
 
-    kwargs = build_forward_backward_kwargs(spec["payload"])
-    kwargs["use_cache"] = False
+    if spec["processing"]["loss_fn"] == "pi05_flow":
+        # The recipe's call: the policy's own forward, which takes no use_cache.
+        full, rest = _full_tensors(spec["payload"]["kwargs"])
+        kwargs = {**build_forward_backward_kwargs({"kwargs": rest}), **full}
+    else:
+        kwargs = build_forward_backward_kwargs(spec["payload"])
+        kwargs["use_cache"] = False
     context = build_forward_backward_kwargs({"kwargs": spec["context"]})
     return wire.dumps(
         {

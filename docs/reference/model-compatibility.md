@@ -38,6 +38,7 @@ for a specific workload.
 | `nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16` | MoE | standard, long | standard, long | 262,144 |
 | `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` | MoE | standard, long | standard, long | 262,144 |
 | `thinkingmachines/Inkling-2-Small-MXFP8` | MoE | standard, long | standard, long | 262,144 |
+| `lerobot/pi05_base` | dense | standard | — | — |
 
 `standard` and `long` are each model's smaller and larger `max_seq_len` tiers,
 so the boundary differs between models. Most trainable models have LoRA and full
@@ -75,6 +76,19 @@ tokenizer, so the examples that tokenize prompts don't run it; build its
 prompts with its own tokenizer.
 
 ## Model notes
+
+- **pi0.5 base (`lerobot/pi05_base`):** a vision-language-action policy, not a
+  chat model: it trains on camera images, a prompt with the task and the robot
+  state, and a 50-step action chunk with a flow-matching loss (`pi05_flow`), so no chat renderer applies and
+  the conversational examples don't run it. Its batch is in
+  [section 8.7 of the REST API reference](rest-api.md#87-pi05-policy-training).
+  Training only, on eight H200s with the `pi05`
+  model provider and SDPA attention; there is no inference file, because
+  sampling serves token models only. `max_seq_len` 1,024 covers the prompt
+  (256 image tokens per camera and up to 200 text tokens), not a context tier.
+  The LoRA file adapts the action expert's `q_proj` and `v_proj` and the action
+  and time projections (rank 16), as LeRobot's default does. The files are not
+  yet validated by a live run. The weights carry the Gemma terms.
 
 - **Inkling 2 Small:** LoRA training uses the `arctic` provider and
   FlexAttention on 32 H200s across four nodes (EP32/SP8, ZeRO-2), with

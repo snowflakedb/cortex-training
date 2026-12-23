@@ -109,6 +109,7 @@ EXPECTED_FILES = {
         "long/h200-training-lora",
     ],
     "zai-org/GLM-5.3-Flash-BF16": _FULL_STANDARD_LONG,
+    "lerobot/pi05_base": ["standard/h200-training-full", "standard/h200-training-lora"],
 }
 
 
@@ -139,9 +140,9 @@ def _config(body: dict) -> dict:
 
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
-        "models": 24,
-        "files": 173,
-        "training": 83,
+        "models": 25,
+        "files": 175,
+        "training": 85,
         "inference": 90,
         "rl": 80,
         "distillation": 1,
@@ -199,6 +200,7 @@ def test_catalog_models_include_license_links():
         "zai-org/GLM-5.3": "GLM-5.3 License",
         "zai-org/GLM-5.3-Flash": "MIT",
         "zai-org/GLM-5.3-Flash-BF16": "MIT",
+        "lerobot/pi05_base": "Gemma",
     }
     # schema.json requires each license.url to match ^https:// (host is not constrained).
     assert all(license["url"].startswith("https://") for license in licenses.values())
@@ -381,6 +383,7 @@ def test_files_keep_their_source_sequence_lengths():
         ("zai-org/GLM-5.3-Flash-BF16", "standard", "training"): 65536,
         ("zai-org/GLM-5.3-Flash-BF16", "long", "inference"): 262144,
         ("zai-org/GLM-5.3-Flash-BF16", "long", "training"): 262144,
+        ("lerobot/pi05_base", "standard", "training"): 1024,
     }
     # Standard is the model's smaller tier: where a model has both, standard < long.
     # (The original models cap standard at 32,768; the #107 families use larger
@@ -479,6 +482,102 @@ def test_qwen36_long_training_uses_sequence_parallelism():
     for mode in ("lora", "full"):
         config = _config(_body("Qwen/Qwen3.6-35B-A3B", f"long/h200-training-{mode}"))
         assert (config["n_gpus"], config["sp_size"], config["train_batch_size"]) == (8, 8, 1)
+
+
+def test_pi05_trains_on_its_own_provider_without_a_sampler():
+    for key in ("standard/h200-training-full", "standard/h200-training-lora"):
+        config = _config(_body("lerobot/pi05_base", key))
+        # PI05Model does not support FlashAttention (bidirectional action block); sampling has no VLA path.
+        assert (config["model_provider"], config["attn_implementation"], config["sp_size"]) == ("pi05", "sdpa", 1)
+        assert "fused_lm_head_token_chunk_size" not in config
+        # openpi pi05_libero: batch 256, AdamW with b2 0.95, gradient norm clipped at 1.
+        assert (config["train_batch_size"], config["optimizer"]["betas"], config["gradient_clipping"]) == (256, [0.9, 0.95], 1.0)
+
+
+@pytest.mark.parametrize("job", ["training-full", "training-lora"])
+def test_pi05_forward_backward_probe_sends_a_pi05_flow_batch(job):
+    request = build_catalog_request(CATALOG_DIR, "lerobot/pi05_base", job)
+
+    spec = build_forward_backward_probe_spec(request, job)
+
+    # Not the text SFT probe: images, actions and the prompt, trained with pi05_flow.
+    kwargs = spec["payload"]["kwargs"]
+    assert set(kwargs) == {
+        "observation_images",
+        "observation_image_mask",
+        "actions",
+        "action_is_pad",
+        "input_ids",
+        "attention_mask",
+    }
+    assert spec["processing"] == {"loss_fn": "pi05_flow", "config": {"action_dim": 7}}
+    assert kwargs["observation_images"]["full"] == [256, 3, 3, 224, 224]
+    assert kwargs["actions"]["full"] == [256, 50, 32]
+    assert kwargs["action_is_pad"]["full"] == [256, 50]
+    assert kwargs["observation_image_mask"]["data"][0] == [True, True, False]
+    input_ids, attention_mask = kwargs["input_ids"]["data"], kwargs["attention_mask"]["data"]
+    assert len(input_ids) == len(attention_mask) == 256
+    # 256 <image> tokens per present camera, <bos> and 7 more text tokens, right-padded to 200 text tokens.
+    assert input_ids[0][:513] == [257152] * 512 + [2]
+    assert attention_mask[0] == [1] * 520 + [0] * 192
+
+
+def test_pi05_full_context_probe_fills_max_seq_len():
+    request = build_catalog_request(CATALOG_DIR, "lerobot/pi05_base", "training-lora")
+
+    spec = build_forward_backward_probe_spec(request, "training-lora", full_context=True)
+
+    kwargs = spec["payload"]["kwargs"]
+    assert len(kwargs["input_ids"]["data"][0]) == 1024
+    assert set(kwargs["attention_mask"]["data"][0]) == {1}
+
+
+def test_pi05_probe_payload_carries_the_tensors_the_pi05_flow_loss_reads():
+    import torch
+
+    from cortex_training import wire
+
+    request = build_catalog_request(CATALOG_DIR, "lerobot/pi05_base", "training-full")
+    request["sub_job_configs"][0]["training_config"]["train_batch_size"] = 2
+
+    frame = wire.loads(smoke_catalog._build_forward_backward_probe_payload(request, "training-full", False))
+
+    kwargs = frame["kwargs"]
+    # The dtypes the server's pi05 batch check requires; no use_cache, which the policy's forward does not take.
+    assert {key: (tuple(value.shape), value.dtype) for key, value in kwargs.items()} == {
+        "observation_images": ((2, 3, 3, 224, 224), torch.bfloat16),
+        "observation_image_mask": ((2, 3), torch.bool),
+        "actions": ((2, 50, 32), torch.float32),
+        "action_is_pad": ((2, 50), torch.bool),
+        "input_ids": ((2, 712), torch.long),
+        "attention_mask": ((2, 712), torch.long),
+    }
+    assert frame["processing"] == {"loss_fn": "pi05_flow", "config": {"action_dim": 7}}
+
+
+def test_pi05_lora_adapts_the_action_expert_and_the_action_projections():
+    import re
+
+    target = _config(_body("lerobot/pi05_base", "standard/h200-training-lora"))["peft_config"]["target_modules"]
+    # PEFT full-matches a string target against each module name of PI05ForConditionalGeneration
+    # (transformers 5.25.0 names, from a small PI05Config).
+    adapted = {
+        "model.dit.layers.0.self_attn.q_proj",
+        "model.dit.layers.17.self_attn.v_proj",
+        "action_out_proj",
+        "embed_action_time.action_in_proj",
+        "embed_action_time.time_mlp_in",
+        "embed_action_time.time_mlp_out",
+    }
+    frozen = {
+        "model.dit.layers.0.self_attn.k_proj",
+        "model.dit.layers.0.self_attn.o_proj",
+        "model.dit.layers.0.mlp.gate_proj",
+        "model.vlm.language_model.layers.0.self_attn.q_proj",
+        "model.vlm.vision_tower.encoder.layers.0.self_attn.v_proj",
+        "model.vlm.multi_modal_projector.linear",
+    }
+    assert {name for name in adapted | frozen if re.fullmatch(target, name)} == adapted
 
 
 def test_lora_inference_files_match_their_training_adapter():
@@ -739,7 +838,7 @@ def _invalid(catalog_dir: Path, match: str) -> str:
 
 
 def test_copied_catalog_is_valid(catalog):
-    assert validate_catalog(catalog)["models"] == 24
+    assert validate_catalog(catalog)["models"] == 25
 
 
 def test_distillation_jobs_build_with_make_distillation_config(catalog):
