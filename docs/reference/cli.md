@@ -1400,6 +1400,9 @@ Cortex Training models (type `CORTEX_TRAINING`); another type of model is
 refused. Snowflake refuses to drop a model or version that a named model
 deployment in any schema uses (error `402156`); `drop` then prints
 `dropped: false` with a warning and exits `1`, so drop the deployment first.
+In rare cases, such as an account setting changed while deployments exist,
+Snowflake might not refuse the drop. The `drop` output no longer has a
+`deployments` list, so scripts that read it must be updated.
 `--force` is still accepted but has no effect. EVALUATION
 deployments keep no record of the version they serve, so they don't block
 the drop. An evaluation deployment loads its weights when it starts and keeps
