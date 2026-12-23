@@ -19,6 +19,7 @@ SFT_OVERRIDES = EXAMPLES / "sft_quickstart" / "overrides.json"
 DARE_OVERRIDES = EXAMPLES / "sft_quickstart" / "dare" / "overrides.json"
 CAPTAIN_OVERRIDES = EXAMPLES / "sft_quickstart" / "captain" / "overrides.json"
 PI05_LIBERO_OVERRIDES = EXAMPLES / "sft_quickstart" / "pi05_libero" / "overrides.json"
+PI05_FINEART_OVERRIDES = EXAMPLES / "sft_quickstart" / "pi05_fineart" / "overrides.json"
 GEOMETRY_OVERRIDES = EXAMPLES / "rl_quickstart" / "geometry_grpo" / "overrides.json"
 
 # Each runnable recipe and the folder that holds its entry point, task,
@@ -30,6 +31,7 @@ EXAMPLE_FOLDERS = (
     "sft_quickstart/dare",
     "sft_quickstart/captain",
     "sft_quickstart/pi05_libero",
+    "sft_quickstart/pi05_fineart",
     "rl_quickstart/math_grpo",
     "rl_quickstart/geometry_grpo",
     "inference",
@@ -450,7 +452,7 @@ def test_overrides_json_sits_between_the_catalog_and_the_command_line(tmp_path):
 
 def test_every_example_ships_an_overrides_file_with_a_comment():
     # Every example ships an overrides.json carrying a human "_comment"; SFT,
-    # inference and pi0.5 LIBERO are comment-only (no real overrides), RL, distillation, DARE and
+    # inference, pi0.5 LIBERO and pi0.5 FineART are comment-only (no real overrides), RL, distillation, DARE and
     # CaPtain also carry their real settings.
     sft = SFT_OVERRIDES
     inference = EXAMPLES / "inference" / "overrides.json"
@@ -464,11 +466,12 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
         DARE_OVERRIDES,
         CAPTAIN_OVERRIDES,
         PI05_LIBERO_OVERRIDES,
+        PI05_FINEART_OVERRIDES,
         GEOMETRY_OVERRIDES,
         dflash2_overrides,
     }
 
-    for path in (sft, inference, PI05_LIBERO_OVERRIDES):
+    for path in (sft, inference, PI05_LIBERO_OVERRIDES, PI05_FINEART_OVERRIDES):
         data = json.loads(path.read_text())
         assert set(data) == {"_comment"} and isinstance(data["_comment"], str) and data["_comment"]
 
