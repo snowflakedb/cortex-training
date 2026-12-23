@@ -105,7 +105,7 @@ with credential_provider() as creds:              # or credential_provider("NAME
 ```
 
 `credential_provider(connection=None, *, database=None, schema=None)` picks the
-connection as `from_configs()` does. A profile signs
+connection the client would use, as `selected_profile()` below describes. A profile signs
 in once, through the Snowflake Connector, whatever way it signs in (a PAT, a key
 pair, SSO, a password), and `headers()` returns its session token. Only
 `CORTEX_TRAINING_HOST` and `CORTEX_TRAINING_PAT`, used when no profile exists
@@ -127,6 +127,30 @@ The provider has `host` (the form HTTPS calls use), `base_url`, `database`,
   can't be pickled: call `credential_provider()` in each process.
 - Its `repr()` names the profile and host, never a token, and it logs no token.
   `close()` (or leaving the `with` block) ends the session.
+- `endpoint_jwt(lifetime=3000)` returns a key-pair JWT, for endpoints that take
+  an API key (`Authorization: Bearer <JWT>`), such as an OpenAI-compatible
+  client's `api_key`. It needs a profile that signs in with a key pair
+  (`authenticator = "SNOWFLAKE_JWT"` with `private_key_file`, or
+  `private_key`, and `private_key_file_pwd` for an encrypted key). It's signed
+  with the profile's key, with the claims the Snowflake Connector uses, and
+  lives `lifetime` seconds: 3000 by default, at most 3600 (an hour). A JWT can't
+  be refreshed, so a client that keeps one as a fixed `api_key` gets 401s once
+  it expires: call `endpoint_jwt()` again before then. Each call makes a new
+  one, reading only local files. Other profiles, and the CI variables, raise a
+  `ValueError`, as does `JWT_LIFETIME_IN_SECONDS` if set, since the Connector
+  would let it change the lifetime. Whether the endpoints also want
+  `X-Snowflake-Authorization-Token-Type: KEYPAIR_JWT` isn't checked live yet.
+
+- `selected_profile(connection=None)` returns the name of the profile the
+  client would sign in with, without signing in. It follows the client's own
+  rules: `connection`, else `CORTEX_TRAINING_CONNECTION` (deprecated, with its
+  warning), else the profile `cortex-training login` saved, else the Snowflake
+  default profile. It's `None` when the client would use no profile: the CI
+  variables, an old JSON config (`CORTEX_TRAINING_CONFIG`), or nothing set up
+  (where `credential_provider()` raises). It reads only local files, and raises
+  a `ValueError` for a profile that doesn't exist. `credential_provider()` with
+  no `connection` makes the same choice; with an old JSON config or the CI
+  variables, it sends their PAT, as the client does.
 
 ## Client metrics
 
