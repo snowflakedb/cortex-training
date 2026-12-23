@@ -12,7 +12,9 @@ tool-calling traces, and [CaPtain robot-agent SFT](captain/README.md) for
 multimodal rows with many images each.
 [pi0.5 LIBERO](pi05_libero/README.md) fine-tunes a vision-language-action
 policy with its own loop: its batches are images, robot state and action
-chunks rather than token sequences.
+chunks rather than token sequences. [pi0.5 FineART](pi05_fineart/README.md)
+runs that loop on a bimanual robot dataset and scores the policy on held-out
+episodes.
 
 ## Run
 

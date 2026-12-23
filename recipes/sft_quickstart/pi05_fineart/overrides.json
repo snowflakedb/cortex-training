@@ -1,0 +1,3 @@
+{
+  "_comment": "Job settings for pi0.5 FineART runs built from the catalog. Empty: the catalog file carries the pi05 model provider and openpi's AdamW settings; train.py sends openpi's pi05_aloha_pen_uncap batch and learning rate on the command line's behalf. Skipped with job_config=. See recipes/README.md, \"How a recipe builds its job\", for how this file is merged."
+}
