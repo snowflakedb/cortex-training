@@ -448,10 +448,6 @@ def test_list_refuses_an_unknown_kind():
         client().list_registered_versions(kind="QLORA")
 
 
-def deployments_result(rows):
-    return sql_result(["name", "status", "model", "version"], rows)
-
-
 def models_result(name="M", model_type="CORTEX_TRAINING"):
     return sql_result(["name", "model_type"], [[name, model_type]])
 
@@ -463,45 +459,33 @@ def refusal(code, message):
     return refused
 
 
-def test_drop_is_held_back_while_a_named_deployment_serves_the_version():
+@pytest.mark.parametrize("force", [False, True])
+def test_drop_sends_the_drop_without_a_deployment_check(force):
+    """Snowflake refuses the drop itself while a deployment uses the model, so nothing else is read."""
     instance = client()
     instance._session, statements = sql_router(
-        {
-            "SHOW MODELS": models_result(),
-            "SHOW MODEL DEPLOYMENTS": deployments_result([["SUPPORT_BOT", "RUNNING", "M", "V1"]]),
-        }
+        {"SHOW MODELS": models_result(), "ALTER MODEL": sql_result(["status"], [["ok"]])}
     )
 
-    result = instance.drop_registered_model("M", "V1")
+    result = instance.drop_registered_model("M", "V1", force=force)
 
-    assert result["dropped"] is False
-    assert result["deployments"][0]["name"] == "SUPPORT_BOT"
-    assert "drop those deployments first" in result["warning"]
+    assert result == {"model": "DB.SCH.M", "version": "V1", "dropped": True}
     assert statements == [
         "SHOW MODELS LIKE 'M' IN SCHEMA DB.SCH",
-        "SHOW MODEL DEPLOYMENTS IN ACCOUNT FOR MODEL DB.SCH.M VERSION V1",
+        "ALTER MODEL DB.SCH.M DROP VERSION V1",
     ]
 
 
-def test_drop_looks_deployments_up_by_the_model_in_any_schema():
-    """Snowflake matches deployments by the model's ID, so the check reads the whole account."""
+def test_drop_names_the_model_in_its_own_schema():
     instance = client()
     instance._session, statements = sql_router(
-        {
-            "SHOW MODELS": models_result(),
-            "SHOW MODEL DEPLOYMENTS": deployments_result([]),
-            "DROP MODEL": sql_result(["status"], [["ok"]]),
-        }
+        {"SHOW MODELS": models_result(), "DROP MODEL": sql_result(["status"], [["ok"]])}
     )
 
     result = instance.drop_registered_model("S2.M")
 
     assert result["dropped"] is True
-    assert statements == [
-        "SHOW MODELS LIKE 'M' IN SCHEMA DB.S2",
-        "SHOW MODEL DEPLOYMENTS IN ACCOUNT FOR MODEL DB.S2.M",
-        "DROP MODEL DB.S2.M",
-    ]
+    assert statements == ["SHOW MODELS LIKE 'M' IN SCHEMA DB.S2", "DROP MODEL DB.S2.M"]
 
 
 def test_drop_quotes_names_that_sql_does_not_take_bare():
@@ -509,50 +493,15 @@ def test_drop_quotes_names_that_sql_does_not_take_bare():
         base_url="http://test.local", database="my-db", schema="SCH", poll_interval=0.001, poll_timeout=0.05
     )
     instance._session, statements = sql_router(
-        {
-            "SHOW MODELS": models_result("my.m"),
-            "SHOW MODEL DEPLOYMENTS": deployments_result([]),
-            "ALTER MODEL": sql_result(["status"], [["ok"]]),
-        }
+        {"SHOW MODELS": models_result("my.m"), "ALTER MODEL": sql_result(["status"], [["ok"]])}
     )
 
     instance.drop_registered_model('"my.m"', "V1")
 
     assert statements == [
         """SHOW MODELS LIKE 'my.m' IN SCHEMA "my-db".SCH""",
-        """SHOW MODEL DEPLOYMENTS IN ACCOUNT FOR MODEL "my-db".SCH."my.m" VERSION V1""",
         """ALTER MODEL "my-db".SCH."my.m" DROP VERSION V1""",
     ]
-
-
-def test_drop_with_force_skips_the_deployment_check():
-    instance = client()
-    instance._session, statements = sql_router(
-        {"SHOW MODELS": models_result(), "ALTER MODEL": sql_result(["status"], [["ok"]])}
-    )
-
-    result = instance.drop_registered_model("M", "V1", force=True)
-
-    assert result["dropped"] is True and result["deployments"] == []
-    assert not any(s.startswith("SHOW MODEL DEPLOYMENTS") for s in statements)
-    assert statements[-1] == "ALTER MODEL DB.SCH.M DROP VERSION V1"
-
-
-def test_drop_ignores_ended_deployments_but_not_failed_ones():
-    instance = client()
-    instance._session, statements = sql_router(
-        {
-            "SHOW MODELS": models_result(),
-            "SHOW MODEL DEPLOYMENTS": deployments_result(
-                [["OLD", "DROPPED", "M", "V1"], ["OTHER", "FAILED", "M", "V2"]]
-            ),
-        }
-    )
-
-    result = instance.drop_registered_model("M")
-
-    assert [d["name"] for d in result["deployments"]] == ["OTHER"]
-    assert result["dropped"] is False  # OTHER failed, but its record still names M
 
 
 @pytest.mark.parametrize(
@@ -572,21 +521,25 @@ def test_drop_refuses_a_model_that_is_not_a_cortex_training_model(models, messag
     assert statements == ["SHOW MODELS LIKE 'M' IN SCHEMA DB.SCH"]
 
 
-def test_drop_reports_snowflakes_in_use_refusal():
-    """A deployment the check can't see still stops the drop."""
+@pytest.mark.parametrize(
+    "statement,version",
+    [("ALTER MODEL", "V1"), ("DROP MODEL", None)],
+)
+def test_drop_reports_snowflakes_in_use_refusal(statement, version):
+    """A named deployment that uses the model or version stops the drop."""
     instance = client()
     instance._session, statements = sql_router(
         {
             "SHOW MODELS": models_result(),
-            "ALTER MODEL": refusal("402156", "Model is being used by MODEL DEPLOYMENT"),
+            statement: refusal("402156", "Model is being used by MODEL DEPLOYMENT"),
         }
     )
 
-    result = instance.drop_registered_model("M", "V1", force=True)
+    result = instance.drop_registered_model("M", version)
 
     assert result["dropped"] is False
-    assert "drop those deployments first" in result["warning"]
-    assert statements[-1] == "ALTER MODEL DB.SCH.M DROP VERSION V1"
+    assert "The deployment can be in any schema" in result["warning"]
+    assert statements[-1].startswith(statement)
 
 
 def test_drop_raises_other_errors():
@@ -821,7 +774,6 @@ def test_profile_clients_drop_on_their_connector_session():
     cursor = SessionCursor(
         {
             "SHOW MODELS": (["name", "model_type"], [("M", "CORTEX_TRAINING")]),
-            "SHOW MODEL DEPLOYMENTS": (["name", "status", "model", "version"], []),
             "ALTER MODEL": (["status"], [("ok",)]),
         }
     )
@@ -845,7 +797,7 @@ def test_profile_clients_get_snowflakes_in_use_refusal_as_a_warning():
     result = instance.drop_registered_model("M", "V1", force=True)
 
     assert result["dropped"] is False
-    assert "drop those deployments first" in result["warning"]
+    assert "The deployment can be in any schema" in result["warning"]
 
 
 def test_profile_clients_find_versions_on_their_connector_session():
@@ -910,10 +862,10 @@ class RegistryClient:
     database = "DB"
     schema = "SCH"
 
-    def __init__(self, *, final="SUCCEEDED", deployments=None, error=None, cancelled="CANCELLED",
+    def __init__(self, *, final="SUCCEEDED", in_use=False, error=None, cancelled="CANCELLED",
                  wait_raises=None, registered=None):
         self.final = final
-        self.deployments = deployments or []
+        self.in_use = in_use
         self.error = error or "517614: copied 5 of 6 checkpoint files"
         self.cancelled = cancelled
         self.wait_raises = wait_raises
@@ -948,8 +900,9 @@ class RegistryClient:
 
     def drop_registered_model(self, model, version=None, *, force=False):
         self.calls.append(("drop", model, version, force))
-        dropped = force or not self.deployments
-        return {"model": model, "version": version, "deployments": self.deployments, "dropped": dropped}
+        if self.in_use:
+            return {"model": model, "version": version, "dropped": False, "warning": "in use"}
+        return {"model": model, "version": version, "dropped": True}
 
 
 def run_cli(fake, *arguments):
@@ -1041,10 +994,13 @@ def test_cli_wait_cancel_list():
     assert ("list", JOB_ID, "FULL") in fake.calls
 
 
-def test_cli_drop_is_held_back_without_force():
-    fake = RegistryClient(deployments=[{"name": "SUPPORT_BOT", "status": "RUNNING"}])
-    code, out, _ = run_cli(fake, "model", "drop", "DB.SCH.M/V1")
-    assert code == 1 and json.loads(out)["dropped"] is False
+def test_cli_drop_exits_1_when_snowflake_refuses_it():
+    code, out, _ = run_cli(RegistryClient(in_use=True), "model", "drop", "DB.SCH.M/V1")
+    assert code == 1 and json.loads(out)["dropped"] is False and json.loads(out)["warning"]
+
+
+def test_cli_drop_still_accepts_force():
+    fake = RegistryClient()
     code, out, _ = run_cli(fake, "model", "drop", "DB.SCH.M/V1", "--force")
     assert code == 0 and json.loads(out)["dropped"] is True
     assert fake.calls[-1] == ("drop", "DB.SCH.M", "V1", True)

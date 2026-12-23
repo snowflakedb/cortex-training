@@ -4664,15 +4664,13 @@ gets an `error`, and stays in a `kind`-filtered list. `created_on` is turned
 from the SQL API's seconds, or the Connector's timestamp, into an ISO 8601 time
 in UTC.
 `drop_registered_model` first checks with `SHOW MODELS` that the model is a
-`CORTEX_TRAINING` model. Unless `force`, it then reads `SHOW MODEL DEPLOYMENTS
-IN ACCOUNT FOR MODEL ... [VERSION ...]`, which finds deployments by the model's
-ID, and drops nothing while a named deployment still serves the model or
-version. It then runs `DROP MODEL` or `ALTER MODEL ... DROP VERSION`, resent
-only if the first one never reached Snowflake. The client's database and
-schema are quoted in this SQL when they need it.
-The server itself refuses both while a named deployment uses the model
-(`402156`, "Model is being used by MODEL DEPLOYMENT"); the client then
-returns `dropped: false` with a `warning`. The server also refuses dropping a
+`CORTEX_TRAINING` model. It then runs `DROP MODEL` or `ALTER MODEL ... DROP
+VERSION`, resent only if the first one never reached Snowflake. The client's
+database and schema are quoted in this SQL when they need it. `force` has no
+effect.
+The server refuses both while a named deployment in any schema uses the model
+or version (`402156`, "Model is being used by MODEL DEPLOYMENT"); the client
+then returns `dropped: false` with a `warning`. The server also refuses dropping a
 model's only version (`092958`) or its default version (`092922`).
 A statement that the SQL API answers with 202 (still running) is read again
 until it ends, for up to `poll_timeout`, so an empty result always means a

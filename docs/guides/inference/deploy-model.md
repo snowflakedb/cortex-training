@@ -410,8 +410,10 @@ cortex-training model-deployment describe SUPPORT_BOT
 cortex-training model-deployment drop SUPPORT_BOT
 ```
 
-Only a role that owns the deployment can drop it. A registered model that a
-deployment still serves can't be dropped: drop the deployment first.
+Only a role that owns the deployment can drop it. A registered model or
+version that a `PRODUCTION` deployment still serves can't be dropped: drop the
+deployment first. An `EVALUATION` deployment doesn't block the drop; see
+[CLI reference: Registered Models](../../reference/cli.md#registered-models).
 
 ## 8. Tune the engine
 
