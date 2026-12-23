@@ -31,7 +31,9 @@ from recipes.utils import build_job
 from recipes.utils import forward_backward_step
 from recipes.utils import make_client
 from recipes.utils import running_job
+from recipes.utils import save_checkpoint
 from recipes.utils import save_example_checkpoints
+from recipes.utils import source_checkpoint_info
 
 logger = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.WARN)
@@ -86,6 +88,13 @@ class Config:
     image_resize: str = "lerobot"
     seed: int = 0
     save_every: int = 0
+    # "resumable" saves every save_every steps hold the optimizer state too, so a cut run can restart from one.
+    save_type: str = "weights-only"
+    # Restart a cut run: a new job from resume_job_id's resumable checkpoint resume_checkpoint_id, saved at step
+    # start_step (its global_step<N> tag), with this run's other settings unchanged (rows, rates and n_gpus).
+    resume_job_id: str | None = None
+    resume_checkpoint_id: str | None = None
+    start_step: int = 0
 
     debug_image_tag: str | None = None
     log_path: str = "/tmp/cortex-training-recipes/pi05-libero"
@@ -95,8 +104,8 @@ class Config:
 
 
 def job_body(config: Config) -> dict:
-    """The training job: the catalog file, overrides.json, then ``config``."""
-    return build_job(
+    """The training job: the catalog file, overrides.json, then ``config``, from ``resume_checkpoint_id`` if set."""
+    body = build_job(
         "training",
         model=config.model,
         context=config.context,
@@ -110,6 +119,10 @@ def job_body(config: Config) -> dict:
         max_seq_len=config.max_seq_len,
         debug_image_tag=config.debug_image_tag,
     )
+    source = source_checkpoint_info(config.resume_job_id, config.resume_checkpoint_id)
+    if source is not None:
+        training_sub_job(body)["source_checkpoint_info"] = source
+    return body
 
 
 def training_sub_job(body: dict) -> dict:
@@ -148,6 +161,18 @@ def train(config: Config) -> dict[str, Any]:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if config.ema_decay is not None:
         raise ValueError("ema_decay: the service keeps no moving average of the weights; omit it")
+    if config.save_type not in ("weights-only", "resumable"):
+        raise ValueError(f"save_type must be weights-only or resumable, got {config.save_type!r}")
+    if not 0 <= config.start_step < config.max_steps:
+        raise ValueError(f"start_step={config.start_step} must be in [0, max_steps={config.max_steps})")
+    resuming = config.resume_job_id is not None or config.resume_checkpoint_id is not None
+    if resuming and config.job_id is not None:
+        # An attached job is never created, so the checkpoint would not reach it.
+        raise ValueError("resume_job_id and resume_checkpoint_id create a new job; omit job_id")
+    if resuming and not config.start_step:
+        raise ValueError("resuming needs start_step=, the step the checkpoint was saved at")
+    if config.start_step and not resuming and config.job_id is None:
+        raise ValueError("start_step needs resume_job_id and resume_checkpoint_id (or job_id of a job at that step)")
     body = job_body(config)
     training = training_sub_job(body)["training_config"]
     batch_size = int(training["train_batch_size"])
@@ -174,7 +199,7 @@ def train(config: Config) -> dict[str, Any]:
         running_job(client, body, job_id=config.job_id) as job_id,
         setup_logging(config, client=client, job_id=job_id) as ml_logger,
     ):
-        for step in range(config.max_steps):
+        for step in range(config.start_step, config.max_steps):
             started = time.time()
             lr = openpi_learning_rate(
                 step, peak_lr=peak_lr, warmup_steps=config.warmup_steps, decay_steps=config.decay_steps, decay_lr=decay_lr
@@ -194,9 +219,12 @@ def train(config: Config) -> dict[str, Any]:
             metrics.update(step_loss.metrics(fwd_bwd, loss_weight_sum))
             metrics.update(lr=lr, progress=step / config.max_steps, time_step=time.time() - started)
             ml_logger.log_metrics(metrics=metrics, step=step)
+            if step_result.get("global_steps") not in (None, step + 1):
+                # The job restored another step than start_step: the rates and rows would no longer match.
+                raise RuntimeError(f"job {job_id} is at global step {step_result['global_steps']}, not {step + 1}")
             if config.save_every and (step + 1) % config.save_every == 0 and step + 1 < config.max_steps:
-                saved = save_example_checkpoints(client, job_id)
-                logger.info("saved step %d: checkpoint_id=%s", step + 1, saved["weights-only"].get("checkpoint_id"))
+                saved = save_checkpoint(client, job_id, checkpoint_type=config.save_type)
+                logger.info("saved step %d: %s checkpoint_id=%s", step + 1, config.save_type, saved.get("checkpoint_id"))
         saved = save_example_checkpoints(client, job_id)
         logger.info("saved the final weights: job_id=%s checkpoint_id=%s", job_id, saved["weights-only"].get("checkpoint_id"))
     return {"job_id": job_id, "checkpoint_id": saved["weights-only"].get("checkpoint_id")}

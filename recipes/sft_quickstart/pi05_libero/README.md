@@ -95,7 +95,10 @@ python -m recipes.sft_quickstart.pi05_libero.train data=~/data/libero \
 | `image_resize=` | `lerobot` | LeRobot's and openpi's image preprocessing, or `transformers` (see [Images](#images)) |
 | `image_dtype=` | `bfloat16` | `float32` is the processor's dtype; `bfloat16` halves the upload (about 231 MB a step at batch 256) |
 | `seed=` | 0 | Frame order: shuffled passes over every frame |
-| `save_every=` | 0 | Also save a weights-only checkpoint every N steps |
+| `save_every=` | 0 | Also save a `save_type` checkpoint every N steps |
+| `save_type=` | `weights-only` | The type of the `save_every` checkpoints; `resumable` also holds the optimizer state (see [Resume a cut run](#resume-a-cut-run)). The final checkpoint is always weights-only |
+| `resume_job_id=`, `resume_checkpoint_id=` | none | Create the job from this job's resumable checkpoint |
+| `start_step=` | 0 | The step the run starts at: the step the resumable checkpoint was saved at |
 | `job_config=` | none | Use this job file instead of the catalog and `overrides.json` |
 | `wandb_project=`, `sf_tracking=` | off | [Experiment tracking](../../../docs/guides/operations/wandb.md) |
 
@@ -103,6 +106,24 @@ The job is built as described in
 [How a recipe builds its job](../../README.md#how-a-recipe-builds-its-job).
 [`overrides.json`](overrides.json) ships empty: the catalog file carries the `pi05` model
 provider, SDPA attention, the batch, the learning rate and openpi's AdamW settings.
+
+### Resume a cut run
+
+openpi's settings are 30,000 steps at batch 256; save `resumable` checkpoints
+(`save_every=1000 save_type=resumable`) so that a run that was cut can restart. A resumable checkpoint
+holds the weights and the optimizer state; the job's checkpoint list shows each one's step.
+Restart in a new job from the last one, with the job, the checkpoint and its step:
+
+```bash
+python -m recipes.sft_quickstart.pi05_libero.train data=~/data/libero save_every=1000 save_type=resumable \
+  resume_job_id=<job id> resume_checkpoint_id=<checkpoint id> start_step=<step>
+```
+
+Keep every other setting as it was: `max_steps`, the batch, the rates, `seed` and the data,
+because the run sends each step's learning rate itself and takes the frames of step N from
+`frame_order(...)` at `N * train_batch_size`. The new job must have the same GPU count as the
+one that saved the checkpoint. The steps after the checkpoint are trained again, and if the job's
+first step does not report `start_step + 1` (it restored another step) the run stops.
 
 ## Recipe
 

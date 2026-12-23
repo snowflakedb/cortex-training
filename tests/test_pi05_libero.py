@@ -701,9 +701,9 @@ def test_the_catalog_smoke_probe_sends_the_recipes_batch():
 # ─── The training loop ───────────────────────────────────────────────────────
 
 
-def _run(monkeypatch, tmp_path, **settings):
+def _run(monkeypatch, tmp_path, restored_step=None, **settings):
     root = _write_dataset(tmp_path / "loop")
-    calls = {"steps": [], "logged": [], "saved": 0}
+    calls = {"steps": [], "logged": [], "saved": 0, "saved_types": []}
 
     @contextmanager
     def running_job(client, body, job_id=None):
@@ -716,17 +716,26 @@ def _run(monkeypatch, tmp_path, **settings):
 
     def forward_backward_step(client, job_id, kwargs, context=None, learning_rate=None, processing=None):
         calls["steps"].append({"kwargs": kwargs, "context": context, "lr": learning_rate, "processing": processing})
-        return {"avg_loss": 0.5, "metrics": {}}, {"metrics": {"grad_norm": 1.0}}
+        step_result = {"metrics": {"grad_norm": 1.0}}
+        if restored_step is not None:
+            # The job's step count: the restored step plus the steps taken since.
+            step_result["global_steps"] = restored_step + len(calls["steps"])
+        return {"avg_loss": 0.5, "metrics": {}}, step_result
 
     def save(client, job_id):
         calls["saved"] += 1
         return {"weights-only": {"checkpoint_id": "cp_final"}}
+
+    def save_checkpoint(client, job_id, checkpoint_type="weights-only"):
+        calls["saved_types"].append(checkpoint_type)
+        return {"checkpoint_id": f"cp_{len(calls['saved_types'])}"}
 
     monkeypatch.setattr(pi05_train, "make_client", lambda config, connection: object())
     monkeypatch.setattr(pi05_train, "running_job", running_job)
     monkeypatch.setattr(pi05_train, "setup_logging", setup_logging)
     monkeypatch.setattr(pi05_train, "forward_backward_step", forward_backward_step)
     monkeypatch.setattr(pi05_train, "save_example_checkpoints", save)
+    monkeypatch.setattr(pi05_train, "save_checkpoint", save_checkpoint)
     monkeypatch.setattr(pi05_train, "load_tokenizer", lambda name: CharTokenizer())
     config = pi05_train.Config(
         data=str(root),
@@ -783,6 +792,72 @@ def test_a_batch_the_gpus_cannot_split_evenly_is_refused_before_any_job_starts(m
 def test_prompts_longer_than_the_jobs_window_are_refused(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="over the job's max_seq_len=512"):
         _run(monkeypatch, tmp_path, max_seq_len=512)
+
+
+def test_a_new_run_sends_no_source_checkpoint():
+    (sub_job,) = pi05_train.job_body(pi05_train.Config())["sub_job_configs"]
+
+    assert "source_checkpoint_info" not in sub_job
+
+
+def test_a_resumed_run_creates_its_job_from_the_resumable_checkpoint():
+    config = pi05_train.Config(resume_job_id="job-0", resume_checkpoint_id="cp_20", start_step=20)
+    body = pi05_train.job_body(config)
+    (sub_job,) = body["sub_job_configs"]
+
+    assert sub_job["source_checkpoint_info"] == {"checkpoint_id": "cp_20", "source_job_id": "job-0"}
+    # Only the checkpoint differs from a new run's job.
+    del sub_job["source_checkpoint_info"]
+    assert body == pi05_train.job_body(pi05_train.Config())
+
+
+def test_save_every_saves_the_checkpoint_type_it_is_given(monkeypatch, tmp_path):
+    _, calls = _run(monkeypatch, tmp_path / "resumable", max_steps=5, save_every=2, save_type="resumable")
+
+    # Steps 2 and 4 save resumable checkpoints; the final one is weights-only.
+    assert calls["saved_types"] == ["resumable", "resumable"] and calls["saved"] == 1
+    _, calls = _run(monkeypatch, tmp_path / "weights-only", max_steps=3, save_every=2)
+    assert calls["saved_types"] == ["weights-only"]
+
+
+def test_a_resumed_run_starts_at_start_step_with_that_steps_rate_and_frames(monkeypatch, tmp_path):
+    settings = {"max_steps": 4, "warmup_steps": 3, "seed": 5}
+    _, full = _run(monkeypatch, tmp_path / "full", restored_step=0, **settings)
+    _, resumed = _run(
+        monkeypatch,
+        tmp_path / "resumed",
+        restored_step=2,
+        resume_job_id="job-0", resume_checkpoint_id="cp_2", start_step=2, **settings
+    )
+
+    assert resumed["body"]["sub_job_configs"][0]["source_checkpoint_info"]["checkpoint_id"] == "cp_2"
+    assert [step for step, _ in resumed["logged"]] == [2, 3]
+    assert [step["lr"] for step in resumed["steps"]] == pytest.approx([step["lr"] for step in full["steps"][2:]])
+    for done, again in zip(full["steps"][2:], resumed["steps"], strict=True):
+        assert torch.equal(done["kwargs"]["actions"], again["kwargs"]["actions"])
+
+
+def test_a_job_at_another_step_than_start_step_stops_the_run(monkeypatch, tmp_path):
+    # The checkpoint was saved at step 3, not at the start_step=2 the run was given.
+    with pytest.raises(RuntimeError, match="job job-1 is at global step 4, not 3"):
+        _run(monkeypatch, tmp_path, restored_step=3, max_steps=4, resume_job_id="job-0", resume_checkpoint_id="cp_3", start_step=2)
+
+
+@pytest.mark.parametrize(
+    ("settings", "match"),
+    [
+        ({"save_type": "full"}, "save_type must be weights-only or resumable"),
+        ({"start_step": 3}, "start_step=3 must be in"),
+        ({"start_step": 1}, "start_step needs resume_job_id and resume_checkpoint_id"),
+        ({"resume_job_id": "job-0", "resume_checkpoint_id": "cp_1"}, "resuming needs start_step="),
+        ({"resume_job_id": "job-0", "resume_checkpoint_id": "cp_1", "start_step": 1, "job_id": "job-2"}, "omit job_id"),
+        ({"resume_job_id": "job-0", "start_step": 1}, "source_job_id requires checkpoint_id"),
+        ({"resume_checkpoint_id": "cp_1", "start_step": 1}, "checkpoint_id requires source_job_id"),
+    ],
+)
+def test_resume_settings_that_do_not_fit_are_refused_before_any_job_starts(monkeypatch, tmp_path, settings, match):
+    with pytest.raises(ValueError, match=match):
+        _run(monkeypatch, tmp_path, max_steps=3, **settings)
 
 
 def test_a_run_needs_data(monkeypatch, tmp_path):
