@@ -87,7 +87,7 @@ def _sampling(model, gpus, *, seq=4096, mem=0.85):
 
 
 def _log_prob(model, *, seq=4096):
-    """A reference-log-prob sub-job. It requests no GPUs of its own (the control plane's
+    """A reference-log-prob sub-job, as an older job still holds one. It requests no GPUs of its own (the control plane's
     rule), whatever its config says, so it reports no GPU telemetry."""
     return {"job_type": "LOG_PROBABILITY", "model_name": model, "dtype": "bfloat16", "seed": 42,
             "inference_config": {"n_gpus": 2.0, "max_seq_len": float(seq)}}

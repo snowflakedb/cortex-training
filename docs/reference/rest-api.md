@@ -25,13 +25,10 @@ sub-jobs:
 
 - `training`: model training, optimizer steps, saves, and runtime loads.
 - `sampling`: generation and sampling-side operations.
-- `log_probability`: a log-probability worker configuration.
 
-Only `training` and `sampling` sub-jobs can be submitted. Both the Python
-client and the CLI reject a `log_probability` sub-job before sending the
-request, with the location-prefixed message
-`log_probability sub-jobs are not currently supported`; the short alias
-`log_prob` is rejected the same way.
+Only `training` and `sampling` sub-jobs can be submitted. The server rejects any
+other `job_type`, including `log_probability`, which earlier versions accepted.
+Jobs created then can still show a `log_probability` sub-job when read back.
 
 The common RL layout is one training sub-job and one sampling sub-job in the
 same job.
@@ -48,17 +45,14 @@ Internal sub-job ids use:
 {job_id}:{sub_job_type}:{index}
 ```
 
-`sub_job_type` is `training`, `sampling`, or `log_prob`, and `index` is the
+`sub_job_type` is `training` or `sampling` (an older job can also show
+`log_prob`), and `index` is the
 zero-based occurrence of that type. Examples:
 
 ```text
 b1fcb345:training:0
 b1fcb345:sampling:0
-b1fcb345:log_prob:0
 ```
-
-The create-job `job_type` is `log_probability`, while its internal id segment
-is `log_prob`.
 
 ### 1.3 Control and data planes
 
@@ -521,14 +515,10 @@ REST body:
 `sub_job_configs` must be a non-empty list carrying **zero or one** `training`
 sub-job and any number of `sampling` sub-jobs. A second training sub-job is
 rejected with `at most one training sub-job is supported per job`; the server
-enforces the same rule for every caller. A `log_probability` (or `log_prob`)
-sub-job is rejected client-side with
-`sub_job_configs[INDEX].job_type: log_probability sub-jobs are not currently
-supported`.
+enforces the same rule for every caller.
 
 The typed path validates each `SubJobConfig`; `create_job_from_body()` checks the
-outer body, the non-empty list, the training-sub-job count, and each sub-job's
-`job_type` for the unsupported log-probability spellings before forwarding it.
+outer body, the non-empty list, the training-sub-job count before forwarding it.
 It also normalizes every `peft_config` the body carries, rewriting it in
 place and rejecting an invalid one before the request is sent (see
 [section 8.2](#82-trainingconfig)), and rejects a training
@@ -941,9 +931,7 @@ requested dimension reports `DISABLED`. Example for `?breakdown=job_type,submitt
         {"job_type": "TRAINING", "in_use_gpus": 28, "pending_gpus": 16,
          "sub_job_count": 5},
         {"job_type": "SAMPLING", "in_use_gpus": 16, "pending_gpus": 0,
-         "sub_job_count": 2},
-        {"job_type": "LOG_PROBABILITY", "in_use_gpus": 0, "pending_gpus": 0,
-         "sub_job_count": 0}
+         "sub_job_count": 2}
       ]
     },
     "by_submitted_by": {
@@ -981,11 +969,10 @@ Each dimension has a `status` and `groups`. Every status comes with HTTP
 
 Read the split from `groups`; a newer service may add statuses.
 
-`by_job_type.groups[]`: `TRAINING`, `SAMPLING` and `LOG_PROBABILITY` first,
+`by_job_type.groups[]`: `TRAINING` and `SAMPLING` first,
 then any other type (`UNSPECIFIED` or `UNKNOWN` when the service cannot name
-it). A job counts under each of its sub-jobs' types. `log_probability`
-sub-jobs and sub-jobs that set `multiplex_job_id` add 0 GPUs but count in
-`sub_job_count`.
+it). A job counts under each of its sub-jobs' types. Sub-jobs that set
+`multiplex_job_id` add 0 GPUs but count in `sub_job_count`.
 
 `by_submitted_by` names the submitter of every job the caller can see. Each
 job counts in exactly one group:
@@ -2145,10 +2132,10 @@ Exactly one type-specific config is set.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `job_type` | `training`, `sampling`, `log_probability` | yes | Typed `JobType` enum. `log_probability` is a schema value only: the client and CLI reject it at submission |
+| `job_type` | `training`, `sampling` | yes | Typed `JobType` enum |
 | `model_name` | string | yes | Must be non-empty |
 | `training_config` | object | for training | Produced from `TrainingConfig` |
-| `inference_config` | object | for sampling/log probability | Produced from `InferenceConfig` |
+| `inference_config` | object | for sampling | Produced from `InferenceConfig` |
 | `global_batch_size` | integer | no | Top-level passthrough field |
 | `dtype` | string | no | Example: `bfloat16` |
 | `seed` | integer | no | |
@@ -4594,7 +4581,7 @@ These are current gaps, not supported API behavior:
    polls until `poll_timeout` rather than failing immediately.
 4. Generate prompt validation resolves `max_seq_len` from the first sub-job
    carrying an `inference_config` rather than matching `job_type="sampling"`. A
-   `log_probability` sub-job listed first therefore supplies the wrong window.
+   `log_probability` sub-job on an older job, if listed first, supplies the wrong window.
 5. The server does not yet echo `source_checkpoint_info` when a job is read
    back (it is accepted on create), so a checkpoint model deployment is
    reported with a `base_model` source by `list_model_deployments`,

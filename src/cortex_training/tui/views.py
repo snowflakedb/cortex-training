@@ -311,8 +311,8 @@ def wrap_cells(line: str, width: int) -> list:
     return rows
 
 
-# Sub-job type as the id's middle segment: the create-time type
-# ``log_probability`` is ``log_prob`` there.
+# Sub-job type as the id's middle segment. Older jobs can still hold a
+# ``log_probability`` sub-job, which is ``log_prob`` there.
 _ID_TYPES = {"training": "training", "sampling": "sampling", "log_probability": "log_prob", "log_prob": "log_prob"}
 
 

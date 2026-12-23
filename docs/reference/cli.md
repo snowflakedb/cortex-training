@@ -796,9 +796,7 @@ Without `--wait`, submission returns without waiting for the job to run.
 `--wait` waits until **running**, not until training finishes. `--dry-run`
 validates and prints the request body without sending it, applying the same
 checks as a live submit — so the printed body already shows any `peft_config`
-in its canonical form. A `log_probability` or `log_prob` sub-job is rejected
-before send, including on `--dry-run`, with
-`log_probability sub-jobs are not currently supported`.
+in its canonical form.
 
 The repo includes a Prime-RL/Qwen3.6 training example:
 
@@ -1785,8 +1783,7 @@ the other columns scroll. The Schema column, shown when the list spans more than
 one location, is as wide as its longest `DB.SCHEMA` where the screen has room,
 and up to 32 cells where it doesn't; a name it cuts loses the end of its
 database name first (`TEAM_D….EXPERIMENTS`), so the schema stays whole, and a
-copy has the name whole. `shared` marks multiplexed GPU use and `log_prob`
-requests zero GPUs.
+copy has the name whole. `shared` marks multiplexed GPU use.
 
 A bar (`┃`) after each column's name marks the column's right edge. Drag a bar
 sideways to make its column wider or narrower; the bar follows the pointer. A
@@ -1835,7 +1832,7 @@ location of their own. Quote text containing `:` (for example `"training:0"`).
 
 | Field | Meaning |
 |-------|---------|
-| `id`, `status`, `owner`, `type` | job id, status, user or role, `training`/`sampling`/`log_prob`/`deployment` |
+| `id`, `status`, `owner`, `type` | job id, status, user or role, `training`/`sampling`/`deployment` |
 | `class` | a deployment's class (`EVALUATION`) |
 | `model`, `method`, `dtype` | model name (`=` takes it whole, `Qwen/Qwen3-8B`, or as the Model column shows it, `Qwen3-8B`), `full` or `lora`, dtype |
 | `gpu`, `gpus` | GPU type (`H200`, `B200`, `B300`), requested GPU count |
@@ -1906,7 +1903,7 @@ configured one, in two columns from about 90 columns wide and in one below.
 Values stop after three rows; `e` expands every value and the complete sub-job
 table, and toggles them short again.
 
-**GPUs** sums each sub-job's `n_gpus`, excluding `log_probability` and
+**GPUs** sums each sub-job's `n_gpus`, excluding
 multiplexed sub-jobs that run on another sub-job's GPUs. The time beside the
 status includes queue and placement time; an `unknown` job runs to now. With a
 status history, an ended job's `lasted` ends where its timeline does.
@@ -2083,8 +2080,7 @@ its record says it is a deployment.
     another sub-job`, `CPU and memory aren't collected`, `No usable GPU
     metrics`) over why. Before it runs, the tab waits
     without polling telemetry; a running sub-job without samples says they
-    usually arrive after about a minute. A `log_probability` sub-job says it
-    has no GPUs. A failed refresh keeps cached data and says
+    usually arrive after about a minute. A failed refresh keeps cached data and says
     `cached · refresh failed: …`. Data is kept in the TUI's per-location job
     cache; the selected sub-job and its newest cached samples
     appear first, and later opens download only new chunks (unless the job

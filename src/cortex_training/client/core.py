@@ -1189,19 +1189,11 @@ class GenerateHandle:
 class JobType(str, Enum):
     """The type of a sub-job.
 
-    `LOG_PROBABILITY` is part of the schema, but you can't submit it. To get per-token log
-    probabilities, use `forward` on a training sub-job.
+    To get per-token log probabilities, use `forward` on a training sub-job.
     """
 
     TRAINING = "training"
     SAMPLING = "sampling"
-    LOG_PROBABILITY = "log_probability"  # Schema value; submission is unsupported.
-
-
-_LOG_PROBABILITY_JOB_TYPE_ALIASES = frozenset({"log_probability", "log_prob"})
-_UNSUPPORTED_LOG_PROBABILITY_MESSAGE = (
-    "log_probability sub-jobs are not currently supported"
-)
 
 
 def _normalized_job_type(job_type: Any) -> str:
@@ -1209,15 +1201,6 @@ def _normalized_job_type(job_type: Any) -> str:
     if not isinstance(job_type, str):
         return ""
     return job_type.strip().lower().removeprefix("job_type_")
-
-
-def _is_log_probability_job_type(job_type: Any) -> bool:
-    return _normalized_job_type(job_type) in _LOG_PROBABILITY_JOB_TYPE_ALIASES
-
-
-def _reject_log_probability_sub_job(job_type: Any, *, location: str) -> None:
-    if _is_log_probability_job_type(job_type):
-        raise ValueError(f"{location}: {_UNSUPPORTED_LOG_PROBABILITY_MESSAGE}")
 
 
 class Hardware(str, Enum):
@@ -1246,7 +1229,7 @@ def _hardware_wire(hardware: Hardware | str) -> str:
 # ``get_capacity_breakdown`` dimensions, statuses, and the job types always
 # reported under ``job_type``, in order.
 _CAPACITY_BREAKDOWN_DIMENSIONS = ("job_type", "submitted_by")
-_CAPACITY_BREAKDOWN_JOB_TYPES = ("TRAINING", "SAMPLING", "LOG_PROBABILITY")
+_CAPACITY_BREAKDOWN_JOB_TYPES = ("TRAINING", "SAMPLING")
 
 
 def _capacity_totals(body: Mapping[str, Any]) -> dict:
@@ -1563,10 +1546,10 @@ class SubJobConfig(BaseModel):
         source_checkpoint_info: The checkpoint to start from when the job is created.
     """
 
-    job_type: JobType = PydanticField(description="Sub-job type (training, sampling, or log_probability).")
+    job_type: JobType = PydanticField(description="Sub-job type (training or sampling).")
     model_name: str = PydanticField(min_length=1, description="Model identifier (e.g. Qwen/Qwen3-8B).")
     training: TrainingConfig | None = PydanticField(default=None, description="Training config; required for training sub-jobs.")
-    sampling: InferenceConfig | None = PydanticField(default=None, description="Inference config; required for sampling/log-prob sub-jobs.")
+    sampling: InferenceConfig | None = PydanticField(default=None, description="Inference config; required for sampling sub-jobs.")
     global_batch_size: int | None = PydanticField(default=None, description="Global batch size across all GPUs.")
     dtype: str | None = PydanticField(default=None, description="Model dtype (e.g. bfloat16).")
     seed: int | None = PydanticField(default=None, description="Random seed.")
@@ -1582,7 +1565,7 @@ class SubJobConfig(BaseModel):
         if self.job_type == JobType.TRAINING:
             if self.training is None:
                 raise ValueError("training sub-job requires a `training` block")
-        elif self.job_type in (JobType.SAMPLING, JobType.LOG_PROBABILITY):
+        elif self.job_type == JobType.SAMPLING:
             if self.sampling is None:
                 raise ValueError(f"{self.job_type.value} sub-job requires a `sampling` block")
         return self
@@ -1705,7 +1688,6 @@ class SubJobConfig(BaseModel):
             pydantic.ValidationError: If a value isn't valid, including an invalid `peft_config`
                 in `extra_sampling`.
         """
-        _reject_log_probability_sub_job(job_type, location="sampling_job().job_type")
         if job_type != JobType.SAMPLING:
             raise ValueError(f"sampling_job() only accepts SAMPLING, got {job_type!r}")
         _typed_sampling = set(InferenceConfig.model_fields.keys())
@@ -4302,10 +4284,7 @@ class CortexTrainingClient:
                 raise ValueError(
                     "pending_timeout_seconds must be between 300 and 604800"
                 )
-        for index, sj in enumerate(sub_jobs):
-            _reject_log_probability_sub_job(
-                sj.job_type, location=f"sub_jobs[{index}].job_type"
-            )
+        for sj in sub_jobs:
             SubJobConfig.model_validate(sj.model_dump(by_alias=True))
         body: dict = {"sub_job_configs": [sj.to_wire() for sj in sub_jobs]}
         if job_id is not None:
@@ -4325,7 +4304,7 @@ class CortexTrainingClient:
         """Create a job from a raw request body, for tooling that already has the JSON payload.
 
         `create_job` is the typed path for Python callers. The same sub-job rules apply: at most
-        one `training` sub-job, and no `log_probability` sub-jobs. An invalid `peft_config` or a
+        one `training` sub-job. An invalid `peft_config` or a
         ZeRO stage 3 `ds_config` in the body raises `ValueError` before the request is sent, and a
         valid `peft_config` is rewritten into a standard form. The rest of the body, including
         `optimizer`, is sent as given.
@@ -4339,8 +4318,7 @@ class CortexTrainingClient:
 
         Raises:
             ValueError: If `body` isn't a dictionary with a non-empty `sub_job_configs` list, a sub-job
-                config isn't valid, or the job has more than one `training` sub-job or any
-                `log_probability` sub-job.
+                config isn't valid, or the job has more than one `training` sub-job.
         """
         if not isinstance(body, dict):
             raise ValueError("create_job_from_body requires a JSON object")
@@ -4348,13 +4326,10 @@ class CortexTrainingClient:
         if not isinstance(sub_job_configs, list) or not sub_job_configs:
             raise ValueError("create_job_from_body requires a non-empty sub_job_configs list")
         training_sub_jobs = 0
-        for index, cfg in enumerate(sub_job_configs):
+        for cfg in sub_job_configs:
             if not isinstance(cfg, dict):
                 continue
             job_type = cfg.get("job_type")
-            _reject_log_probability_sub_job(
-                job_type, location=f"sub_job_configs[{index}].job_type"
-            )
             if str(job_type or "").strip().lower() == JobType.TRAINING.value:
                 training_sub_jobs += 1
                 if training_sub_jobs > 1:
@@ -8409,9 +8384,8 @@ class CortexTrainingClient:
         risks rejecting a prompt the chosen zone would have accepted, so ``None``
         (validation skipped) is returned instead and the server decides.
 
-        Only ``job_type == "sampling"`` sub-jobs are considered. ``log_prob``
-        sub-jobs also carry an ``inference_config``, and its window has no bearing
-        on where a generate request runs.
+        Only ``job_type == "sampling"`` sub-jobs are considered. Other sub-jobs, such
+        as the ``log_probability`` sub-jobs of older jobs, are skipped.
         """
         cache_key = (job_id, sub_job_id)
         if cache_key in self._sampling_max_seq_len:

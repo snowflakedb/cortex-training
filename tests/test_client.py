@@ -80,18 +80,6 @@ SubJobConfig = nc.SubJobConfig
 CortexTrainingClient = nc.CortexTrainingClient
 Hardware = nc.Hardware
 
-# Spellings a caller could plausibly pass for the unsupported log-probability
-# type: the enum, loose casing, the fully-qualified enum name, the short alias,
-# and surrounding whitespace.
-LOG_PROBABILITY_JOB_TYPES = [
-    JobType.LOG_PROBABILITY,
-    "LOG_PROBABILITY",
-    "JOB_TYPE_LOG_PROBABILITY",
-    "log_prob",
-    " log_probability ",
-]
-
-
 def _wire_load(data: bytes):
     from cortex_training import wire
 
@@ -152,7 +140,6 @@ class TestJobType:
     def test_string_values(self):
         assert JobType.TRAINING.value == "training"
         assert JobType.SAMPLING.value == "sampling"
-        assert JobType.LOG_PROBABILITY.value == "log_probability"
 
     def test_enum_is_str_subclass(self):
         # JSON serialization treats it as the literal string.
@@ -521,19 +508,6 @@ class TestSubJobConfigFactories:
         )
         assert sub.source_checkpoint_info == source
 
-    @pytest.mark.parametrize("job_type", LOG_PROBABILITY_JOB_TYPES)
-    def test_sampling_job_factory_rejects_log_probability(self, job_type):
-        with pytest.raises(
-            ValueError,
-            match=r"sampling_job\(\)\.job_type: log_probability sub-jobs are not currently supported",
-        ):
-            SubJobConfig.sampling_job(
-                model_name="gpt2",
-                max_seq_len=128,
-                n_gpus=1,
-                job_type=job_type,
-            )
-
     def test_sampling_job_factory_rejects_training_type(self):
         with pytest.raises(ValueError, match="only accepts SAMPLING, got"):
             SubJobConfig.sampling_job(
@@ -577,13 +551,6 @@ class TestSubJobConfigValidate:
             sampling=_ok_inference(),
         ).validate()
 
-    def test_ok_log_probability_uses_sampling_block(self):
-        SubJobConfig(
-            job_type=JobType.LOG_PROBABILITY,
-            model_name="gpt2",
-            sampling=_ok_inference(),
-        ).validate()
-
     def test_rejects_empty_model_name(self):
         with pytest.raises(ValidationError, match="model_name"):
             SubJobConfig(
@@ -599,13 +566,6 @@ class TestSubJobConfigValidate:
     def test_sampling_without_sampling_block(self):
         with pytest.raises(ValidationError, match="sampling sub-job requires"):
             SubJobConfig(job_type=JobType.SAMPLING, model_name="gpt2")
-
-    def test_log_probability_without_sampling_block(self):
-        with pytest.raises(ValidationError, match="log_probability sub-job requires"):
-            SubJobConfig(
-                job_type=JobType.LOG_PROBABILITY,
-                model_name="gpt2",
-            )
 
     def test_mutually_exclusive(self):
         with pytest.raises(ValidationError, match="mutually exclusive"):
@@ -672,19 +632,6 @@ class TestSubJobConfigToWire:
         assert wire["dtype"] == "bf16"
         assert wire["seed"] == 42
         assert wire["source_checkpoint_info"] == {"checkpoint_id": "cp_1", "source_job_id": "job-a"}
-
-    def test_sampling_block_used_for_log_probability(self):
-        # Constructed directly: the factory rejects log-probability, but the
-        # schema type still serializes.
-        sub = SubJobConfig(
-            job_type=JobType.LOG_PROBABILITY,
-            model_name="gpt2",
-            sampling=InferenceConfig(max_seq_len=128, n_gpus=1),
-        )
-        wire = sub.to_wire()
-        assert wire["job_type"] == "log_probability"
-        assert wire["inference_config"] == {"max_seq_len": 128, "n_gpus": 1}
-        assert "training_config" not in wire
 
     def test_sampling_with_source_checkpoint(self):
         sub = SubJobConfig.sampling_job(
@@ -2047,53 +1994,6 @@ class TestCreateJob:
             c.create_job(sub_jobs=[training, training])
         c._session.post.assert_not_called()
 
-    def test_rejects_log_probability_sub_job_before_post(self):
-        c = _make_client()
-        training = SubJobConfig.training_job(
-            model_name="gpt2",
-            optimizer={"type": "adamw"},
-            max_seq_len=128,
-            train_batch_size=1,
-            n_gpus=2,
-        )
-        log_prob = SubJobConfig(
-            job_type=JobType.LOG_PROBABILITY,
-            model_name="gpt2",
-            sampling=_ok_inference(),
-        )
-        with pytest.raises(
-            ValueError,
-            match=r"sub_jobs\[1\]\.job_type: log_probability sub-jobs are not currently supported",
-        ):
-            c.create_job(sub_jobs=[training, log_prob])
-        c._session.post.assert_not_called()
-
-    @pytest.mark.parametrize("job_type", LOG_PROBABILITY_JOB_TYPES)
-    def test_create_job_from_body_rejects_log_probability_before_post(self, job_type):
-        c = _make_client()
-        body = {
-            "sub_job_configs": [
-                {
-                    "job_type": "sampling",
-                    "model_name": "gpt2",
-                    "inference_config": {"max_seq_len": 128, "n_gpus": 1},
-                },
-                {
-                    "job_type": job_type,
-                    "model_name": "gpt2",
-                    "inference_config": {"max_seq_len": 128, "n_gpus": 1},
-                },
-            ],
-        }
-        with pytest.raises(
-            ValueError,
-            match=r"sub_job_configs\[1\]\.job_type: log_probability sub-jobs are not currently supported",
-        ):
-            c.create_job_from_body(body)
-        c._session.post.assert_not_called()
-
-    # Only the two documented aliases are rejected; anything else is left to the
-    # server so a newly added schema value is not blocked client-side.
     @pytest.mark.parametrize("job_type", ["log-probability", "logprob", "sampling"])
     def test_create_job_from_body_allows_other_job_types(self, job_type):
         c = _make_client(post_json={"job_id": "srv-1"})
@@ -3520,7 +3420,6 @@ _CAPACITY_BREAKDOWN_BODY = {
             "groups": [
                 {"job_type": "TRAINING", "in_use_gpus": 28, "pending_gpus": 16, "sub_job_count": 5},
                 {"job_type": "SAMPLING", "in_use_gpus": 16, "pending_gpus": 0, "sub_job_count": 2},
-                {"job_type": "LOG_PROBABILITY", "in_use_gpus": 0, "pending_gpus": 0, "sub_job_count": 1},
             ],
         },
         "by_submitted_by": {
@@ -3633,6 +3532,24 @@ class TestCapacityBreakdown:
             c.get_capacity_breakdown(hardware="A10")
         c._session.get.assert_not_called()
 
+    def test_a_log_probability_row_from_an_older_service_follows_the_known_types(self):
+        body = {
+            **_CAPACITY_BREAKDOWN_BODY,
+            "breakdown": {
+                **_CAPACITY_BREAKDOWN_BODY["breakdown"],
+                "by_job_type": {
+                    "status": "OK",
+                    "groups": [
+                        {"job_type": "TRAINING", "in_use_gpus": 8, "pending_gpus": 0, "sub_job_count": 1},
+                        {"job_type": "LOG_PROBABILITY", "in_use_gpus": 0, "pending_gpus": 0, "sub_job_count": 1},
+                    ],
+                },
+            },
+        }
+        cap = _make_client(get_json=body).get_capacity_breakdown()
+        assert [g["job_type"] for g in cap["breakdown"]["by_job_type"]["groups"]] == [
+            "TRAINING", "SAMPLING", "LOG_PROBABILITY"]
+
     def test_ok_breakdown_is_normalized(self):
         c = _make_client(get_json=_CAPACITY_BREAKDOWN_BODY)
         cap = c.get_capacity_breakdown()
@@ -3647,7 +3564,6 @@ class TestCapacityBreakdown:
                     "groups": [
                         {"job_type": "TRAINING", "in_use_gpus": 28, "pending_gpus": 16, "sub_job_count": 5},
                         {"job_type": "SAMPLING", "in_use_gpus": 16, "pending_gpus": 0, "sub_job_count": 2},
-                        {"job_type": "LOG_PROBABILITY", "in_use_gpus": 0, "pending_gpus": 0, "sub_job_count": 1},
                     ],
                 },
                 "by_submitted_by": {
@@ -3694,7 +3610,6 @@ class TestCapacityBreakdown:
                 "groups": [
                     {"job_type": "TRAINING", "in_use_gpus": 0, "pending_gpus": 16, "sub_job_count": 2},
                     {"job_type": "SAMPLING", "in_use_gpus": 8, "pending_gpus": 0, "sub_job_count": 1},
-                    {"job_type": "LOG_PROBABILITY", "in_use_gpus": 0, "pending_gpus": 0, "sub_job_count": 0},
                     {"job_type": "UNKNOWN", "in_use_gpus": 4, "pending_gpus": 0, "sub_job_count": 1},
                 ],
             },
@@ -4876,7 +4791,7 @@ class TestDataPlane:
     # ─── per-sub-job max_seq_len ─────────────────────────────────────────
 
     def test_max_seq_len_ignores_log_prob_sub_job(self):
-        # A log_prob sub-job also carries an inference_config, but its window says
+        # A log_prob sub-job (only on older jobs) also carries an inference_config, but its window says
         # nothing about where a generate runs. With only log_prob present there is
         # no sampling window to check, so validation is skipped rather than applied
         # to the wrong sub-job — an 8-token prompt must not be rejected against 4.
