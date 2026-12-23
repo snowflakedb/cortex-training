@@ -193,6 +193,43 @@ def _env(environ: Mapping[str, str], name: str) -> str | None:
     return value.strip() or None
 
 
+def choose_profile(connection: str | None = None) -> tuple[str | None, str | None, Mapping[str, Mapping[str, Any]]]:
+    """The profile ``resolve`` uses, where it came from, and every profile; (None, None, profiles) with none.
+
+    ``connection``, then the profile saved in config.json, then the Snowflake
+    default profile. Reads only local files. Raises PickerError for a profile
+    that doesn't exist, and for a default profile that doesn't exist while
+    others do.
+    """
+    settings, settings_path = load_config()
+    default_name, default_source, profiles = snowflake_profiles()
+
+    def known() -> str:
+        return ", ".join(sorted(profiles)) or "none"
+
+    if connection is not None and connection.strip():
+        profile, source = connection.strip(), "passed in"
+    elif "profile" in settings:
+        profile, source = settings["profile"].strip(), f"saved in {settings_path}"
+    elif default_name in profiles:
+        profile, source = default_name, "the Snowflake default profile"
+    elif profiles:
+        # The Connector would fail here too, so say what is actually wrong
+        # rather than falling through to the CI variables.
+        raise PickerError(
+            f"Snowflake default profile {default_name!r} ({default_source}) does not exist; "
+            f"known profiles: {known()}. {_PICK_ANOTHER}"
+        )
+    else:
+        return None, None, profiles
+    if profile not in profiles:
+        raise PickerError(
+            f"Snowflake connection profile {profile!r} ({source}) does not exist; "
+            f"known profiles: {known()}. {_PICK_ANOTHER}"
+        )
+    return profile, source, profiles
+
+
 def resolve(
     *,
     connection: str | None = None,
@@ -202,35 +239,11 @@ def resolve(
 ) -> Resolution:
     """Pick the profile (or CI credentials), database, and schema."""
     environ = os.environ if environ is None else environ
-    settings, settings_path = load_config()
-    default_name, default_source, profiles = snowflake_profiles()
+    profile, source, profiles = choose_profile(connection)
     env_host, env_pat = _env(environ, HOST_ENV), _env(environ, PAT_ENV)
-
-    def known() -> str:
-        return ", ".join(sorted(profiles)) or "none"
-
-    profile: str | None = None
-    sources: dict[str, str] = {}
-    if connection is not None and connection.strip():
-        profile, sources["profile"] = connection.strip(), "passed in"
-    elif "profile" in settings:
-        profile, sources["profile"] = settings["profile"].strip(), f"saved in {settings_path}"
-    elif default_name in profiles:
-        profile, sources["profile"] = default_name, "the Snowflake default profile"
-    elif profiles:
-        # The Connector would fail here too, so say what is actually wrong
-        # rather than falling through to the CI variables.
-        raise PickerError(
-            f"Snowflake default profile {default_name!r} ({default_source}) does not exist; "
-            f"known profiles: {known()}. {_PICK_ANOTHER}"
-        )
+    sources: dict[str, str] = {"profile": source} if source is not None else {}
 
     if profile is not None:
-        if profile not in profiles:
-            raise PickerError(
-                f"Snowflake connection profile {profile!r} ({sources['profile']}) does not exist; "
-                f"known profiles: {known()}. {_PICK_ANOTHER}"
-            )
         if env_host or env_pat:
             logger.warning(
                 "%s/%s are set but ignored: profile %s is used. They apply only when no "

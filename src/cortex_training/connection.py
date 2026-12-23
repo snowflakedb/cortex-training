@@ -183,6 +183,60 @@ def _resolved_args(
     return args
 
 
+@dataclass(frozen=True)
+class _ClientChoice:
+    """What the client would connect with, decided as :func:`resolve_connection` decides, without signing in."""
+
+    # The Snowflake connection profile; None when the client uses no profile: an old
+    # JSON config (CORTEX_TRAINING_CONFIG, config=, login.json), the CI variables or
+    # --host/--pat, a base_url, or nothing set up at all.
+    profile: str | None
+    # For a PAT connection with no profile: where to call and the token (secret: never log it).
+    host: str | None = None
+    pat: str | None = field(default=None, repr=False)
+    database: str | None = None
+    schema: str | None = None
+    base_url: str | None = None
+    source: str = ""
+
+
+def _client_choice(
+    connection: str | None = None,
+    *,
+    database: str | None = None,
+    schema: str | None = None,
+) -> _ClientChoice:
+    """The profile (or PAT) the client would use for ``connection``, by the client's own rules.
+
+    The same resolution as :func:`resolve_connection`: ``connection``, else
+    ``CORTEX_TRAINING_CONNECTION`` (deprecated, with its warning), an old JSON
+    config, complete direct credentials, ``login.json``, then the profile
+    ``cortex-training login`` saved and the Snowflake default profile. Reads
+    only local files; nothing signs in. Logs the same deprecation warnings.
+    """
+    from cortex_training import _picker
+
+    overrides = {key: value for key, value in (("database", database), ("schema", schema)) if value}
+    args = _resolved_args(
+        None, connection, default_database=_picker.DEFAULT_DATABASE, strict_config=False, overrides=overrides
+    )
+    for note in args._deprecations:
+        logger.warning("%s", note)
+    if args.base_url:
+        return _ClientChoice(profile=None, base_url=args.base_url, source=_source_label(args))
+    if args.use_connection_profile:
+        # The picker's choice, but None (not an error) when no profile exists.
+        return _ClientChoice(profile=_picker.choose_profile(args.connection)[0])
+    return _ClientChoice(
+        profile=None,
+        host=args.host,
+        pat=args.pat,
+        database=args.database,
+        schema=args.schema or "PUBLIC",
+        source=_source_label(args),
+    )
+
+
 def profile_pat(profile: str) -> str | None:
     """The programmatic access token ``profile`` signs in with, or None if it signs in another way.
 
