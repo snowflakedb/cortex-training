@@ -1,0 +1,210 @@
+# Copyright 2025 Snowflake Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+"""pi0.5 LIBERO fine-tuning on Cortex Training, with openpi's ``pi05_libero`` settings.
+
+Each step sends one batch of frames (camera images, prompt tokens with the state, and the action
+chunk that follows each frame) to the training job, which runs the ``pi05_flow`` loss, and
+then steps the optimizer at openpi's learning rate for that step. The client owns the data
+order and the schedule; the job holds the weights. The run saves a weights-only checkpoint.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+import chz
+from recipes.logging import setup_logging
+from recipes.sft_quickstart.pi05_libero.task import DEFAULT_IMAGE_DTYPE
+from recipes.sft_quickstart.pi05_libero.task import DEFAULT_TOKENIZER
+from recipes.sft_quickstart.pi05_libero.task import LIBERO_CAMERAS
+from recipes.sft_quickstart.pi05_libero.task import LeRobotDataset
+from recipes.sft_quickstart.pi05_libero.task import Pi05Batcher
+from recipes.sft_quickstart.pi05_libero.task import Pi05Flow
+from recipes.sft_quickstart.pi05_libero.task import frame_order
+from recipes.sft_quickstart.pi05_libero.task import load_tokenizer
+from recipes.sft_quickstart.pi05_libero.task import openpi_learning_rate
+from recipes.utils import build_job
+from recipes.utils import forward_backward_step
+from recipes.utils import make_client
+from recipes.utils import running_job
+from recipes.utils import save_example_checkpoints
+
+logger = logging.getLogger(__name__)
+logging.getLogger("httpx").setLevel(logging.WARN)
+logging.getLogger("urllib3").setLevel(logging.WARN)
+
+EXAMPLE_DIR = Path(__file__).resolve().parent
+
+
+@chz.chz
+class Config:
+    # A local copy of HuggingFaceVLA/libero (images in the parquet files) or lerobot/libero (videos).
+    data: str | None = None
+    # Where the parquet images' memory-mapped Arrow copy goes; None is the Hugging Face cache.
+    cache_dir: str | None = None
+    # Legacy JSON connection file. Omit it to use `connection` or the default profile.
+    config: str | None = None
+    # Snowflake connection profile name (connections.toml). Use config or connection, not both.
+    connection: str | None = None
+    job_id: str | None = None
+
+    # The job comes from model-catalog/models/ and overrides.json; job_config= replaces both with a file.
+    model: str = "lerobot/pi05_base"
+    context: str = "standard"
+    hardware: str = "h200"
+    lora: bool = False
+    job_config: str | None = None
+    # None keeps the job's value: openpi's batch of 256 and peak lr 5e-5.
+    lr: float | None = None
+    train_batch_size: int | None = None
+    max_seq_len: int | None = None
+
+    # openpi pi05_libero: 30,000 steps, a linear warmup over 10,000 steps from lr / 10,001, then a
+    # cosine "decay" to the same lr (a constant rate).
+    max_steps: int = 30000
+    warmup_steps: int = 10000
+    decay_steps: int = 1000000
+    decay_lr: float | None = None
+    # Supervised steps of the model's 50-step chunk: all of them, as LeRobot's pi0.5 trains. openpi's
+    # pi05_libero supervises 10 (its action_horizon); action_horizon=10 marks steps 10 to 49 as padding.
+    action_horizon: int = 50
+    # openpi keeps an EMA of the weights (0.999); the service has none, so a value is refused.
+    ema_decay: float | None = None
+
+    # The PaliGemma tokenizer; lerobot/pi05_base ships none.
+    tokenizer: str = DEFAULT_TOKENIZER
+    # The dataset feature of each of the three camera slots; an empty name is an empty slot.
+    cameras: str = ",".join(key or "" for key in LIBERO_CAMERAS)
+    max_text_tokens: int = 200
+    # bfloat16 halves the upload (images are most of it); float32 is the processor's own dtype.
+    image_dtype: str = DEFAULT_IMAGE_DTYPE
+    # "lerobot": bilinear resize with centred black bars, as pi0.5 was trained; "transformers": PI0ImageProcessor.
+    image_resize: str = "lerobot"
+    seed: int = 0
+    save_every: int = 0
+
+    debug_image_tag: str | None = None
+    log_path: str = "/tmp/cortex-training-recipes/pi05-libero"
+    wandb_project: str | None = None
+    wandb_name: str | None = None
+    sf_tracking: bool = False
+
+
+def job_body(config: Config) -> dict:
+    """The training job: the catalog file, overrides.json, then ``config``."""
+    return build_job(
+        "training",
+        model=config.model,
+        context=config.context,
+        hardware=config.hardware,
+        lora=config.lora,
+        job_config=config.job_config,
+        example_dir=EXAMPLE_DIR,
+        search_dirs=(EXAMPLE_DIR,),
+        lr=config.lr,
+        train_batch_size=config.train_batch_size,
+        max_seq_len=config.max_seq_len,
+        debug_image_tag=config.debug_image_tag,
+    )
+
+
+def training_sub_job(body: dict) -> dict:
+    for sub in body.get("sub_job_configs") or ():
+        if sub.get("job_type") == "training":
+            return sub
+    raise ValueError("job config has no training sub-job")
+
+
+def camera_slots(cameras: str) -> tuple[str | None, ...]:
+    """``cameras=``'s comma-separated feature names, None for each empty one."""
+    return tuple(name.strip() or None for name in cameras.split(","))
+
+
+def make_batcher(config: Config, *, max_seq_len: int) -> Pi05Batcher:
+    """The batcher over ``config.data``, checked against the job's ``max_seq_len``."""
+    if not config.data:
+        raise SystemExit("data= is required; see recipes/sft_quickstart/pi05_libero/README.md")
+    batcher = Pi05Batcher(
+        dataset=LeRobotDataset(config.data, cache_dir=config.cache_dir),
+        tokenizer=load_tokenizer(config.tokenizer),
+        cameras=camera_slots(config.cameras),
+        action_horizon=config.action_horizon,
+        max_text_tokens=config.max_text_tokens,
+        image_dtype=config.image_dtype,
+        image_resize=config.image_resize,
+    )
+    if batcher.seq_len > max_seq_len:
+        raise ValueError(f"the prompts take {batcher.seq_len} tokens, over the job's max_seq_len={max_seq_len}")
+    return batcher
+
+
+def train(config: Config) -> dict[str, Any]:
+    # setup_logging replaces these handlers once the job runs; until then this
+    # keeps the created job id in the log, so an interrupted start can be cancelled.
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if config.ema_decay is not None:
+        raise ValueError("ema_decay: the service keeps no moving average of the weights; omit it")
+    body = job_body(config)
+    training = training_sub_job(body)["training_config"]
+    batch_size = int(training["train_batch_size"])
+    n_gpus = int(training["n_gpus"])
+    if batch_size % n_gpus:
+        # Each data-parallel rank takes an equal share of the batch's rows.
+        raise ValueError(f"train_batch_size={batch_size} must be a multiple of the job's n_gpus={n_gpus}")
+    peak_lr = float(training["optimizer"]["lr"])
+    decay_lr = peak_lr if config.decay_lr is None else config.decay_lr
+    batcher = make_batcher(config, max_seq_len=int(training["max_seq_len"]))
+    order = frame_order(len(batcher.dataset), config.max_steps * batch_size, seed=config.seed)
+    logger.info(
+        "training %d steps of %d frames (%.1f passes over %d frames), peak lr %g",
+        config.max_steps,
+        batch_size,
+        len(order) / len(batcher.dataset),
+        len(batcher.dataset),
+        peak_lr,
+    )
+    step_loss = Pi05Flow(action_dim=int(batcher.dataset.action.shape[-1]))
+
+    client = make_client(config.config, config.connection)
+    with (
+        running_job(client, body, job_id=config.job_id) as job_id,
+        setup_logging(config, client=client, job_id=job_id) as ml_logger,
+    ):
+        for step in range(config.max_steps):
+            started = time.time()
+            lr = openpi_learning_rate(
+                step, peak_lr=peak_lr, warmup_steps=config.warmup_steps, decay_steps=config.decay_steps, decay_lr=decay_lr
+            )
+            kwargs = batcher.batch(order[step * batch_size : (step + 1) * batch_size].tolist())
+            loss_weight_sum = float((~kwargs["action_is_pad"]).sum())
+            fwd_bwd, step_result = forward_backward_step(
+                client,
+                job_id,
+                kwargs,
+                context=step_loss.context({}),
+                learning_rate=lr,
+                processing=step_loss.processing(),
+            )
+            metrics: dict[str, float] = dict(fwd_bwd.get("metrics") or {})
+            metrics.update(step_result.get("metrics") or {})
+            metrics.update(step_loss.metrics(fwd_bwd, loss_weight_sum))
+            metrics.update(lr=lr, progress=step / config.max_steps, time_step=time.time() - started)
+            ml_logger.log_metrics(metrics=metrics, step=step)
+            if config.save_every and (step + 1) % config.save_every == 0 and step + 1 < config.max_steps:
+                saved = save_example_checkpoints(client, job_id)
+                logger.info("saved step %d: checkpoint_id=%s", step + 1, saved["weights-only"].get("checkpoint_id"))
+        saved = save_example_checkpoints(client, job_id)
+        logger.info("saved the final weights: job_id=%s checkpoint_id=%s", job_id, saved["weights-only"].get("checkpoint_id"))
+    return {"job_id": job_id, "checkpoint_id": saved["weights-only"].get("checkpoint_id")}
+
+
+def main(config: Config) -> dict[str, Any]:
+    return train(config)
+
+
+if __name__ == "__main__":
+    chz.nested_entrypoint(main)

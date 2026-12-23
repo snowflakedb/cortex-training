@@ -1,0 +1,3 @@
+{
+  "_comment": "Job settings for pi0.5 LIBERO runs built from the catalog. Empty: the catalog file already carries openpi's pi05_libero batch, learning rate and optimizer, and the pi05 model provider. Skipped with job_config=. See recipes/README.md, \"How a recipe builds its job\", for how this file is merged."
+}
