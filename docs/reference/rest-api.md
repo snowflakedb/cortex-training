@@ -2950,7 +2950,9 @@ batch's keys, flat or in `context`, with `B` rows each:
 
 A `state` tensor is refused: pi0.5 reads the robot state from the prompt, as
 256-bin tokens. The result's `avg_loss` is the flow-matching loss over the
-supervised steps.
+supervised steps. The
+[pi0.5 LIBERO recipe](../../recipes/sft_quickstart/pi05_libero/README.md)
+builds these batches.
 
 ---
 

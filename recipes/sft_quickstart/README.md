@@ -10,6 +10,9 @@ bundled data. It runs on the shared loop in `runner.py`.
 [DARE-Bench agent SFT](dare/README.md) uses the same loop for multi-turn
 tool-calling traces, and [CaPtain robot-agent SFT](captain/README.md) for
 multimodal rows with many images each.
+[pi0.5 LIBERO](pi05_libero/README.md) fine-tunes a vision-language-action
+policy with its own loop: its batches are images, robot state and action
+chunks rather than token sequences.
 
 ## Run
 

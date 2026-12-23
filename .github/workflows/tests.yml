@@ -46,6 +46,35 @@ jobs:
       - name: Run tests
         run: python -m pytest tests/ -q
 
+  pi05-parity:
+    # The pi0.5 recipe's parity tests compare its batches with transformers'
+    # PI05Processor and LeRobot's own preprocessing, and skip when those are
+    # not installed. This job installs the versions the recipe was checked
+    # against, and CT_PI05_PARITY=1 turns a missing one into a failure.
+    name: pi05 parity (Python 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package and pinned parity dependencies
+        run: |
+          python -m pip install uv
+          python -m uv pip install --index-strategy unsafe-best-match \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            -e ".[dev]" \
+            transformers==5.25.0 'lerobot[av-dep]==0.7.1' torchvision \
+            chz pyarrow pandas pillow datasets
+
+      - name: Run the pi0.5 recipe tests
+        env:
+          CT_PI05_PARITY: "1"
+        run: python -m pytest tests/test_pi05_libero.py -q -rs
+
   lint-docstrings:
     name: lint (docstrings)
     runs-on: ubuntu-latest

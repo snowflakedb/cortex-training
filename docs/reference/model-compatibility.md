@@ -80,7 +80,9 @@ prompts with its own tokenizer.
 - **pi0.5 base (`lerobot/pi05_base`):** a vision-language-action policy, not a
   chat model: it trains on camera images, a prompt with the task and the robot
   state, and a 50-step action chunk with a flow-matching loss (`pi05_flow`), so no chat renderer applies and
-  the conversational examples don't run it. Its batch is in
+  the conversational examples don't run it. Use the
+  [pi0.5 LIBERO recipe](../../recipes/sft_quickstart/pi05_libero/README.md),
+  which builds those batches; the batch is in
   [section 8.7 of the REST API reference](rest-api.md#87-pi05-policy-training).
   Training only, on eight H200s with the `pi05`
   model provider and SDPA attention; there is no inference file, because
