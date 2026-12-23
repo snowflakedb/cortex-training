@@ -128,3 +128,24 @@ Each step logs `train_loss` (the step's flow-matching loss), `action_steps` (the
 action steps in the batch), `lr` and the optimizer's metrics, and the run ends with a
 weights-only checkpoint. Evaluating the policy in the LIBERO simulator happens outside the
 service: there is no sampling job for action models.
+
+## Loading the trained policy
+
+[`policy.py`](policy.py) loads a downloaded weights-only checkpoint (`uv pip install peft`
+too). A LoRA run's checkpoint holds the base at its root and the adapter under `default/`;
+a full-weight run's holds the trained weights.
+
+```python
+from recipes.sft_quickstart.pi05_libero.policy import load_full, load_policy, sample_actions
+
+model = load_policy("~/pi05_base", "checkpoint")  # LoRA: a local snapshot of the base, and the checkpoint (or its default/)
+model, report = load_full("checkpoint")  # full weights; a missing weight is refused
+actions = sample_actions(model, batch)  # [B, 50, 32], in the batch's normalized action space
+```
+
+`load_policy` places every adapter tensor by its name and refuses one that fits no LoRA
+weight of the model. `PeftModel.from_pretrained` is not used: at transformers 5.25.0 and
+peft 0.21.3 it renames the adapter with transformers' pi0 checkpoint conversion, which
+leaves the `action_in_proj` adapter unloaded with only a warning. `batch` is the recipe's
+batch (`Pi05Batcher.batch` or `rows.build_batch`); `sample_actions` runs the model's own
+`sample_actions` (10 denoising steps).
