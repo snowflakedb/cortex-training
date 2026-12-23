@@ -4917,31 +4917,6 @@ class CortexTrainingClient:
             model, _registry.sql_name_part(self.database), _registry.sql_name_part(self.schema)
         )
 
-    def _model_deployments_using(self, model: str, version: str | None) -> list[dict[str, Any]]:
-        """Named model deployments, in any schema, that use ``model`` (and ``version``, if given).
-
-        Snowflake looks the deployments up by the model's ID, so a model of the
-        same name elsewhere doesn't match. Failed or ended ones are included,
-        since they still block the drop. EVALUATION deployments keep no record,
-        so they are not found.
-
-        Returns:
-            The named deployment records that still reference the target.
-        """
-        statement = f"SHOW MODEL DEPLOYMENTS IN ACCOUNT FOR MODEL {model}"
-        if version is not None:
-            statement += f" VERSION {version}"
-        return [
-            {
-                "name": row.get("name"),
-                "status": row.get("status"),
-                "model": row.get("model"),
-                "version": row.get("version"),
-            }
-            for row in self._sql_rows(statement)
-            if str(row.get("status", "")).upper() not in _registry.ENDED_MODEL_DEPLOYMENT_STATUSES
-        ]
-
     def _require_cortex_training_model(self, model: str) -> None:
         """Refuse to go on unless ``model`` is a ``CORTEX_TRAINING`` model.
 
@@ -4969,16 +4944,15 @@ class CortexTrainingClient:
         Args:
             model: The model, as name, schema.name, or database.schema.name.
             version: The version to drop. Omit it to drop the whole model.
-            force: Skip the check for named deployments and send the drop.
-                Snowflake still refuses to drop a model a named deployment uses.
+            force: Has no effect, and is kept so existing calls still work.
+                Snowflake itself refuses the drop while a named deployment uses
+                the model or version.
 
         Returns:
-            A dictionary with model, version, deployments, and dropped. When a
-            named deployment still references the target and force is false,
-            dropped is false and warning explains how to proceed. Failed and
-            ended deployment records also block the drop. When Snowflake refuses
-            the drop because a named deployment still uses the target (error
-            402156), dropped is false and warning says so too.
+            A dictionary with model, version, and dropped. When Snowflake refuses
+            the drop because a named model deployment still uses the target
+            (error 402156), dropped is false and warning explains how to proceed.
+            EVALUATION deployments don't block the drop.
 
         Raises:
             ValueError: If the model doesn't exist or is not a Cortex Training
@@ -4996,21 +4970,7 @@ class CortexTrainingClient:
         if version is not None:
             version = _registry.require_version_name(version)
         self._require_cortex_training_model(model)
-        deployments = [] if force else self._model_deployments_using(model, version)
-        result: dict[str, Any] = {
-            _registry.OUT_MODEL: model,
-            _registry.OUT_VERSION: version,
-            _registry.OUT_DEPLOYMENTS: deployments,
-        }
-        in_use_warning = (
-            "model deployments still serve this model. Snowflake refuses to drop a model or "
-            "version that a named model deployment uses: drop those deployments first "
-            "(cortex-training model-deployment drop)."
-        )
-        if deployments:
-            result[_registry.OUT_DROPPED] = False
-            result[_registry.OUT_WARNING] = in_use_warning
-            return result
+        result: dict[str, Any] = {_registry.OUT_MODEL: model, _registry.OUT_VERSION: version}
         statement = (
             f"DROP MODEL {model}" if version is None else f"ALTER MODEL {model} DROP VERSION {version}"
         )
@@ -5021,7 +4981,11 @@ class CortexTrainingClient:
             if _sql_error_code(exc) != _registry.MODEL_DEPLOYMENT_IN_USE_ERROR_CODE:
                 raise
             result[_registry.OUT_DROPPED] = False
-            result[_registry.OUT_WARNING] = in_use_warning
+            result[_registry.OUT_WARNING] = (
+                "a named model deployment still uses this model or version, so Snowflake "
+                "refused to drop it: drop those deployments first (cortex-training "
+                "model-deployment drop)."
+            )
             return result
         result[_registry.OUT_DROPPED] = True
         return result

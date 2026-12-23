@@ -1397,14 +1397,12 @@ filter the rows. A version whose spec is missing or can't be read has empty
 
 `drop MODEL` drops a model and `drop MODEL/VERSION` one version. It drops only
 Cortex Training models (type `CORTEX_TRAINING`); another type of model is
-refused. If a named model deployment in any schema still serves it, nothing is
-dropped and `drop` exits `1`, listing those deployments: Snowflake refuses to
-drop a model or version that a named deployment uses, so drop the deployment
-first. `--force` skips this check and sends the drop anyway. When Snowflake
-refuses the drop (error `402156`), `drop` prints `dropped: false` with a
-warning and exits `1`. EVALUATION
-deployments keep no record of the version they serve, so they are not
-checked. This is intended: an evaluation deployment is short-lived and loads
+refused. Snowflake refuses to drop a model or version that a named model
+deployment in any schema uses (error `402156`); `drop` then prints
+`dropped: false` with a warning and exits `1`, so drop the deployment first.
+`--force` is still accepted but has no effect. EVALUATION
+deployments keep no record of the version they serve, so they don't block
+the drop. This is intended: an evaluation deployment is short-lived and loads
 its weights when it starts. After the version is dropped, a new deployment of
 it is refused. Snowflake also refuses to drop a model's only version or its default
 version; drop the whole model, or set another default, instead.

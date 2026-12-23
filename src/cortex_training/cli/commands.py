@@ -540,12 +540,11 @@ def _add_model_parsers(subparsers) -> None:
         help="Drop a registered model, or one version with MODEL/VERSION.",
         description=(
             "Drop a registered Cortex Training model, or one of its versions "
-            "(MODEL/VERSION). Other types of models are not dropped. If named "
-            "model deployments still serve it, in any schema, nothing is dropped "
-            "and they are listed. Snowflake also refuses the drop while a named "
-            "deployment uses it; the command then reports that nothing was "
-            "dropped. EVALUATION deployments are not checked; they keep no record "
-            "of the version they serve."
+            "(MODEL/VERSION). Other types of models are not dropped. Snowflake "
+            "refuses the drop while a named model deployment, in any schema, uses "
+            "it; the command then reports that nothing was dropped. EVALUATION "
+            "deployments don't block the drop; they keep no record of the version "
+            "they serve."
         ),
     )
     _add_model_common_args(drop)
@@ -553,7 +552,7 @@ def _add_model_parsers(subparsers) -> None:
     drop.add_argument(
         "--force",
         action="store_true",
-        help="Skip the deployment check and send the drop (Snowflake still refuses it while a named deployment uses the model).",
+        help="No longer needed, and has no effect: Snowflake itself refuses the drop while a named deployment uses the model.",
     )
 
 
