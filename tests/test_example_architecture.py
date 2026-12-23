@@ -687,6 +687,91 @@ def test_running_jobs_reports_the_logged_cause_and_cancels_what_it_created():
     assert client.events[-2:] == ["cancel job-2", "cancel job-1"]
 
 
+class _InterruptedWaitClient(_FakeJobClient):
+    def wait_for_job(self, job_id: str) -> None:
+        self.events.append("wait")
+        raise KeyboardInterrupt
+
+
+class _FailedCancelClient(_FakeJobClient):
+    def cancel_job(self, job_id: str) -> None:
+        self.events.append("cancel")
+        raise OSError("cancel failed")
+
+
+def test_running_job_cancels_a_created_job_that_fails_to_start():
+    utils = _import_example("recipes.utils")
+    events: list[str] = []
+
+    with pytest.raises(RuntimeError, match="wait failed"):
+        with utils.running_job(_FakeJobClient(events, fail="wait"), {}):
+            pytest.fail("the block must not run when the job fails to start")
+
+    assert events == ["create", "wait", "cancel"]
+
+
+def test_running_job_cancels_a_created_job_interrupted_while_starting():
+    utils = _import_example("recipes.utils")
+    events: list[str] = []
+
+    with pytest.raises(KeyboardInterrupt):
+        with utils.running_job(_InterruptedWaitClient(events), {}):
+            pass
+
+    assert events == ["create", "wait", "cancel"]
+
+
+def test_running_job_cancels_a_created_job_when_the_block_raises():
+    utils = _import_example("recipes.utils")
+    events: list[str] = []
+
+    with pytest.raises(ValueError, match="step failed"):
+        with utils.running_job(_FakeJobClient(events), {}) as job_id:
+            assert job_id == "job-1"
+            raise ValueError("step failed")
+
+    assert events == ["create", "wait", "cancel"]
+
+
+def test_running_job_keeps_an_attached_job_that_fails_to_start():
+    utils = _import_example("recipes.utils")
+    events: list[str] = []
+
+    with pytest.raises(RuntimeError, match="wait failed"):
+        with utils.running_job(_FakeJobClient(events, fail="wait"), {}, job_id="attached-1"):
+            pass
+
+    assert events == ["wait"]
+
+
+def test_running_job_exits_normally_cancelling_only_what_it_created():
+    utils = _import_example("recipes.utils")
+    created: list[str] = []
+    attached: list[str] = []
+
+    with utils.running_job(_FakeJobClient(created), {}) as job_id:
+        assert job_id == "job-1"
+        assert created == ["create", "wait"]
+    with utils.running_job(_FakeJobClient(attached), {}, job_id="attached-1") as job_id:
+        assert job_id == "attached-1"
+
+    assert created == ["create", "wait", "cancel"]
+    assert attached == ["wait"]
+
+
+def test_running_job_logs_a_failed_cancel_and_keeps_the_original_error(caplog):
+    utils = _import_example("recipes.utils")
+    events: list[str] = []
+    client = _FailedCancelClient(events, fail="wait")
+
+    with pytest.raises(RuntimeError, match="wait failed"):
+        with utils.running_job(client, {}):
+            pass
+
+    assert events == ["create", "wait", "cancel"]
+    assert "failed to cancel job job-1" in caplog.text
+
+
 class _EmptyTask:
     name = "empty"
     evaluation_name = "none"
@@ -778,7 +863,7 @@ def test_the_record_router_replay_caps_are_the_fixed_defaults(tmp_path, monkeypa
     [
         (None, OSError("no tokenizer"), ["record"]),
         ("create", None, ["record", "create"]),
-        ("wait", None, ["record", "create", "wait"]),
+        ("wait", None, ["record", "create", "wait", "cancel"]),
     ],
 )
 def test_a_run_that_fails_before_its_job_runs_leaves_its_own_generated_body(
