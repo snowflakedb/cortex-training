@@ -248,9 +248,12 @@ class LeRobotDataset:
     the parquet files' image columns through a memory-mapped Arrow copy that ``datasets`` writes
     to ``cache_dir`` on first use (the Hugging Face cache by default), as LeRobot reads them, or
     from the videos.
+
+    ``episodes`` keeps only the frames of those episodes (by ``episode_index``), for data files that
+    several splits share; None keeps every frame.
     """
 
-    def __init__(self, root: str | Path, *, cache_dir: str | Path | None = None):
+    def __init__(self, root: str | Path, *, cache_dir: str | Path | None = None, episodes: Any = None):
         import pyarrow.parquet as pq
 
         self.root = Path(root).expanduser()
@@ -278,11 +281,21 @@ class LeRobotDataset:
         missing = [name for name in columns if name not in self.features]
         if missing:
             raise ValueError(f"{self.root} has no {missing} features")
-        tables = [pq.read_table(path, columns=columns) for path in self.files]
+        self.episodes = None if episodes is None else np.unique(np.asarray(list(episodes), dtype=np.int64))
+        if self.episodes is not None and not len(self.episodes):
+            raise ValueError("episodes names no episode")
+        # Row-group statistics skip the parts of shared data files that hold other episodes.
+        filters = None if self.episodes is None else [("episode_index", "in", self.episodes.tolist())]
+        tables = [pq.read_table(path, columns=columns, filters=filters) for path in self.files]
         frames = {name: np.concatenate([table.column(name).to_numpy(zero_copy_only=False) for table in tables]) for name in columns}
         order = np.argsort(frames["index"], kind="stable")
         if not np.array_equal(order, np.arange(len(order))):
             raise ValueError(f"{self.root}'s data files are not in frame order")
+        if self.episodes is not None:
+            missing = np.setdiff1d(self.episodes, frames["episode_index"])
+            if len(missing):
+                raise ValueError(f"{self.root} has no frames of {len(missing)} of the episodes asked for: {missing[:10].tolist()}")
+        self.index = frames["index"].astype(np.int64)
         self.episode_index = frames["episode_index"].astype(np.int64)
         self.timestamp = frames["timestamp"].astype(np.float64)
         self._timestamp_type = frames["timestamp"].dtype.type
@@ -335,6 +348,8 @@ class LeRobotDataset:
         raise ValueError(f"{self.root} has no image or video feature {key!r}")
 
     def _image_cell(self, row: int, key: str) -> Any:
+        if self.episodes is not None:
+            raise ValueError(f"{self.root}: image columns are read from whole data files; select episodes only with videos")
         if key not in self._images:
             import datasets
 
