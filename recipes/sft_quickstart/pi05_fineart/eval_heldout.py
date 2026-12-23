@@ -96,12 +96,15 @@ def start_frames(sampling_index: dict[str, np.ndarray], episodes: np.ndarray, st
 
 
 def spread(frames: np.ndarray, limit: int | None) -> np.ndarray:
-    """At most ``limit`` of ``frames``, evenly spaced from the first to the last."""
+    """At most ``limit`` of ``frames``: the middle one of each of ``limit`` equal parts.
+
+    One start frame is the middle of the episode's, not its first, where the robot is often still at rest.
+    """
+    if limit is not None and limit < 1:
+        raise ValueError(f"max_chunks_per_episode must be at least 1, got {limit}")
     if limit is None or len(frames) <= limit:
         return frames
-    if limit < 1:
-        raise ValueError(f"max_chunks_per_episode must be at least 1, got {limit}")
-    return frames[np.unique(np.linspace(0, len(frames) - 1, limit).round().astype(int))]
+    return frames[((np.arange(limit) + 0.5) * len(frames) / limit).astype(int)]
 
 
 def quantile_unnormalize(values: torch.Tensor, q01: torch.Tensor, q99: torch.Tensor) -> torch.Tensor:
