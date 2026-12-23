@@ -67,13 +67,13 @@ jobs:
           python -m uv pip install --index-strategy unsafe-best-match \
             --extra-index-url https://download.pytorch.org/whl/cpu \
             -e ".[dev]" \
-            transformers==5.25.0 'lerobot[av-dep]==0.7.1' torchvision \
+            transformers==5.25.0 peft==0.21.3 'lerobot[av-dep]==0.7.1' torchvision \
             chz pyarrow pandas pillow datasets
 
       - name: Run the pi0.5 recipe tests
         env:
           CT_PI05_PARITY: "1"
-        run: python -m pytest tests/test_pi05_libero.py -q -rs
+        run: python -m pytest tests/test_pi05_libero.py tests/test_pi05_policy.py -q -rs
 
   lint-docstrings:
     name: lint (docstrings)
