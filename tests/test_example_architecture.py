@@ -29,6 +29,7 @@ EXAMPLE_FOLDERS = (
     "sft_quickstart/dare",
     "sft_quickstart/captain",
     "rl_quickstart/math_grpo",
+    "rl_quickstart/paint_with_code",
     "rl_quickstart/geometry_grpo",
     "inference",
     "model_deployment",
