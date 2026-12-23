@@ -1402,8 +1402,9 @@ deployment in any schema uses (error `402156`); `drop` then prints
 `dropped: false` with a warning and exits `1`, so drop the deployment first.
 `--force` is still accepted but has no effect. EVALUATION
 deployments keep no record of the version they serve, so they don't block
-the drop. This is intended: an evaluation deployment is short-lived and loads
-its weights when it starts. After the version is dropped, a new deployment of
+the drop. An evaluation deployment loads its weights when it starts and keeps
+running until it's dropped, even after its version is dropped, so drop it
+yourself. After the version is dropped, a new deployment of
 it is refused. Snowflake also refuses to drop a model's only version or its default
 version; drop the whole model, or set another default, instead.
 
