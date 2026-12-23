@@ -9,7 +9,8 @@ episode's row groups) and written to a local data file of the same name holding 
 far. Each episode has its own video file per camera; only the cameras the recipe reads are fetched.
 
 The plan (every file and its bytes) is computed before anything is written, and a plan over ``max_bytes`` is
-refused. ``dry_run=true`` prints the plan and stops. A finished fetch appends what it wrote to the copy's
+refused (the range reads can transfer up to a read-ahead block more per data file than the plan counts).
+``dry_run=true`` logs the plan and stops. A finished fetch appends what it wrote to the copy's
 ``MANIFEST.md``.
 
     python -m recipes.sft_quickstart.pi05_fineart.fetch root=~/data/fineart split=heldout limit=20 \\

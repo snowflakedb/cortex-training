@@ -654,8 +654,12 @@ def test_start_frames_are_every_50th_frame_of_the_idle_free_segments():
 
     starts = eval_heldout.start_frames(index, np.array([3, 5]))
     assert {episode: frames.tolist() for episode, frames in starts.items()} == {3: [100, 150, 200, 400], 5: []}
-    assert eval_heldout.spread(np.arange(10), 3).tolist() == [0, 4, 9]
+    # The middle of each third, and the middle frame alone (not the first, where the robot is often at rest).
+    assert eval_heldout.spread(np.arange(10), 3).tolist() == [1, 5, 8]
+    assert eval_heldout.spread(np.arange(10), 1).tolist() == [5]
     assert eval_heldout.spread(np.arange(2), 3).tolist() == [0, 1]
+    with pytest.raises(ValueError, match="at least 1"):
+        eval_heldout.spread(np.arange(2), 0)
 
 
 def test_the_scores_are_heldout_error_of_the_unnormalized_chunks(root):
