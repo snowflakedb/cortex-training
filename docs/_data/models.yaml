@@ -142,6 +142,10 @@ models:
       - inference-endpoint
       - math-grpo
     last_validated: 2026-12-02
+  - id: lerobot/pi05_base
+    training: true
+    inference: false
+    last_validated: null
   - id: thinkingmachines/Inkling-2-Small-MXFP8
     training: true
     inference: true

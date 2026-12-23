@@ -2297,6 +2297,10 @@ count, and top-k; see
 speculative-decoding draft against a frozen target. Its options and rules are in
 [section 8.6](#86-dflash2-draft-training-and-serving).
 
+`extra_training["model_provider"] = "pi05"` trains a pi0.5
+vision-language-action policy (`lerobot/pi05_base`). Its rules and batch are in
+[section 8.7](#87-pi05-policy-training).
+
 For LoRA training, set `extra_training["peft_config"]` to a PEFT
 `LoraConfig`-compatible object. It is validated and rewritten client-side, so it
 must specify `peft_type="Lora"` — exactly that spelling, not the `"LORA"` a
@@ -2558,7 +2562,8 @@ sent, the first in the order `activation_checkpointing`,
 `liger=false` is rejected when the same training config already applies Liger kernels.
 With `ep_size` above 1 the `fp32_parity` field is not compared: the key writes
 `prime_rl.fp32_parity`, and the key is compared with that entry. The shipped
-dense training configs send `model_provider` `huggingface`, and the Qwen3.5 and
+dense training configs other than pi0.5's (`pi05`, [section
+8.7](#87-pi05-policy-training)) send `model_provider` `huggingface`, and the Qwen3.5 and
 Qwen3.8 ones a `fused_lm_head_token_chunk_size` of 8192, so `liger: true`, or a
 `lm_head.token_chunk_size` other than 8192, is rejected as a conflict until you
 change or remove that field.
@@ -2834,7 +2839,8 @@ sub-job that serves it as the speculator ([section 8.3](#83-inferenceconfig)).
 #### Training a draft
 
 `extra_training["model_provider"]` accepts `huggingface`, `arctic` ([section
-8.2](#82-trainingconfig) explains its spelling), and `dflash2`. With `dflash2`,
+8.2](#82-trainingconfig) explains its spelling), `dflash2`, and `pi05` ([section
+8.7](#87-pi05-policy-training)). With `dflash2`,
 `model_name` is the frozen target, and the draft is configured by
 `extra_training["dflash2"]`.
 
@@ -2905,6 +2911,46 @@ The flag is rejected unless all of these hold:
   `external_stage_path`.
 - `speculative_config.model` is not set. A job names its draft either by `model`
   or by this flag, not both.
+
+### 8.7 pi05 policy training
+
+`extra_training["model_provider"] = "pi05"` trains a pi0.5
+vision-language-action policy: `lerobot/pi05_base` or a fine-tune of it. The
+policy takes camera images and a prompt with the task and the robot state, and
+learns a chunk of actions with a flow-matching loss. Nothing samples from it:
+a pi05 job has a training sub-job only, and the forward-only (log-prob)
+endpoint refuses it. LoRA goes in `peft_config` as for any provider.
+
+A `pi05` job is rejected when any of these hold:
+
+- `sp_size` or `ep_size` is greater than one. The provider supports data
+  parallelism only.
+- The attention implementation is not `sdpa` or `eager`. A job that sets none
+  gets `sdpa`, not the `flash_attention_3` default.
+- `fp32_parity`, `fp32_residual`, or `text_config_overrides` is set.
+
+Requests use `processing.loss_fn="pi05_flow"`, the only loss a `pi05` job
+trains; any other provider refuses `pi05_flow`. Its
+`processing.config.action_dim` is the number of real action columns, an
+integer from 1 to the width of `actions`: pi0.5's actions are 32 wide, and a
+LIBERO dataset's 7 columns are zero-padded to 32 with `action_dim` 7. The
+batch's keys, flat or in `context`, with `B` rows each:
+
+| Key | Shape | dtype |
+|---|---|---|
+| `input_ids` | `[B, L]` | integer: the prompt, `<image>` tokens for each present camera then the text, right-padded |
+| `attention_mask` | `[B, L]` | 0/1, its ones a non-empty prefix of each row |
+| `position_ids` | `[B, L]` | optional; when sent, 0, 1, 2, ... over each row's real tokens (positions over padding are not checked) |
+| `observation_images` | `[B, n_cam, 3, H, W]` | floating point, in [-1, 1] |
+| `observation_image_mask` | `[B, n_cam]` | `bool`, false for an empty camera slot |
+| `actions` | `[B, chunk, width]` | floating point, normalized |
+| `action_is_pad` | `[B, chunk]` | `bool`, true for a step that is not supervised |
+| `noise` | `[B, chunk, width]`, shaped like `actions` | optional, floating point; the model draws it when it is left out |
+| `timestep` | `[B]` | optional, floating point; the model draws it when it is left out |
+
+A `state` tensor is refused: pi0.5 reads the robot state from the prompt, as
+256-bin tokens. The result's `avg_loss` is the flow-matching loss over the
+supervised steps.
 
 ---
 
