@@ -4670,7 +4670,10 @@ database and schema are quoted in this SQL when they need it. `force` has no
 effect.
 The server refuses both while a named deployment in any schema uses the model
 or version (`402156`, "Model is being used by MODEL DEPLOYMENT"); the client
-then returns `dropped: false` with a `warning`. The server also refuses dropping a
+then returns `dropped: false` with a `warning`. In rare cases, such as an
+account setting changed while deployments exist, the server might not refuse
+the drop. The result has `model`, `version`, and `dropped`, plus `warning` when
+the drop is refused; it has no `deployments` key. The server also refuses dropping a
 model's only version (`092958`) or its default version (`092922`).
 A statement that the SQL API answers with 202 (still running) is read again
 until it ends, for up to `poll_timeout`, so an empty result always means a
