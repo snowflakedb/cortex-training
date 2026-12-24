@@ -87,13 +87,13 @@ defaults and additions:
 | `prompt=` | `task` | `task`, or `task+subtask` |
 | `cameras=` | `cam_high`, `cam_left_wrist`, `cam_right_wrist` | The dataset feature of each slot |
 | `lr=`, `train_batch_size=` | 2.5e-5, 64 | openpi's `pi05_aloha_pen_uncap` peak rate and batch |
-| `max_steps=` | 20,000 | Training steps |
+| `max_steps=` | 12,000 | Training steps (openpi's 20,000; see [Recipe](#recipe)) |
 | `warmup_steps=`, `decay_steps=`, `decay_lr=` | 1,000, 30,000, 2.5e-6 | openpi's default cosine schedule |
 
 ### Resume a cut run
 
 The run goes through the LIBERO recipe's loop, so a cut run restarts as described in
-[Resume a cut run](../pi05_libero/README.md#resume-a-cut-run). openpi's settings here are 20,000
+[Resume a cut run](../pi05_libero/README.md#resume-a-cut-run). The settings here are 12,000
 steps at batch 64; save resumable checkpoints, and restart in a new job from the last one:
 
 ```bash
@@ -115,10 +115,16 @@ From openpi's `pi05_aloha_pen_uncap` (`src/openpi/training/config.py`), a pi0.5 
 | Batch | 64 | 64 (`train_batch_size`) |
 | Learning rate | linear warmup from 2.5e-5 / 1,001 over 1,000 steps, cosine decay to 2.5e-6 at step 30,000 | The same, sent with each step |
 | Optimizer | AdamW, betas (0.9, 0.95), eps 1e-8, weight decay 1e-10, gradient norm clipped at 1 | The same (catalog file) |
-| Steps | 20,000 | 20,000 |
+| Steps | 20,000 | 12,000: every run here went unstable after about step 12,000 (below) |
 | Cameras | `cam_high`, `cam_left_wrist`, `cam_right_wrist` | The same |
 | Actions | deltas for the first 6 of each arm's 7 dimensions, the 7th absolute; ALOHA joint flips (`adapt_to_pi`) | Absolute actions, as LeRobot's pi0.5 trains; no flips |
 | EMA of the weights | 0.99 | None: the service keeps no moving average |
+| Master weights | JAX training state (not compared here) | fp32 (`fp32_masters` in [`overrides.json`](overrides.json)); bf16 compute |
+
+openpi trains 20,000 steps in JAX. Here every run went unstable after about step 12,000 (the median
+gradient norm up from about 0.086, spikes to 22, the loss from 0.025 to 0.035 and above), with bf16
+or fp32 master weights, at two learning rates and with clipping at 1.0 or 0.25, and every run was
+clean through step 12,000, so the recipe stops there on the same schedule. The cause is not identified.
 
 Every frame of the named episodes is a training sample, including the idle ones that
 `meta/sampling/sampling_index.npz` strips (3% of FineART's frames).

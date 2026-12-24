@@ -452,8 +452,8 @@ def test_overrides_json_sits_between_the_catalog_and_the_command_line(tmp_path):
 
 def test_every_example_ships_an_overrides_file_with_a_comment():
     # Every example ships an overrides.json carrying a human "_comment"; SFT,
-    # inference, pi0.5 LIBERO and pi0.5 FineART are comment-only (no real overrides), RL, distillation, DARE and
-    # CaPtain also carry their real settings.
+    # inference and pi0.5 LIBERO are comment-only (no real overrides), RL, distillation, DARE, CaPtain and
+    # pi0.5 FineART also carry their real settings.
     sft = SFT_OVERRIDES
     inference = EXAMPLES / "inference" / "overrides.json"
     distillation_overrides = EXAMPLES / "distillation" / "overrides.json"
@@ -471,7 +471,7 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
         dflash2_overrides,
     }
 
-    for path in (sft, inference, PI05_LIBERO_OVERRIDES, PI05_FINEART_OVERRIDES):
+    for path in (sft, inference, PI05_LIBERO_OVERRIDES):
         data = json.loads(path.read_text())
         assert set(data) == {"_comment"} and isinstance(data["_comment"], str) and data["_comment"]
 
@@ -482,6 +482,7 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
         CAPTAIN_OVERRIDES,
         GEOMETRY_OVERRIDES,
         dflash2_overrides,
+        PI05_FINEART_OVERRIDES,
     ):
         assert isinstance(json.loads(path.read_text()).get("_comment"), str)
 
@@ -490,6 +491,8 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
     assert dare["sub_job_configs"] == [
         {"job_type": "training", "training_config": {"n_gpus": 8, "ds_config": ds_batch_fields}}
     ]
+    fineart = json.loads(PI05_FINEART_OVERRIDES.read_text())
+    assert fineart["sub_job_configs"] == [{"job_type": "training", "training_config": {"fp32_masters": True}}]
     geometry = json.loads(GEOMETRY_OVERRIDES.read_text())
     assert geometry["sub_job_configs"] == [
         {"job_type": "training", "training_config": {"mb_spec": {"max_tokens_per_mb": 32768}}}
