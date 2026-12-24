@@ -392,6 +392,48 @@ class TestTrainingConfigOptimizer:
                 peft_config={"peft_type": "LORA", "target_modules": ["q_proj"]},
             )
 
+    def test_peft_config_share_expert_lora_factors(self):
+        tc = TrainingConfig(
+            optimizer={"lr": 1e-5},
+            max_seq_len=128,
+            train_batch_size=1,
+            n_gpus=2,
+            peft_config={
+                "peft_type": "Lora",
+                "r": 16,
+                "target_parameters": ["experts.w1", "experts.w2", "experts.w3"],
+                "share_expert_lora_factors": True,
+            },
+        )
+        assert tc.to_wire()["peft_config"]["share_expert_lora_factors"] is True
+
+        tc_false = TrainingConfig(
+            optimizer={"lr": 1e-5},
+            max_seq_len=128,
+            train_batch_size=1,
+            n_gpus=2,
+            peft_config={
+                "peft_type": "Lora",
+                "r": 16,
+                "target_parameters": ["experts.w1"],
+                "share_expert_lora_factors": False,
+            },
+        )
+        assert "share_expert_lora_factors" not in tc_false.to_wire()["peft_config"]
+
+        with pytest.raises(ValidationError, match="requires non-empty target_parameters"):
+            TrainingConfig(
+                optimizer={"lr": 1e-5},
+                max_seq_len=128,
+                train_batch_size=1,
+                n_gpus=2,
+                peft_config={
+                    "peft_type": "Lora",
+                    "target_modules": ["q_proj"],
+                    "share_expert_lora_factors": True,
+                },
+            )
+
 
 # ─── InferenceConfig ────────────────────────────────────────────────────
 
