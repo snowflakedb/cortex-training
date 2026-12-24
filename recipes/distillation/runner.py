@@ -30,6 +30,8 @@ from pathlib import Path
 from typing import Any
 from typing import Protocol
 
+from recipes.distillation.cross_tokenizer import CrossTokenizerTeacher
+from recipes.distillation.cross_tokenizer import check_byte_level
 from recipes.distillation.episodes import ChatFormat
 from recipes.distillation.episodes import agent_teacher_logprobs
 from recipes.distillation.episodes import episode_metrics
@@ -455,6 +457,62 @@ def teacher_overhead(
     return max(0, first) + max(0, per_turn) * max(0, max_turns - 1)
 
 
+# A sample of the agent turns this example writes, to check the student's tokenizer maps tokens to bytes exactly.
+CROSS_TOKENIZER_SAMPLE = (
+    "<tool_call>\n<function=wiki_search_pages>\n<parameter=query>\nAda Lovelace — Café 数学\n</parameter>\n"
+    "</function>\n</tool_call>The answer is 1843."
+)
+
+
+def _teacher_tokenizer(model: str, get_tokenizer: Any) -> Any:
+    """The teacher's tokenizer; a teacher outside the student's family may ship its tokenizer as code."""
+    try:
+        return get_tokenizer(model)
+    except ValueError:
+        from transformers import AutoTokenizer
+
+        return AutoTokenizer.from_pretrained(model, trust_remote_code=True)
+
+
+def _cross_tokenizer_scores(
+    client: Any,
+    teacher_job: str,
+    cross_teacher: CrossTokenizerTeacher,
+    task: Task,
+    episodes: Sequence[Any],
+    teacher_window: int,
+    config: Config,
+    metrics: dict[str, float],
+) -> list[list[float]]:
+    """Per episode, the teacher log probability of each agent token, from the teacher's own rendering.
+
+    An episode that cannot be rendered in the teacher's format, or does not fit its window,
+    trains on its own sampling log probabilities (a ratio of zero).
+    """
+    rendered = [cross_teacher.render(e, task.user_message(e.problem)) for e in episodes]
+    scored = [i for i, r in enumerate(rendered) if r is not None and len(r.ids) < teacher_window]
+    scores: list[list[float]] = []
+    if scored:
+        scores = score_with_teacher(
+            client,
+            teacher_job,
+            [rendered[i].ids[: rendered[i].prompt_len] for i in scored],
+            [rendered[i].ids[rendered[i].prompt_len :] for i in scored],
+            max_prompts_per_request=config.teacher_prompts_per_request,
+        )
+    by_episode = dict(zip(scored, scores))
+    teacher_lps = []
+    anchored = 0
+    for i, e in enumerate(episodes):
+        values, count = cross_teacher.agent_logprobs(e, rendered[i] if i in by_episode else None, by_episode.get(i))
+        teacher_lps.append(values)
+        anchored += count
+    metrics["teacher/anchored_fraction"] = anchored / max(1, sum(e.agent_tokens for e in episodes))
+    metrics["teacher/unrendered_episodes"] = float(sum(r is None for r in rendered))
+    metrics["teacher/too_long_episodes"] = float(sum(r is not None and len(r.ids) >= teacher_window for r in rendered))
+    return teacher_lps
+
+
 def _train(config: Config, task: Task) -> None:
     from tinker_cookbook.tokenizer_utils import get_tokenizer
 
@@ -505,12 +563,23 @@ def _train(config: Config, task: Task) -> None:
     if not student.check_tool_turn(task.tools):
         raise ValueError(f"{student_model}: appended tool turns do not match its chat template")
     teacher = None
+    cross_teacher = None
     if "teacher" in bodies:
         teacher_model = _sub_job(bodies["teacher"], "sampling")["model_name"]
-        teacher = ChatFormat(get_tokenizer(teacher_model))
-        check_shared_tokenizer(student.tok, teacher.tok)
-        if not teacher.check_tool_turn(task.tools):
-            raise ValueError(f"{teacher_model}: appended tool turns do not match its chat template")
+        teacher_tok = _teacher_tokenizer(teacher_model, get_tokenizer)
+        if teacher_tok.get_vocab() == student.tok.get_vocab():
+            teacher = ChatFormat(teacher_tok)
+            check_shared_tokenizer(student.tok, teacher.tok)
+            if not teacher.check_tool_turn(task.tools):
+                raise ValueError(f"{teacher_model}: appended tool turns do not match its chat template")
+        else:
+            check_byte_level(student.tok, CROSS_TOKENIZER_SAMPLE)
+            cross_teacher = CrossTokenizerTeacher(teacher_tok, student.tok, task.tools, student.stop_ids)
+            logger.info(
+                "teacher %s has its own tokenizer: each episode is scored in its chat format and its "
+                "scores are mapped onto the student's tokens",
+                teacher_model,
+            )
         logger.info(
             "teacher %s, teacher_tau=%s, teacher_clip=%s, teacher_clip_negative=%s",
             teacher_model,
@@ -518,6 +587,8 @@ def _train(config: Config, task: Task) -> None:
             config.teacher_clip,
             config.teacher_clip_negative,
         )
+    if cross_teacher is not None and "judge" not in bodies and config.judge_job_id is None:
+        raise ValueError("a teacher with its own tokenizer cannot judge in the student's format; set judge=")
     judge_body = bodies.get("judge") or bodies.get("teacher")
     if judge_body is not None:
         judge_fmt = ChatFormat(get_tokenizer(_sub_job(judge_body, "sampling")["model_name"]))
@@ -541,7 +612,7 @@ def _train(config: Config, task: Task) -> None:
         len(train_problems),
         len(problems.eval),
     )
-    teacher_window = _window(bodies["teacher"]) if teacher is not None else 0
+    teacher_window = _window(bodies["teacher"]) if "teacher" in bodies else 0
     if teacher is not None:
         required = max_seq_len + teacher_overhead(
             student, teacher, task, [*train_problems, *problems.eval], config.max_turns
@@ -588,7 +659,8 @@ def _train(config: Config, task: Task) -> None:
         def evaluate(step: int) -> dict[str, float]:
             start = time.time()
             agents = [("test", student_job, student)]
-            if step == 0 and teacher_job is not None and config.evaluate_teacher:
+            # A teacher with its own tokenizer does not play episodes in the student's format.
+            if step == 0 and teacher is not None and teacher_job is not None and config.evaluate_teacher:
                 agents.append(("teacher/test", teacher_job, teacher))
             metrics: dict[str, float] = {}
             for prefix, job, fmt in agents:
@@ -686,21 +758,26 @@ def _train(config: Config, task: Task) -> None:
             teacher_lps = None
             if teacher_job is not None:
                 score_start = time.time()
-                prompts, rests = teacher_scoring_inputs(episodes)
-                longest = max(len(p) + len(r) for p, r in zip(prompts, rests))
-                if longest >= teacher_window:
-                    raise RuntimeError(
-                        f"step {step}: a teacher sequence of {longest} tokens does not fit the "
-                        f"teacher's max_seq_len {teacher_window}"
+                if cross_teacher is not None:
+                    teacher_lps = _cross_tokenizer_scores(
+                        client, teacher_job, cross_teacher, task, episodes, teacher_window, config, metrics
                     )
-                scores = score_with_teacher(
-                    client,
-                    teacher_job,
-                    prompts,
-                    rests,
-                    max_prompts_per_request=config.teacher_prompts_per_request,
-                )
-                teacher_lps = agent_teacher_logprobs(episodes, scores)
+                else:
+                    prompts, rests = teacher_scoring_inputs(episodes)
+                    longest = max(len(p) + len(r) for p, r in zip(prompts, rests))
+                    if longest >= teacher_window:
+                        raise RuntimeError(
+                            f"step {step}: a teacher sequence of {longest} tokens does not fit the "
+                            f"teacher's max_seq_len {teacher_window}"
+                        )
+                    scores = score_with_teacher(
+                        client,
+                        teacher_job,
+                        prompts,
+                        rests,
+                        max_prompts_per_request=config.teacher_prompts_per_request,
+                    )
+                    teacher_lps = agent_teacher_logprobs(episodes, scores)
                 student_lps = [e.logprobs for e in episodes]
                 metrics.update(
                     {

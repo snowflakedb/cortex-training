@@ -138,6 +138,8 @@ class Episode:
     # Per format: (start, length) of each agent turn in ids[k].
     spans: list[list[tuple[int, int]]]
     logprobs: list[float] = dataclasses.field(default_factory=list)
+    # The tool results appended after each agent turn that called tools, in turn order.
+    tool_results: list[list[str]] = dataclasses.field(default_factory=list)
     turns: int = 0
     tool_calls: int = 0
     final: str = ""
@@ -218,6 +220,7 @@ def run_episodes(
                 e.end = "max_turns"
                 continue
             outputs = [call_tool(name, args) for name, args in calls]
+            e.tool_results.append(outputs)
             for k, f in enumerate(formats):
                 e.ids[k].extend(f.tool_turn(outputs))
     for e in episodes:
