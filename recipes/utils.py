@@ -976,7 +976,8 @@ def forward(
         rr_discard=rr_discard,
         router_replay_sampling_job_id=router_replay_sampling_job_id,
     )
-    request_id = client.forward(job_id, payload)["request_id"]
+    # A job with a sampling sub-job too refuses /operation calls that name no sub-job, so route to training.
+    request_id = client.forward(job_id, payload, sub_job_type="training")["request_id"]
     return client.poll_request(job_id, request_id)
 
 

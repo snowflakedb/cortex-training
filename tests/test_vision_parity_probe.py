@@ -256,7 +256,10 @@ class FakeClient:
     def sampling_media_processing(self, job_id):
         return {"mm_processor_kwargs": {"max_pixels": 1024}}
 
-    def forward(self, job_id, payload):
+    def forward(self, job_id, payload, *, sub_job_type=None, sub_job_id=None):
+        if sub_job_type != "training" and sub_job_id is None:
+            # The service refuses an unrouted /operation on a job with several sub-jobs.
+            raise AssertionError("forward must name its sub-job (sub_job_type='training')")
         frame = wire.loads(payload)
         self.forward_frames.append(frame)
         labels = frame["kwargs"]["labels"]

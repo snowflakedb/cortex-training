@@ -217,7 +217,10 @@ class _Client:
         self._requests[request_id] = {"results": results}
         return request_id
 
-    def forward(self, job_id, payload):
+    def forward(self, job_id, payload, *, sub_job_type=None, sub_job_id=None):
+        if sub_job_type != "training" and sub_job_id is None:
+            # The service refuses an unrouted /operation on a job with several sub-jobs.
+            raise AssertionError("forward must name its sub-job (sub_job_type='training')")
         from cortex_training import wire
 
         frame = wire.loads(payload)
@@ -399,7 +402,10 @@ def test_runner_splits_mismatch_by_image_count(monkeypatch, tmp_path):
                     result["prompt_token_ids"] = [1, placeholder, placeholder]
             return request_id
 
-        def forward(self, job_id, payload):
+        def forward(self, job_id, payload, *, sub_job_type=None, sub_job_id=None):
+            if sub_job_type != "training" and sub_job_id is None:
+                # The service refuses an unrouted /operation on a job with several sub-jobs.
+                raise AssertionError("forward must name its sub-job (sub_job_type='training')")
             from cortex_training import wire
 
             frame = wire.loads(payload)
@@ -427,7 +433,10 @@ class _NoLogprobsForwardClient(_Client):
         super().__init__(**kwargs)
         self.forward_result = forward_result
 
-    def forward(self, job_id, payload):
+    def forward(self, job_id, payload, *, sub_job_type=None, sub_job_id=None):
+        if sub_job_type != "training" and sub_job_id is None:
+            # The service refuses an unrouted /operation on a job with several sub-jobs.
+            raise AssertionError("forward must name its sub-job (sub_job_type='training')")
         self.forwards.append(payload)
         self._requests["fwd"] = dict(self.forward_result)
         return {"request_id": "fwd"}
