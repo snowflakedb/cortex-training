@@ -958,14 +958,24 @@ def forward(
     job_id: str,
     kwargs: dict[str, torch.Tensor],
     media_processing: dict | None = None,
+    rr_sample_ids: Sequence[str] | None = None,
+    rr_discard: bool = True,
+    router_replay_sampling_job_id: str | None = None,
 ) -> dict:
     """No-grad forward pass returning per-token ``logprobs``.
 
     The server gathers ``logits[i]`` at ``kwargs["labels"][i]`` without shifting,
     for every model provider, and returns 0 where the label is -100. ``media_processing``
-    goes with encoded media, as in :func:`forward_backward`.
+    goes with encoded media, and the router replay fields as in :func:`forward_backward`
+    (pass ``rr_discard=False`` when a later ``forward_backward`` replays the same rows).
     """
-    payload = _forward_backward_payload(kwargs, media_processing=media_processing)
+    payload = _forward_backward_payload(
+        kwargs,
+        media_processing=media_processing,
+        rr_sample_ids=rr_sample_ids,
+        rr_discard=rr_discard,
+        router_replay_sampling_job_id=router_replay_sampling_job_id,
+    )
     request_id = client.forward(job_id, payload)["request_id"]
     return client.poll_request(job_id, request_id)
 

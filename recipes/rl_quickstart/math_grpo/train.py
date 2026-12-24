@@ -44,9 +44,21 @@ class Config:
     n_test: int | None = None
     eval_temperature: float | None = None
     eval_max_tokens: int | None = None
-    # Request per-token sampler log-probs and send them as old_log_probs_shifted so the server logs
-    # trainer-vs-sampler log-prob agreement and activates GRPO importance weighting / clipping.
+    # Request the sampler's log-prob of every sampled token and send them as old_log_probs_shifted, so the
+    # server logs trainer-vs-sampler agreement and activates GRPO importance weighting and eps_clip clipping.
     use_sampler_logprobs: bool = False
+    # Log mismatch/* metrics (sampler vs trainer log-probs of the sampled tokens) each step.
+    mismatch_metrics: bool = False
+    # Client-side correction: "none", "tis" (advantage times min(pi_old / mu, tis_cap)), or "geo_mask"
+    # (drop a sequence whose geometric-mean ratio leaves [geo_mask_low, geo_mask_high]).
+    correction: str = "none"
+    tis_cap: float = 2.0
+    geo_mask_low: float = 0.99
+    geo_mask_high: float = 1.01
+    # Restore weights, optimizer state, and the data cursor from job_id's newest resumable checkpoint (opt-in).
+    resume: bool = False
+    # Opt-in: every N steps, save a resumable checkpoint (weights and optimizer state) for resume=True; 0 = off.
+    resumable_every: int = 0
     # Client poll timeout in seconds; None keeps the client default (1800s).
     poll_timeout: float | None = None
     # Job idle reclamation timeout in seconds (300-604800, or 0 to disable); None keeps the server default (1800s).
