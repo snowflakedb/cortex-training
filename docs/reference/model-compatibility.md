@@ -6,7 +6,8 @@ context, GPU type, training or inference, and LoRA or full weights when the
 catalog has a job file for it. The table lists H200 support. Every Qwen and
 Nemotron model also has B300 files that match its H200 files, except
 `Qwen/Qwen3.6-35B-A3B`, which has no B300 LoRA files, and
-`Qwen/Qwen4-35B-A3B`, which has no long-context B300 file.
+`Qwen/Qwen4-35B-A3B`, which has no long-context B300 inference file and whose
+long-context training file is B300 only.
 `deepseek-ai/DeepSeek-V4.1-Flash-1017` has a standard-context B300 LoRA
 training file. Pick B300 files with `hardware=b300`. Treat GPU
 counts and optimization values as starting points that might need adjustment
@@ -106,13 +107,15 @@ prompts with its own tokenizer.
   built on it; read it before use.
 - **Qwen4-35B-A3B:** full-weight training on eight GPUs (expert parallelism 8,
   no sequence parallelism, `qsa_flex` attention) and sampling on eight GPUs with
-  one GPU per replica, on H200 and B300 at the standard context. The long tier is
-  sampling only, on H200, and stops at 262,144 tokens, although the model
-  supports about 1,000,000. Its tokenizer and processor are custom code: the
+  one GPU per replica, on H200 and B300 at the standard context. The long tier
+  has sampling on H200 and full-weight training on eight B300s (sequence
+  parallelism 8, expert parallelism 4, one 262,144-token row per step), and
+  stops at 262,144 tokens, although the model supports about 1,000,000. The
+  long training file has not yet been validated by a live run. Its tokenizer and processor are custom code: the
   training files set `prime_rl.trust_remote_code`, and a client that loads the
   tokenizer itself needs `trust_remote_code=True`. It runs on a preview vLLM
   build, so the catalog pins it to a specific backend image. LoRA, long-context
-  training, longer contexts, speculative decoding and decode context
+  training on H200, longer contexts, speculative decoding and decode context
   parallelism are not offered or validated.
 - **Qwen3.6-35B-A3B:** LoRA training and checkpoint save/load require the
   `arctic` model provider, and LoRA is limited to `q_proj`, `k_proj`,

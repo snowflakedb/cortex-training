@@ -25,7 +25,8 @@ model-catalog/
 - `<hw>` is `h200`, `b200` or `b300`, and matches the file's `hardware` field.
   Every model has H200 files. The Qwen and Nemotron models also have B300
   files, except the Qwen3.6-35B-A3B LoRA files and the Qwen4-35B-A3B
-  long-context file. DeepSeek-V4.1-Flash-1017 has a
+  long-context inference file. Qwen4-35B-A3B's long-context training file
+  is B300 only. DeepSeek-V4.1-Flash-1017 has a
   standard-context B300 LoRA training file.
 - `<kind>` is `training` (one training sub-job) or `inference` (one sampling
   sub-job).
@@ -114,8 +115,29 @@ context-length claim takes the full-context flags:
 | `--training-step` | Also run an optimizer step |
 | `--checkpoint-round-trip` | Step, save a resumable checkpoint, load it back, then delete it |
 | `--memory-telemetry` | Report peak GPU and CPU memory per step |
+| `--seq-lens L1,L2,...` | Training: sweep these lengths, one job per length running one forward-backward on one row of exactly that many tokens, recording tokens per second and peak memory when the service reports them. Each length must be at least 8, at most `max_seq_len`, and divisible by `sp_size` |
 | `--training-sp-size N` | Try a sequence-parallel size before changing a file. Adjusts `train_batch_size` to `n_gpus / N` |
 | `--debug-image-tag TAG` | Use a specific backend build |
+
+To prove a long training layout's context claim, sweep it up to its
+`max_seq_len`. With `--seq-lens`, each training `--job` becomes one plan
+entry per length, `{"job", "seqLen", "sequenceTokens", "rows", "tokens",
+"probe", "request"}`, where `request` is the catalog file with the training
+`max_seq_len` set to that length and `probe` is one forward-backward on one
+row of exactly that many tokens:
+
+```bash
+python model-catalog/smoke_test_catalog.py --model-id Qwen/Qwen4-35B-A3B \
+  --context long --hardware b300 --job training-full \
+  --seq-lens 65536,131072,262144
+```
+
+With `--submit`, each entry runs as its own job, and each result carries
+`seqLen` and probes with `tokensPerSecond` and `peakMemory` (`null` when the
+service doesn't report them). With `--full-context-training` too, the sweep
+replaces its single full-context probe. List the lengths separated by commas
+or spaces, or repeat the flag. Each length must be at least 8, at most the
+file's `max_seq_len`, and divisible by its `sp_size`.
 
 ## RL pairings
 

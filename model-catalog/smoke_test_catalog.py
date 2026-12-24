@@ -15,6 +15,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,8 @@ SAMPLING_JOBS = ("inference-lora", "inference-full", "rl-lora", "rl-full")
 CONTEXTS = ("standard", "long")
 HARDWARE = ("h200", "b200", "b300")
 DEBUG_OPTIONS_ENV = "CORTEX_TRAINING_ENABLE_DEBUG_OPTIONS"
+# A sweep row is never shorter than the default probe's eight tokens.
+MIN_SWEEP_SEQ_LEN = 8
 
 
 def _model_folder(catalog_dir: Path, model_id: str) -> Path:
@@ -135,14 +138,8 @@ def apply_training_sequence_parallelism(
         ds_config["gradient_accumulation_steps"] = 1
 
 
-def build_forward_backward_probe_spec(
-    request: dict[str, Any],
-    job: str,
-    *,
-    full_context: bool = False,
-) -> dict[str, Any]:
-    """Build a tokenizer-independent training batch for a catalog job."""
-    training = next(
+def _training_config(request: dict[str, Any]) -> dict[str, Any] | None:
+    return next(
         (
             sub_job["training_config"]
             for sub_job in request["sub_job_configs"]
@@ -150,19 +147,152 @@ def build_forward_backward_probe_spec(
         ),
         None,
     )
+
+
+def parse_seq_lens(text: str) -> list[int]:
+    """Parse comma- or space-separated sweep lengths, keeping their order."""
+    lengths = []
+    for part in re.split(r"\s*,\s*|\s+", text.strip()):
+        part = part.strip()
+        try:
+            length = int(part)
+        except ValueError:
+            raise ValueError(f"sweep length {part!r} is not an integer") from None
+        if length < MIN_SWEEP_SEQ_LEN:
+            raise ValueError(
+                f"sweep length {length} is below the minimum of {MIN_SWEEP_SEQ_LEN}"
+            )
+        if length in lengths:
+            raise ValueError(f"sweep length {length} is listed twice")
+        lengths.append(length)
+    return lengths
+
+
+def _check_sweep_seq_len(training: dict[str, Any], seq_len: int) -> None:
+    if isinstance(seq_len, bool) or not isinstance(seq_len, int):
+        raise ValueError(f"sweep length {seq_len!r} is not an integer")
+    if seq_len < MIN_SWEEP_SEQ_LEN:
+        raise ValueError(
+            f"sweep length {seq_len} is below the minimum of {MIN_SWEEP_SEQ_LEN}"
+        )
+    max_seq_len = training.get("max_seq_len")
+    if not isinstance(max_seq_len, int) or isinstance(max_seq_len, bool):
+        raise ValueError("training_config.max_seq_len must be an integer")
+    if seq_len > max_seq_len:
+        raise ValueError(
+            f"sweep length {seq_len} exceeds the file's max_seq_len {max_seq_len}"
+        )
+    sp_size = training.get("sp_size") or 1
+    if seq_len % sp_size != 0:
+        raise ValueError(
+            f"sweep length {seq_len} is not divisible by sp_size {sp_size}, "
+            "so it cannot be cut into equal sequence-parallel windows"
+        )
+
+
+def build_training_sweep_plan(
+    request: dict[str, Any],
+    seq_lens: list[int],
+) -> list[dict[str, Any]]:
+    """List the forward-backward probes of a training sweep, one per length.
+
+    Each probe is one forward-backward on one row of exactly ``seqLen``
+    tokens. Raises ``ValueError`` for a request without a training sub-job,
+    an empty sweep, or a length the file cannot train.
+    """
+    training = _training_config(request)
+    if training is None:
+        raise ValueError("a training sweep requires a training sub-job")
+    if not seq_lens:
+        raise ValueError("a training sweep needs at least one length")
+    if len(set(seq_lens)) != len(seq_lens):
+        raise ValueError("sweep lengths must be distinct")
+    rows = []
+    for seq_len in seq_lens:
+        _check_sweep_seq_len(training, seq_len)
+        rows.append(
+            {
+                "operation": "forward-backward",
+                "seqLen": seq_len,
+                "sequenceTokens": seq_len,
+                "rows": 1,
+                "tokens": seq_len,
+                "spSize": training.get("sp_size") or 1,
+                "tokensPerGpu": seq_len // (training.get("sp_size") or 1),
+            }
+        )
+    return rows
+
+
+def build_training_sweep_jobs(
+    job: str,
+    request: dict[str, Any],
+    seq_lens: list[int],
+) -> list[dict[str, Any]]:
+    """Expand one catalog training job into one plan entry per sweep length.
+
+    Each entry is ``{"job", "seqLen", "sequenceTokens", "rows", "tokens",
+    "probe", "request"}``. Its request is the catalog request with the
+    training ``max_seq_len`` set to that length, and its probe is one
+    forward-backward on one row of exactly that many tokens. Raises
+    ``ValueError`` for a length the catalog file cannot train.
+    """
+    entries = []
+    for row in build_training_sweep_plan(request, seq_lens):
+        seq_len = row["seqLen"]
+        sweep_request = json.loads(json.dumps(request))
+        _training_config(sweep_request)["max_seq_len"] = seq_len
+        entries.append(
+            {
+                "job": job,
+                "seqLen": seq_len,
+                "sequenceTokens": seq_len,
+                "rows": 1,
+                "tokens": seq_len,
+                "probe": row,
+                "request": sweep_request,
+            }
+        )
+    return entries
+
+
+def build_forward_backward_probe_spec(
+    request: dict[str, Any],
+    job: str,
+    *,
+    full_context: bool = False,
+    seq_len: int | None = None,
+) -> dict[str, Any]:
+    """Build a tokenizer-independent training batch for a catalog job.
+
+    With ``seq_len``, the batch is one row of exactly ``seq_len`` tokens (a
+    sweep probe); ``full_context`` cannot be combined with it.
+    """
+    training = _training_config(request)
     if training is None:
         raise ValueError("forward-backward probe requires a training sub-job")
 
-    batch_size = training.get("train_batch_size")
-    if (
-        isinstance(batch_size, bool)
-        or not isinstance(batch_size, int)
-        or batch_size <= 0
-    ):
-        raise ValueError("training_config.train_batch_size must be a positive integer")
-
-    sequence_tokens = training["max_seq_len"] if full_context else 8
-    token_ids = [1] * sequence_tokens if full_context else [1, 2, 3, 4, 5, 6, 7, 8]
+    if seq_len is not None:
+        if full_context:
+            raise ValueError("seq_len and full_context cannot be combined")
+        _check_sweep_seq_len(training, seq_len)
+        batch_size = 1
+        sequence_tokens = seq_len
+        token_ids = [1] * seq_len
+    else:
+        batch_size = training.get("train_batch_size")
+        if (
+            isinstance(batch_size, bool)
+            or not isinstance(batch_size, int)
+            or batch_size <= 0
+        ):
+            raise ValueError(
+                "training_config.train_batch_size must be a positive integer"
+            )
+        sequence_tokens = training["max_seq_len"] if full_context else 8
+        token_ids = (
+            [1] * sequence_tokens if full_context else [1, 2, 3, 4, 5, 6, 7, 8]
+        )
     input_ids = [token_ids[:] for _ in range(batch_size)]
     payload: dict[str, Any] = {
         "input_ids": input_ids,
@@ -234,6 +364,7 @@ def _build_forward_backward_probe_payload(
     request: dict[str, Any],
     job: str,
     full_context: bool,
+    seq_len: int | None = None,
 ) -> bytes:
     sys.path.insert(0, str(SOURCE_ROOT))
     from cortex_training import build_forward_backward_kwargs
@@ -244,6 +375,7 @@ def _build_forward_backward_probe_payload(
         request,
         job,
         full_context=full_context,
+        seq_len=seq_len,
     )
     if "processing" not in spec:
         return build_forward_backward_payload(spec)
@@ -363,6 +495,54 @@ def _run_forward_backward_probe(
     return result
 
 
+def _reported(result: dict[str, Any], *keys: str) -> Any:
+    """Return the first of ``keys`` the service reported, at the top or in metrics."""
+    metrics = result.get("metrics")
+    for source in (result, metrics if isinstance(metrics, dict) else {}):
+        for key in keys:
+            if source.get(key) is not None:
+                return source[key]
+    return None
+
+
+def _run_sweep_probe(
+    client,
+    job_id: str,
+    job: str,
+    request: dict[str, Any],
+    seq_len: int,
+) -> dict[str, Any]:
+    payload = _build_forward_backward_probe_payload(request, job, False, seq_len)
+    request_id = client.forward_backward(job_id, payload)
+    result = client.poll_request(job_id, request_id)
+    avg_loss = result.get("avg_loss")
+    try:
+        avg_loss_value = float(avg_loss)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(
+            f"sweep probe at {seq_len} tokens returned invalid avg_loss: {avg_loss!r}"
+        ) from exc
+    if not math.isfinite(avg_loss_value):
+        raise RuntimeError(
+            f"sweep probe at {seq_len} tokens returned non-finite avg_loss: "
+            f"{avg_loss!r}"
+        )
+    return {
+        "operation": "forward-backward",
+        "requestId": request_id,
+        "avgLoss": avg_loss_value,
+        "seqLen": seq_len,
+        "sequenceTokens": seq_len,
+        "rows": 1,
+        "tokens": seq_len,
+        # Only what the service reports; None when it reports nothing.
+        "tokensPerSecond": _reported(
+            result, "tokens_per_second", "tokens_per_sec", "throughput_tokens_per_s"
+        ),
+        "peakMemory": _reported(result, "peak_memory"),
+    }
+
+
 def _run_optimizer_step_probe(
     client, job_id: str, request: dict[str, Any]
 ) -> dict[str, Any]:
@@ -445,8 +625,17 @@ def run_data_plane_probes(
     full_context_training: bool = False,
     training_step: bool = False,
     checkpoint_round_trip: bool = False,
+    seq_lens: list[int] | None = None,
 ) -> list[dict[str, Any]]:
-    """Execute the minimal operations required by a catalog job."""
+    """Execute the minimal operations required by a catalog job.
+
+    With ``seq_lens``, a training job runs one forward-backward per length,
+    on one row of exactly that many tokens, in place of the default (or the
+    ``full_context_training``) forward-backward probe.
+    """
+    if seq_lens and job in TRAINING_JOBS:
+        # Refuse a bad length before any probe runs.
+        build_training_sweep_plan(request, seq_lens)
     probes = []
     if job in SAMPLING_JOBS:
         probes.append(
@@ -458,15 +647,19 @@ def run_data_plane_probes(
             )
         )
     if job in TRAINING_JOBS:
-        probes.append(
-            _run_forward_backward_probe(
-                client,
-                job_id,
-                job,
-                request,
-                full_context_training,
+        if seq_lens:
+            for seq_len in seq_lens:
+                probes.append(_run_sweep_probe(client, job_id, job, request, seq_len))
+        else:
+            probes.append(
+                _run_forward_backward_probe(
+                    client,
+                    job_id,
+                    job,
+                    request,
+                    full_context_training,
+                )
             )
-        )
         if training_step or checkpoint_round_trip:
             probes.append(_run_optimizer_step_probe(client, job_id, request))
         if checkpoint_round_trip:
@@ -597,7 +790,27 @@ def main() -> int:
             "batch to n_gpus / sp_size."
         ),
     )
+    parser.add_argument(
+        "--seq-lens",
+        nargs="+",
+        action="extend",
+        metavar="LEN",
+        help=(
+            "For training jobs, sweep these lengths (comma- or space-separated, "
+            "or repeat the flag): one "
+            "forward-backward per length on one row of exactly that many "
+            "tokens, recording tokens per second and peak memory when the "
+            "service reports them."
+        ),
+    )
     args = parser.parse_args()
+    if args.seq_lens is not None:
+        try:
+            args.seq_lens = parse_seq_lens(",".join(args.seq_lens))
+        except ValueError as error:
+            parser.error(f"--seq-lens: {error}")
+    if args.seq_lens and not any(job in TRAINING_JOBS for job in args.job):
+        parser.error("--seq-lens needs a training or RL --job")
 
     plans = []
     for job in args.job:
@@ -614,6 +827,12 @@ def main() -> int:
             apply_debug_image_tag(request, args.debug_image_tag)
         if args.training_sp_size and job in TRAINING_JOBS:
             apply_training_sequence_parallelism(request, args.training_sp_size)
+        if args.seq_lens and job in TRAINING_JOBS:
+            try:
+                plans.extend(build_training_sweep_jobs(job, request, args.seq_lens))
+            except ValueError as error:
+                parser.error(f"--seq-lens for {job}: {error}")
+            continue
         plans.append({"job": job, "request": request})
 
     if not args.submit:
@@ -640,10 +859,12 @@ def main() -> int:
                 full_context_training=args.full_context_training,
                 training_step=args.training_step,
                 checkpoint_round_trip=args.checkpoint_round_trip,
+                seq_lens=[plan["seqLen"]] if "seqLen" in plan else None,
             )
             results.append(
                 {
                     "job": job,
+                    **({"seqLen": plan["seqLen"]} if "seqLen" in plan else {}),
                     "jobId": job_id,
                     "status": str(status.get("status") or "")
                     .lower()
