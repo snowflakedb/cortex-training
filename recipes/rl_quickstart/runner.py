@@ -301,6 +301,25 @@ def run_options(config: Config) -> dict[str, Any]:
     return options
 
 
+def check_router_replay_options(options: dict[str, Any], router_replay: bool) -> None:
+    """Refuse a correction with router replay.
+
+    ``tis`` and ``geo_mask`` need pi_old under the routing the trained pass replays, and the training
+    forward can't replay the sampler's routing yet. Metrics only (``correction=none``) is allowed: its
+    forward runs under the trainer's own routing.
+
+    Raises:
+        ValueError: ``router_replay`` is on and ``correction`` is ``tis`` or ``geo_mask``.
+    """
+    if router_replay and options["correction"] != "none":
+        raise ValueError(
+            f"correction={options['correction']} is not supported with router replay: pi_old must be computed "
+            "under the trained pass's routing, and the training forward can't replay the sampler's routing yet. "
+            "Use correction=none (mismatch_metrics=true logs the mismatch under the trainer's own routing) or "
+            "turn router replay off"
+        )
+
+
 def prompt_image_count(prompt: Any) -> int:
     """How many images a rollout's prompt holds (0 for a text prompt)."""
     if not isinstance(prompt, MediaPrompt):
@@ -319,17 +338,19 @@ def mismatch_and_correct(
     trained_rows: int,
     media_processing: dict | None,
     options: dict[str, Any],
-    rr_sample_ids: list[str] | None = None,
-    router_replay_sampling_job_id: str | None = None,
+    router_replay: bool = False,
 ) -> dict[str, float]:
     """Score the batch's sampled tokens with the trainer, log mismatch metrics, and apply the correction.
 
     With ``correction`` ``none`` (metrics only), a forward result without usable logprobs logs one
     warning per run, and the step goes on with no metrics. With a correction, it raises.
 
-    With router replay, the forward replays the sampler's routing for ``rr_sample_ids`` and keeps
-    the replay entries (``rr_discard=False``) for the trained pass that follows, so pi_old is
-    computed under the same routing as the trained pass.
+    The forward sends no router replay fields, even with ``router_replay``: the training forward
+    can't replay the sampler's routing yet, and a forward that names the sampling job would make the
+    sampler wait for a replay that never comes. With router replay the metrics therefore compare the
+    trainer under its own routing with the sampler (``mismatch/trainer_routing`` is 1.0), and the
+    trained pass's replay entries are left for it untouched. :func:`check_router_replay_options`
+    refuses a correction with router replay, since pi_old must be computed under the trained routing.
 
     Updates ``context`` in place (with a correction, ``old_log_probs_shifted`` becomes the trainer's own
     log-probabilities; ``advantages`` for ``tis``, ``loss_mask`` for ``geo_mask``) and returns the step's ``mismatch/*`` and ``correction/*`` metrics.
@@ -345,9 +366,6 @@ def mismatch_and_correct(
         job_id,
         {**kwargs, "labels": labels},
         media_processing=media_processing,
-        rr_sample_ids=rr_sample_ids,
-        rr_discard=False,
-        router_replay_sampling_job_id=router_replay_sampling_job_id if rr_sample_ids is not None else None,
     )
     try:
         trainer_shifted = mismatch.trainer_logprobs(result, tuple(loss_mask.shape))
@@ -370,6 +388,10 @@ def mismatch_and_correct(
     out: dict[str, float] = {}
     if options["mismatch_metrics"]:
         out.update(mismatch.mismatch_metrics(sampler_shifted, trainer_shifted, trained_mask, image_counts))
+        if router_replay:
+            # 1.0: the trainer scored the tokens under its own routing, not the sampler's replayed routing
+            # (0.0 is for when the training forward can replay it).
+            out["mismatch/trainer_routing"] = 1.0
     if options["correction"] != "none":
         # The correction accounts for the sampler, so the server's own ratio is taken against the trainer's
         # pi_old (1 at the start of the step) rather than counting the mismatch a second time.
@@ -572,6 +594,7 @@ def train(config: Config, task: Task) -> None:
     seed = 42 if seed is None else int(seed)
 
     options = run_options(config)
+    check_router_replay_options(options, router_replay)
     want_sampler_logprobs = options["use_sampler_logprobs"]
     need_trainer_logprobs = (options["mismatch_metrics"] and want_sampler_logprobs) or options["correction"] != "none"
     # Training on sampler logprobs or correcting with them needs them on every rollout, as on main: a rollout
@@ -892,8 +915,7 @@ def train(config: Config, task: Task) -> None:
                             trained_rows=trained_rows,
                             media_processing=media_processing,
                             options=options,
-                            rr_sample_ids=(trained_sample_ids if router_replay else None),
-                            router_replay_sampling_job_id=sampling_job_id,
+                            router_replay=router_replay,
                         )
                     )
             if (

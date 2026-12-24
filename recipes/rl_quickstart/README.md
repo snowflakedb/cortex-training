@@ -44,7 +44,7 @@ python -m recipes.rl_quickstart.math_grpo.train \
 | `eval_every=`, `n_test=` | 10, all | MATH-500 eval cadence (`0` skips it) and size |
 | `use_sampler_logprobs=` | false | Opt-in. Request compact sampler log-probs (`logprobs=0`, `return_sampled_logprobs_only=true`) and send `context["old_log_probs_shifted"]`. Activates GRPO importance weighting and `eps_clip` clipping (changing the training gradient, not only logged metrics) and emits `trainable_logprob_*` trainer-vs-sampler agreement metrics. A rollout that comes back without log-probs raises, unless the run asked for metrics only (`mismatch_metrics=true`, `correction=none`) |
 | `mismatch_metrics=` | false | Opt-in; needs `use_sampler_logprobs=true`. Log the `mismatch/*` metrics each step (see [Trainer and sampler mismatch](#trainer-and-sampler-mismatch)). Each step then costs one extra no-grad trainer forward. With `use_sampler_logprobs=false` the run logs a warning and no mismatch metrics. If the forward returns no logprobs, a metrics-only run warns once and logs no mismatch metrics on such steps; with a correction the run raises |
-| `correction=` | `none` | Opt-in client-side off-policy correction that works with any server loss: `none`, `tis`, or `geo_mask`. Needs `use_sampler_logprobs=true`. With `tis` or `geo_mask`, `old_log_probs_shifted` carries the trainer's own log-probabilities (`pi_old`) instead of the sampler's, so the server's ratio and `eps_clip` don't count the mismatch a second time. A rollout without sampler log-probs, or a trainer forward without usable logprobs, raises |
+| `correction=` | `none` | Opt-in client-side off-policy correction that works with any server loss: `none`, `tis`, or `geo_mask`. Needs `use_sampler_logprobs=true`. With `tis` or `geo_mask`, `old_log_probs_shifted` carries the trainer's own log-probabilities (`pi_old`) instead of the sampler's, so the server's ratio and `eps_clip` don't count the mismatch a second time. A rollout without sampler log-probs, or a trainer forward without usable logprobs, raises. `tis` and `geo_mask` refuse to start with router replay (see [Trainer and sampler mismatch](#trainer-and-sampler-mismatch)) |
 | `tis_cap=` | 2.0 | `tis`: each sampled token's advantage is multiplied by `min(pi_old / mu, tis_cap)` |
 | `geo_mask_low=`, `geo_mask_high=` | 0.99, 1.01 | `geo_mask`: a sequence whose geometric-mean ratio `exp(mean(log pi_old - log mu))` leaves `[geo_mask_low, geo_mask_high]` gets an all-zero loss mask |
 | `save_every=` | 0 | Every N steps, save a `weights-only` checkpoint for evaluating intermediate snapshots (`0` saves only the final `weights-only` checkpoint; the final step never saves a periodic one) |
@@ -154,8 +154,7 @@ Model-specific job fields are documented in the reference docs:
 For each sampled token of a trained rollout, `mu` is the sampler's log-probability
 of the token (from generate) and `pi` is the trainer's log-probability of the same
 token under the weights that sampled it (`pi_old`, from a no-grad forward before
-the step's update; with router replay that forward replays the sampler's routing for
-the trained rows, as the trained pass does). With `d = pi - mu` and `ratio = exp(d) = pi_old / mu`, every
+the step's update). With `d = pi - mu` and `ratio = exp(d) = pi_old / mu`, every
 metric is a token mean over the step's sampled tokens unless stated otherwise:
 
 | Metric | Definition |
@@ -177,6 +176,15 @@ for response depths `start` to `end - 1` (the first sampled token is depth 0, in
 log-probs logs a warning and no mismatch metrics, doesn't train on those
 rollouts, and sends the sampler log-probs of the others; if none has them, the
 run raises.
+
+With router replay, the training forward can't replay the sampler's routing yet,
+so that forward sends no router replay fields and runs under the trainer's own
+routing, while the trained pass still replays the sampler's. The `mismatch/*`
+metrics then compare the trainer under its own routing with the sampler, which
+includes any routing difference, and each step logs `mismatch/trainer_routing`
+= 1.0 (0.0 would mean the forward replayed the sampler's routing). For the same
+reason, `correction=tis` and `correction=geo_mask` refuse to start with router
+replay: their `pi_old` must be computed under the trained pass's routing.
 
 `correction=tis` logs `correction/frac_capped`, the fraction of sampled tokens
 whose ratio was above `tis_cap`. `correction=geo_mask` logs

@@ -583,25 +583,61 @@ def test_defaults_add_no_requests(monkeypatch, tmp_path):
     assert not list(tmp_path.glob("resume-*.json"))
 
 
-@pytest.mark.parametrize("correction", ["none", "tis"])
-def test_pi_old_forward_replays_the_sampler_routing(monkeypatch, tmp_path, correction):
+def _router_replay_run(monkeypatch, client, logged, calls, discarded, *, enabled=True):
     body = _body()
-    body["sub_job_configs"][0]["training_config"]["router_replay"] = {"enabled": True}
-    client, logged, calls = _Client(), [], []
+    if enabled:
+        body["sub_job_configs"][0]["training_config"]["router_replay"] = {"enabled": True}
     _patch(monkeypatch, client, logged, calls)
-    discarded: list[list[str]] = []
     monkeypatch.setattr(runner, "job_body", lambda config: body)
     monkeypatch.setattr(runner, "bootstrap_router_replay", lambda client, job_id, max_cache_bytes=None: {})
     monkeypatch.setattr(runner, "discard_router_replay", lambda client, job_id, ids: discarded.append(list(ids)))
     monkeypatch.setattr(runner, "router_replay_stop_params", lambda stops, tokenizer=None: {})
-    runner.train(_config(tmp_path, max_steps=1, correction=correction), _Task())
+
+
+def test_metrics_only_forward_with_router_replay_sends_no_replay_fields(monkeypatch, tmp_path):
+    """The training forward can't replay routing, so the mismatch forward must not make the sampler wait for it."""
+    client, logged, calls, discarded = _Client(), [], [], []
+    _router_replay_run(monkeypatch, client, logged, calls, discarded)
+    runner.train(_config(tmp_path, max_steps=1, correction="none"), _Task())
     assert len(client.forwards) == 1 and len(calls) == 1
     frame, metadata = client.forwards[0], client.forward_metadata[0]
-    # The same rows, ids, and sampling job as the trained pass, and the replay entries are kept for it.
-    assert frame["rr_sample_ids"] == list(calls[0]["rr_sample_ids"]) == ["rl-0-0", "rl-0-1"]
-    assert frame["rr_discard"] is False
-    assert metadata["router_replay"]["sampling_job_id"] == calls[0]["router_replay_sampling_job_id"] == "job-1:sampling:0"
+    assert not any(key.startswith("rr_") for key in frame)
+    assert "router_replay" not in metadata
+    # The trained pass replays the sampler's routing as before, with its entries left for it.
+    assert calls[0]["rr_sample_ids"] == ["rl-0-0", "rl-0-1"]
+    assert calls[0]["router_replay_sampling_job_id"] == "job-1:sampling:0"
     assert calls[0].get("rr_discard", True) is True
+    assert discarded == []
+    metrics = logged[0][1]
+    assert metrics["mismatch/trainer_routing"] == 1.0
+    assert "mismatch/k3_kl" in metrics
+
+
+@pytest.mark.parametrize("correction", ["tis", "geo_mask"])
+def test_correction_with_router_replay_refuses_at_startup(monkeypatch, tmp_path, correction):
+    client, logged, calls, discarded = _Client(), [], [], []
+    _router_replay_run(monkeypatch, client, logged, calls, discarded)
+    made: list[str] = []
+    monkeypatch.setattr(runner, "make_client", lambda config, connection, **overrides: made.append("client") or client)
+    with pytest.raises(ValueError, match=f"correction={correction} is not supported with router replay"):
+        runner.train(_config(tmp_path, max_steps=1, correction=correction), _Task())
+    assert made == [] and client.generates == [] and client.forwards == [] and calls == []
+
+
+@pytest.mark.parametrize("correction", ["none", "tis", "geo_mask"])
+def test_without_router_replay_the_forwards_carry_no_replay_fields(monkeypatch, tmp_path, correction):
+    client, logged, calls, discarded = _Client(), [], [], []
+    _router_replay_run(monkeypatch, client, logged, calls, discarded, enabled=False)
+    # A band wide enough that geo_mask keeps the rows, so the trained pass runs.
+    config = _config(tmp_path, max_steps=1, correction=correction, geo_mask_low=0.5, geo_mask_high=2.0)
+    runner.train(config, _Task())
+    assert len(client.forwards) == 1 and len(calls) == 1
+    frame, metadata = client.forwards[0], client.forward_metadata[0]
+    assert not any(key.startswith("rr_") for key in frame)
+    assert "router_replay" not in metadata
+    assert calls[0]["rr_sample_ids"] is None
+    assert discarded == []
+    assert "mismatch/trainer_routing" not in logged[0][1]
 
 
 def test_resume_after_a_crash_during_save(monkeypatch, tmp_path):
