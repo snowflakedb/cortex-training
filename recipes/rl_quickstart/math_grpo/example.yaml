@@ -8,6 +8,8 @@ methods:
 datasets:
   - hendrycks/competition_math
   - HuggingFaceH4/MATH-500
+  - POLARIS-Project/Polaris-Dataset-53K
+  - zwhe99/DeepMath-103K
 precision:
   - bfloat16
 provenance:

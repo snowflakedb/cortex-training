@@ -1,8 +1,10 @@
 """MATH task entrypoint for the shared GRPO runner."""
 
 import chz
+from recipes.rl_quickstart.math_grpo.task import DATASET_NAMES
 from recipes.rl_quickstart.math_grpo.task import FORMAT_COEF
 from recipes.rl_quickstart.math_grpo.task import MathTask
+from recipes.rl_quickstart.math_grpo.task import check_dataset
 from recipes.rl_quickstart.runner import train
 
 
@@ -31,6 +33,11 @@ class Config:
     temperature: float = 1.0
     top_p: float = 1.0
     format_coef: float = FORMAT_COEF
+    # False drops the few-shot turn before each problem.
+    fewshot: bool = True
+    # Training set: "math" (Hendrycks MATH), "polaris" (Polaris-53K) or "deepmath" (DeepMath-103K).
+    # All three evaluate on MATH-500.
+    dataset: str = "math"
 
     max_steps: int = 10
     eps_clip: float = 0.2
@@ -76,8 +83,22 @@ class Config:
     sf_tracking: bool = False
 
 
+    @chz.validate
+    def _check_dataset(self) -> None:
+        check_dataset(self.dataset)
+
+
+def make_task(config: Config) -> MathTask:
+    return MathTask(
+        format_coef=config.format_coef,
+        name=DATASET_NAMES[config.dataset],
+        fewshot=config.fewshot,
+        dataset=config.dataset,
+    )
+
+
 def main(config: Config) -> None:
-    train(config, MathTask(format_coef=config.format_coef))
+    train(config, make_task(config))
 
 
 if __name__ == "__main__":
