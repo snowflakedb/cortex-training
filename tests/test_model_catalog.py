@@ -249,6 +249,7 @@ def test_validation_dates_match_completed_live_smokes():
         ("Qwen/Qwen3.8-27B", "long/h200-training-full"): "2026-09-02",
         ("Qwen/Qwen3.8-27B", "long/h200-training-lora"): "2026-09-02",
         ("Qwen/Qwen3.8-27B", "standard/b300-inference-full"): "2026-12-02",
+        ("Qwen/Qwen4-35B-A3B", "long/b300-training-full"): "2026-12-24",
         ("Qwen/Qwen4-35B-A3B", "long/h200-inference-full"): "2026-12-08",
         ("Qwen/Qwen4-35B-A3B", "standard/h200-inference-full"): "2026-12-08",
         ("Qwen/Qwen4-35B-A3B", "standard/h200-training-full"): "2026-12-17",

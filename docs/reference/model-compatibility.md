@@ -111,7 +111,7 @@ prompts with its own tokenizer.
   has sampling on H200 and full-weight training on eight B300s (sequence
   parallelism 8, expert parallelism 4, one 262,144-token row per step), and
   stops at 262,144 tokens, although the model supports about 1,000,000. The
-  long training file has not yet been validated by a live run. Its tokenizer and processor are custom code: the
+  long training file passed a live run at 65,536, 131,072 and 262,144 tokens. Its tokenizer and processor are custom code: the
   training files set `prime_rl.trust_remote_code`, and a client that loads the
   tokenizer itself needs `trust_remote_code=True`. It runs on a preview vLLM
   build, so the catalog pins it to a specific backend image. LoRA, long-context

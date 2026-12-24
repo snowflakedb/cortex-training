@@ -129,7 +129,7 @@ models:
       - conversational-sft
       - inference-endpoint
       - math-grpo
-    last_validated: 2026-12-17
+    last_validated: 2026-12-24
   - id: meta-models/Muse-Spark-Open-816B-A42B
     training: false
     inference: true

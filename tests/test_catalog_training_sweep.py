@@ -95,11 +95,11 @@ def test_qwen4_long_b300_training_file_keeps_qwen4_model_specific_settings():
     assert long == expected
 
 
-def test_qwen4_long_b300_training_file_is_registered_unvalidated():
+def test_qwen4_long_b300_training_file_is_registered_and_validated():
     info = _load(QWEN4_DIR / "model.json")
 
     assert "long/b300-training-full" in info["last_validated"]
-    assert info["last_validated"]["long/b300-training-full"] is None
+    assert info["last_validated"]["long/b300-training-full"] == "2026-12-24"
     # The other entries keep their live-run dates.
     assert info["last_validated"]["standard/b300-training-full"] == "2026-12-17"
 
@@ -108,8 +108,8 @@ def test_qwen4_docs_stay_in_sync_with_the_long_training_file():
     models_yaml = (REPO_ROOT / "docs/_data/models.yaml").read_text()
     entry = models_yaml.split("  - id: Qwen/Qwen4-35B-A3B\n", 1)[1].split("  - id:", 1)[0]
     assert "training: true" in entry
-    # A null entry does not move the model's latest validation date.
-    assert "last_validated: 2026-12-17" in entry
+    # The long training file's live run is the model's latest validation date.
+    assert "last_validated: 2026-12-24" in entry
 
     compatibility = (REPO_ROOT / "docs/reference/model-compatibility.md").read_text()
     assert "which has no long-context B300 file" not in compatibility
