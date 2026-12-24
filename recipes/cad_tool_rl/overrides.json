@@ -1,0 +1,13 @@
+{
+  "_comment": "CAD tool-loop jobs pack up to 32768 tokens per micro-batch: a merged multi-turn row carries every turn's images, and a smaller window can leave no cut that no image straddles under sequence parallelism. Applied after rl/overrides.json and rl/overrides-full.json. Skipped with job_config=. See recipes/README.md, \"How a recipe builds its job\".",
+  "sub_job_configs": [
+    {
+      "job_type": "training",
+      "training_config": {
+        "mb_spec": {
+          "max_tokens_per_mb": 32768
+        }
+      }
+    }
+  ]
+}

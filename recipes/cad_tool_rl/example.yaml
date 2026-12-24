@@ -1,0 +1,14 @@
+id: cad-tool-rl
+title: CAD tool-loop GRPO with rendered images in later turns
+status: experimental
+task: rl
+methods:
+  - lora
+datasets:
+  - synthetic
+precision:
+  - bfloat16
+provenance:
+  project: cortex-training
+  recipe: Multi-turn tool loop that renders the policy's CAD-like program and returns the images
+last_validated: null

@@ -19,6 +19,7 @@ SFT_OVERRIDES = EXAMPLES / "sft_quickstart" / "overrides.json"
 DARE_OVERRIDES = EXAMPLES / "sft_quickstart" / "dare" / "overrides.json"
 CAPTAIN_OVERRIDES = EXAMPLES / "sft_quickstart" / "captain" / "overrides.json"
 GEOMETRY_OVERRIDES = EXAMPLES / "rl_quickstart" / "geometry_grpo" / "overrides.json"
+CAD_OVERRIDES = EXAMPLES / "cad_tool_rl" / "overrides.json"
 
 # Each runnable recipe and the folder that holds its entry point, task,
 # metadata and data.
@@ -30,6 +31,7 @@ EXAMPLE_FOLDERS = (
     "sft_quickstart/captain",
     "rl_quickstart/math_grpo",
     "rl_quickstart/geometry_grpo",
+    "cad_tool_rl",
     "inference",
     "model_deployment",
     "distillation",
@@ -113,7 +115,9 @@ def _private_imports(path: Path) -> list[str]:
     ]
 
 
-@pytest.mark.parametrize("package", ["sft_quickstart", "rl_quickstart", "inference", "distillation", "dflash2"])
+@pytest.mark.parametrize(
+    "package", ["sft_quickstart", "rl_quickstart", "inference", "distillation", "dflash2", "cad_tool_rl"]
+)
 def test_private_names_do_not_cross_module_boundaries(package):
     offenders = {
         str(path.relative_to(REPO_ROOT)): names
@@ -462,6 +466,7 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
         DARE_OVERRIDES,
         CAPTAIN_OVERRIDES,
         GEOMETRY_OVERRIDES,
+        CAD_OVERRIDES,
         dflash2_overrides,
     }
 
@@ -475,6 +480,7 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
         DARE_OVERRIDES,
         CAPTAIN_OVERRIDES,
         GEOMETRY_OVERRIDES,
+        CAD_OVERRIDES,
         dflash2_overrides,
     ):
         assert isinstance(json.loads(path.read_text()).get("_comment"), str)
@@ -486,6 +492,10 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
     ]
     geometry = json.loads(GEOMETRY_OVERRIDES.read_text())
     assert geometry["sub_job_configs"] == [
+        {"job_type": "training", "training_config": {"mb_spec": {"max_tokens_per_mb": 32768}}}
+    ]
+    cad = json.loads(CAD_OVERRIDES.read_text())
+    assert cad["sub_job_configs"] == [
         {"job_type": "training", "training_config": {"mb_spec": {"max_tokens_per_mb": 32768}}}
     ]
 
@@ -1196,6 +1206,7 @@ def test_deepseek_v4_trainer_and_vllm_module_names_are_the_same_adapter():
         "recipes/sft_quickstart/custom_loss/train.py",
         "recipes/rl_quickstart/math_grpo/train.py",
         "recipes/distillation/on_policy/train.py",
+        "recipes/cad_tool_rl/train.py",
     ],
 )
 def test_task_modules_are_entrypoints(relative_path):
