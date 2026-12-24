@@ -37,10 +37,14 @@ class Config(pi05_train.Config):
     prompt: str = "task"
 
     # openpi pi05_aloha_pen_uncap: batch 64, 20,000 steps, the default CosineDecaySchedule (a warmup over
-    # 1,000 steps to 2.5e-5, then a cosine decay to 2.5e-6 at step 30,000).
+    # 1,000 steps to 2.5e-5, then a cosine decay to 2.5e-6 at step 30,000). Here 12,000 steps on the same
+    # schedule: on this stack (DeepSpeed ZeRO-2, bf16 compute) every run went unstable after about step 12,000
+    # (the median gradient norm up from about 0.086, spikes to 22, the loss from 0.025 to 0.035 and above),
+    # with bf16 or fp32 master weights, at two learning rates and with clipping at 1.0 or 0.25, and every run
+    # was clean through step 12,000. openpi trains 20,000 steps in JAX; the cause is not identified.
     lr: float | None = 2.5e-5
     train_batch_size: int | None = 64
-    max_steps: int = 20000
+    max_steps: int = 12000
     warmup_steps: int = 1000
     decay_steps: int = 30000
     decay_lr: float | None = 2.5e-6

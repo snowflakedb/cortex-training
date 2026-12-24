@@ -516,8 +516,9 @@ def test_the_defaults_are_openpis_pi05_aloha_pen_uncap_settings():
     body = fineart_train.pi05_train.job_body(config, example_dir=fineart_train.EXAMPLE_DIR)
     training = body["sub_job_configs"][0]["training_config"]
 
-    assert (config.max_steps, config.warmup_steps, config.decay_steps, config.decay_lr) == (20000, 1000, 30000, 2.5e-6)
+    assert (config.max_steps, config.warmup_steps, config.decay_steps, config.decay_lr) == (12000, 1000, 30000, 2.5e-6)
     assert (training["train_batch_size"], training["optimizer"]["lr"]) == (64, 2.5e-5)
+    assert training["fp32_masters"] is True
     assert fineart_train.pi05_train.camera_slots(config.cameras) == CAMERAS
     assert (config.split, config.prompt, config.image_resize) == ("train", "task", "lerobot")
     assert training["max_seq_len"] >= 3 * 256 + config.max_text_tokens
