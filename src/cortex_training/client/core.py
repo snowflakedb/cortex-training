@@ -437,6 +437,71 @@ _CHUNK_GROUP_ERROR_CODES = {
     "chunk_group_missing_chunks",
 }
 
+# Values `step()` takes for ``grad_accumulation_normalization``.
+GRAD_ACCUMULATION_NORMALIZATIONS = ("num_loss_tokens", "num_sequences", "none")
+
+
+def _check_grad_accumulation_normalization(value: Any) -> None:
+    if value is not None and (not isinstance(value, str) or value not in GRAD_ACCUMULATION_NORMALIZATIONS):
+        raise ValueError(
+            f"grad_accumulation_normalization must be one of {', '.join(GRAD_ACCUMULATION_NORMALIZATIONS)}, "
+            f"got {value!r}"
+        )
+
+# Opt-in forward_backward upload knobs. Each has a client argument and an environment
+# variable read when the client is built (the argument wins); unset means main's
+# behaviour (60 MiB chunks, the client's request_timeout and max_retries).
+_FWD_BWD_CHUNK_BYTES_ENV = "CORTEX_TRAINING_FWD_BWD_CHUNK_BYTES"
+_FWD_BWD_MIN_UPLOAD_BYTES_PER_S_ENV = "CORTEX_TRAINING_FWD_BWD_MIN_UPLOAD_BYTES_PER_S"
+_FWD_BWD_CHUNK_RETRIES_ENV = "CORTEX_TRAINING_FWD_BWD_CHUNK_RETRIES"
+# A chunk frame must be larger than the DSSST1 chunk header allowance.
+_MIN_FWD_BWD_CHUNK_BYTES = 16 * 1024
+
+
+@dataclass(frozen=True)
+class _UploadPolicy:
+    chunk_bytes: int | None = None
+    min_upload_bytes_per_s: float | None = None
+    chunk_retries: int | None = None
+
+
+def _upload_knob(value: Any, env: str, cast: Callable[[str], Any], name: str) -> Any:
+    if value is None:
+        raw = os.environ.get(env, "").strip()
+        if not raw:
+            return None
+        try:
+            value = cast(raw)
+        except ValueError:
+            raise ValueError(f"{env} must be a number, got {raw!r}") from None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a number, got {value!r}")
+    return value
+
+
+def _resolve_upload_policy(
+    chunk_bytes: int | None,
+    min_upload_bytes_per_s: float | None,
+    chunk_retries: int | None,
+) -> _UploadPolicy:
+    chunk_bytes = _upload_knob(chunk_bytes, _FWD_BWD_CHUNK_BYTES_ENV, int, "fwd_bwd_chunk_bytes")
+    min_upload_bytes_per_s = _upload_knob(
+        min_upload_bytes_per_s, _FWD_BWD_MIN_UPLOAD_BYTES_PER_S_ENV, float, "fwd_bwd_min_upload_bytes_per_s"
+    )
+    chunk_retries = _upload_knob(chunk_retries, _FWD_BWD_CHUNK_RETRIES_ENV, int, "fwd_bwd_chunk_retries")
+    if chunk_bytes is not None and (int(chunk_bytes) != chunk_bytes or chunk_bytes < _MIN_FWD_BWD_CHUNK_BYTES):
+        raise ValueError(f"fwd_bwd_chunk_bytes must be an integer >= {_MIN_FWD_BWD_CHUNK_BYTES}, got {chunk_bytes!r}")
+    if min_upload_bytes_per_s is not None and not float(min_upload_bytes_per_s) > 0:
+        raise ValueError(f"fwd_bwd_min_upload_bytes_per_s must be > 0, got {min_upload_bytes_per_s!r}")
+    if chunk_retries is not None and (int(chunk_retries) != chunk_retries or chunk_retries < 0):
+        raise ValueError(f"fwd_bwd_chunk_retries must be an integer >= 0, got {chunk_retries!r}")
+    return _UploadPolicy(
+        chunk_bytes=None if chunk_bytes is None else int(chunk_bytes),
+        min_upload_bytes_per_s=None if min_upload_bytes_per_s is None else float(min_upload_bytes_per_s),
+        chunk_retries=None if chunk_retries is None else int(chunk_retries),
+    )
+
+
 # Ceiling on one ``/operation`` JSON request body. A binary payload is
 # base64-encoded and inflated 4/3, so this default is conservative relative
 # to the 60 MiB octet-stream budget. Raise it via the env var once the real
@@ -2797,6 +2862,76 @@ def media_processing_from_job(job: Mapping[str, Any], sub_job_id: str | None = N
     return {key: merged[key] for key in MEDIA_PROCESSING_KEYS if merged.get(key) is not None}
 
 
+def _split_forward_backward_kwargs(
+    kwargs: Any,
+    *,
+    max_items: int | None,
+    max_bytes: int | None,
+    media_processing: dict[str, Any] | None,
+) -> list[bytes]:
+    """Split a batch's kwargs, in row order, into forward-backward frames.
+
+    Each frame holds at most ``max_items`` rows and, with the ``accumulate`` flag
+    every frame but the last carries, is at most ``max_bytes`` bytes: as many rows
+    as fit. Tensors without a batch dimension go to every frame unchanged.
+
+    Returns:
+        The frames, in row order, without the ``accumulate`` flag.
+
+    Raises:
+        ValueError: If a limit is invalid, the kwargs don't share one batch dimension, or
+            one row doesn't fit in ``max_bytes``.
+    """
+    import torch
+
+    for name, limit in (("max_items", max_items), ("max_bytes", max_bytes)):
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
+            raise ValueError(f"{name} must be an int >= 1, got {limit!r}")
+    if not isinstance(kwargs, dict) or not kwargs:
+        raise ValueError("kwargs must be a non-empty dict of tensors")
+    row_keys = [k for k, v in kwargs.items() if torch.is_tensor(v) and v.dim() > 0]
+    sizes = {int(kwargs[k].shape[0]) for k in row_keys}
+    if len(sizes) != 1:
+        raise ValueError("kwargs tensors must share one first (batch) dimension")
+    (rows,) = sizes
+    if rows < 1:
+        raise ValueError("kwargs has no rows")
+
+    def frame(start: int, end: int) -> bytes:
+        part = {k: (v[start:end].clone() if k in row_keys else v) for k, v in kwargs.items()}
+        return serialize_forward_backward_args((), part, media_processing=media_processing)
+
+    def sent_size(start: int, end: int) -> int:
+        data = frame(start, end)
+        return len(data if end == rows else wire.with_top_level_value(data, "accumulate", True))
+
+    frames: list[bytes] = []
+    start = 0
+    while start < rows:
+        hi = rows - start if max_items is None else min(max_items, rows - start)
+        if max_bytes is None:
+            n = hi
+        else:
+            # Largest n in [1, hi] whose frame fits; frame size grows with n.
+            def fits(count: int) -> bool:
+                return sent_size(start, start + count) <= max_bytes
+
+            if not fits(1):
+                raise ValueError(f"row {start} doesn't fit in max_bytes={max_bytes} bytes")
+            lo, n = 1, 1
+            top = hi
+            while lo <= top:
+                mid = (lo + top) // 2
+                if fits(mid):
+                    n, lo = mid, mid + 1
+                else:
+                    top = mid - 1
+        end = start + n
+        frames.append(frame(start, end))
+        start = end
+    return frames
+
+
 def serialize_forward_backward_args(
     args: tuple = (),
     kwargs: dict[str, Any] | None = None,
@@ -3208,6 +3343,10 @@ class CortexTrainingClient:
         pool_maxsize: int = 1024,
         max_retries: int = 10,
         request_timeout: float | tuple[float, float] = (30.0, 600.0),
+        *,
+        fwd_bwd_chunk_bytes: int | None = None,
+        fwd_bwd_min_upload_bytes_per_s: float | None = None,
+        fwd_bwd_chunk_retries: int | None = None,
     ):
         """Create a client for a REST API address, without Snowflake authentication.
 
@@ -3233,10 +3372,23 @@ class CortexTrainingClient:
                 tried again after the first attempt. Must be at least 0.
             request_timeout: Seconds to wait for a response, or a `(connect, read)`
                 pair of seconds. The default is `(30.0, 600.0)`.
+            fwd_bwd_chunk_bytes: Largest HTTP request that `forward_backward` sends, in bytes, at
+                least 16,384. Smaller requests lose less work to a dropped connection. If you omit it,
+                `CORTEX_TRAINING_FWD_BWD_CHUNK_BYTES` applies, else 60 MiB.
+            fwd_bwd_min_upload_bytes_per_s: Slowest upload rate, in bytes per second, that a
+                `forward_backward` request is given time for: the read timeout of each request but
+                the last becomes its size divided by this rate when that's longer than
+                `request_timeout`. If you omit it, `CORTEX_TRAINING_FWD_BWD_MIN_UPLOAD_BYTES_PER_S`
+                applies, else `request_timeout` alone.
+            fwd_bwd_chunk_retries: How many times a `forward_backward` HTTP request that failed with
+                a temporary error is sent again, replacing `max_retries` for those requests. If you
+                omit it, `CORTEX_TRAINING_FWD_BWD_CHUNK_RETRIES` applies, else `max_retries`. Sending
+                a request again never runs the pass twice.
 
         Raises:
             ValueError: If `poll_interval`, `poll_timeout`, `poll_backoff_multiplier`,
-                `poll_max_interval`, `pool_maxsize`, or `max_retries` is outside the range described above.
+                `poll_max_interval`, `pool_maxsize`, `max_retries`, or a `fwd_bwd_` argument is
+                outside the range described above.
         """
         if poll_interval <= 0:
             raise ValueError("poll_interval must be > 0")
@@ -3260,6 +3412,9 @@ class CortexTrainingClient:
         self.poll_backoff_multiplier = poll_backoff_multiplier
         self.poll_max_interval = poll_max_interval
         self.max_retries = max_retries
+        self._fwd_bwd_upload = _resolve_upload_policy(
+            fwd_bwd_chunk_bytes, fwd_bwd_min_upload_bytes_per_s, fwd_bwd_chunk_retries
+        )
         self._fwd_bwd_send_count = 0
         self._fwd_bwd_request_debug: dict[str, dict[str, Any]] = {}
         self._generate_request_ids: set[str] = set()
@@ -5820,6 +5975,7 @@ class CortexTrainingClient:
         client._session = self._session
         client._owns_session = False
         client._explain_database_errors = False
+        client._fwd_bwd_upload = self._fwd_bwd_upload
         client._auth_provider = self._auth_provider
         client._metric_emitter = self._metric_emitter
         client._telemetry_surface = self._telemetry_surface
@@ -8547,32 +8703,38 @@ class CortexTrainingClient:
         final_params: dict[str, Any] | None = None,
         final_read_timeout: float | None = None,
         final_retry_on: Callable[[BaseException], bool] | None = None,
+        upload: _UploadPolicy | None = None,
     ) -> dict:
-        chunks = wire.encode_byte_chunks(
+        # Chunks are built one at a time as they are sent: the plan holds only the
+        # original frame, and each chunk's bytes are deterministic, so a resend
+        # (or the one replay from chunk 0) carries exactly the same bytes.
+        plan = wire.ByteChunkPlan(
             frame,
             kind="request",
             operation=operation,
             max_bytes=max_bytes,
             force_chunk=force_chunk,
         )
-        group_metadata = wire.read_byte_chunk_metadata(chunks[0])
-        chunk_group_id = (
-            str(group_metadata["chunk_group_id"])
-            if group_metadata is not None and group_metadata.get("chunk_group_id")
-            else None
-        )
+        chunk_group_id = plan.chunk_group_id
+        total = plan.total_chunks
+        upload = upload or _UploadPolicy()
         group_restarts = 0
         idx = 0
         final_body: dict | None = None
-        while idx < len(chunks):
-            chunk = chunks[idx]
+        while idx < total:
+            chunk = plan.chunk(idx)
             retry_on: Callable[[BaseException], bool] = (
                 _is_chunk_post_transient if allow_group_restart else _is_transient
             )
             # Earlier chunks are only staged; the last POST creates the request
             # and is the one that waits.
             final_kwargs: dict[str, Any] = dict(_sub_job_id_params(sub_job_id))
-            if idx == len(chunks) - 1:
+            if upload.min_upload_bytes_per_s is not None and idx < total - 1:
+                connect, read = self.request_timeout
+                final_kwargs["timeout"] = (connect, max(read, len(chunk) / upload.min_upload_bytes_per_s))
+            if upload.chunk_retries is not None:
+                final_kwargs["max_retries"] = upload.chunk_retries
+            if idx == total - 1:
                 if final_params:
                     final_kwargs["params"] = {**final_kwargs.get("params", {}), **final_params}
                 if final_read_timeout is not None:
@@ -8614,7 +8776,7 @@ class CortexTrainingClient:
                 ) from exc
 
             body = resp.json()
-            if idx < len(chunks) - 1:
+            if idx < total - 1:
                 if isinstance(body, dict) and body.get("request_id"):
                     raise RuntimeError(f"{operation} chunk {idx} unexpectedly returned request_id")
             else:
@@ -8625,7 +8787,7 @@ class CortexTrainingClient:
         return final_body
 
     @_track_operation("forward_backward")
-    def forward_backward(self, job_id: str, data: bytes) -> str:
+    def forward_backward(self, job_id: str, data: bytes, *, accumulate: bool | None = None) -> str:
         """Submit a forward and backward pass, and return its request ID.
 
         Poll for the result with `poll_request`.
@@ -8634,6 +8796,9 @@ class CortexTrainingClient:
             job_id: The job whose training sub-job runs the pass.
             data: The batch to train on, as bytes. Build it with `build_forward_backward_payload`
                 or `serialize_forward_backward_args`.
+            accumulate: `True` keeps the job's gradient accumulation open, so the next pass adds
+                to these gradients before one `step`. If you omit it, the request is sent as
+                before. See `forward_backward_accumulated`.
 
         Returns:
             The request ID.
@@ -8642,7 +8807,14 @@ class CortexTrainingClient:
             ChunkGroupError: If the service rejects the batch, which the client sends in several
                 parts when it's large. The error is a `ChunkGroupRestartError` or a
                 `ChunkGroupConflictError`.
+            ValueError: If `accumulate` isn't a bool.
+            WireError: If `accumulate` is given and `data` isn't a payload whose top level is a
+                dictionary.
         """
+        if accumulate is not None:
+            if not isinstance(accumulate, bool):
+                raise ValueError(f"accumulate must be a bool, got {accumulate!r}")
+            data = wire.with_top_level_value(data, "accumulate", accumulate)
         self._fwd_bwd_send_count += 1
         call = self._fwd_bwd_send_count
         debug_context = {
@@ -8658,10 +8830,11 @@ class CortexTrainingClient:
             path_suffix="forward-backward",
             operation="fwd-bwd",
             frame=data,
-            max_bytes=self._MAX_FWD_BWD_BYTES,
+            max_bytes=self._fwd_bwd_upload.chunk_bytes or self._MAX_FWD_BWD_BYTES,
             force_chunk=True,
             allow_group_restart=True,
             debug_context=debug_context,
+            upload=self._fwd_bwd_upload,
         )
         request_id = body["request_id"]
         self._remember_training_log_op(request_id, job_id, _training_log.OP_FWD_BWD)
@@ -8680,6 +8853,63 @@ class CortexTrainingClient:
             self._debug_json_summary(body),
         )
         return request_id
+
+    def forward_backward_accumulated(
+        self,
+        job_id: str,
+        kwargs: dict[str, Any],
+        *,
+        max_items: int | None = None,
+        max_bytes: int | None = None,
+        grad_accumulation_normalization: str | None = None,
+        learning_rate: float | None = None,
+        media_processing: dict[str, Any] | None = None,
+    ) -> list[str]:
+        """Train on one batch in several smaller passes, then submit one optimizer step.
+
+        The rows are split in order into passes of at most `max_items` rows whose payload is at
+        most `max_bytes` bytes, with as many rows in each as fit. Every pass but the last is
+        submitted with `forward_backward(..., accumulate=True)` and the last one without it, so
+        their gradients add up; then one `step` is submitted with `learning_rate` and
+        `grad_accumulation_normalization`. The call doesn't wait for results: poll each request
+        ID with `poll_request`.
+
+        Args:
+            job_id: The job whose training sub-job runs the passes.
+            kwargs: The batch's keyword arguments, such as `input_ids` and `labels`: tensors that
+                share the batch's first dimension. A tensor without dimensions goes to every pass.
+            max_items: Most rows in one pass. If you omit it, only `max_bytes` limits a pass.
+            max_bytes: Most bytes in one pass's payload. If you omit it, only `max_items` limits
+                a pass.
+            grad_accumulation_normalization: Passed to `step`: `"num_loss_tokens"`,
+                `"num_sequences"`, or `"none"`. If you omit it, the service's default applies.
+            learning_rate: Passed to `step`.
+            media_processing: Passed to `serialize_forward_backward_args` for every pass.
+
+        Returns:
+            The passes' request IDs in order, followed by the step's request ID.
+
+        Raises:
+            ValueError: If a limit isn't a positive integer, the tensors don't share a first
+                dimension, one row is larger than `max_bytes`, or
+                `grad_accumulation_normalization` isn't one of the values above.
+        """
+        _check_grad_accumulation_normalization(grad_accumulation_normalization)
+        frames = _split_forward_backward_kwargs(
+            kwargs, max_items=max_items, max_bytes=max_bytes, media_processing=media_processing
+        )
+        request_ids = [
+            self.forward_backward(job_id, frame, accumulate=True if idx < len(frames) - 1 else None)
+            for idx, frame in enumerate(frames)
+        ]
+        request_ids.append(
+            self.step(
+                job_id,
+                learning_rate=learning_rate,
+                grad_accumulation_normalization=grad_accumulation_normalization,
+            )
+        )
+        return request_ids
 
     @overload
     def generate(
@@ -8893,7 +9123,12 @@ class CortexTrainingClient:
         return resp.json()
 
     @_track_operation("step")
-    def step(self, job_id: str, learning_rate: float | None = None) -> str:
+    def step(
+        self,
+        job_id: str,
+        learning_rate: float | None = None,
+        grad_accumulation_normalization: str | None = None,
+    ) -> str:
         """Submit an optimizer step, and return its request ID.
 
         Poll for the result with `poll_request`.
@@ -8902,13 +9137,22 @@ class CortexTrainingClient:
             job_id: The job whose training sub-job takes the step.
             learning_rate: The learning rate for this step. If you omit it, the job's optimizer
                 setting applies.
+            grad_accumulation_normalization: How gradients accumulated over several
+                `forward_backward` calls are scaled before the step: `"num_loss_tokens"`,
+                `"num_sequences"`, or `"none"`. If you omit it, the service's default applies.
 
         Returns:
             The request ID.
+
+        Raises:
+            ValueError: If `grad_accumulation_normalization` isn't one of the values above.
         """
         body: dict = {}
         if learning_rate is not None:
             body["learning_rate"] = learning_rate
+        _check_grad_accumulation_normalization(grad_accumulation_normalization)
+        if grad_accumulation_normalization is not None:
+            body["grad_accumulation_normalization"] = grad_accumulation_normalization
         resp = self._send("POST", f"{self._prefix}/{job_id}/step", json=body)
         request_id = resp.json()["request_id"]
         self._remember_training_log_op(request_id, job_id, _training_log.OP_STEP)

@@ -984,8 +984,16 @@ def optimizer_step(
     client: CortexTrainingClient,
     job_id: str,
     learning_rate: float | None = None,
+    grad_accumulation_normalization: str | None = None,
 ) -> dict:
-    request_id = client.step(job_id, learning_rate=learning_rate)
+    if grad_accumulation_normalization is None:
+        request_id = client.step(job_id, learning_rate=learning_rate)
+    else:
+        request_id = client.step(
+            job_id,
+            learning_rate=learning_rate,
+            grad_accumulation_normalization=grad_accumulation_normalization,
+        )
     return client.poll_request(job_id, request_id)
 
 
