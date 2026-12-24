@@ -37,7 +37,9 @@ class.
 The job is posted as the create-job body with one exception: each
 `peft_config` it carries is validated and rewritten into its canonical form
 first, and an invalid one fails before anything is submitted. A `ds_config` with
-ZeRO stage 3 also fails before submission; use stage 1 or 2. Everything else,
+ZeRO stage 3 also fails before submission; use stage 1 or 2. The client also
+checks the [DeepSpeed batch settings](../../concepts/sizing-and-batching.md)
+against `n_gpus` and `sp_size` before submission. Everything else,
 `optimizer` included, is posted unchanged, so
 [REST API section 8](../rest-api.md#8-create-job-schemas) is the authoritative
 schema for its fields. To see a complete job with every field, write one with

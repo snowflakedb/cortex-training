@@ -533,6 +533,9 @@ It also normalizes every `peft_config` the body carries, rewriting it in
 place and rejecting an invalid one before the request is sent (see
 [section 8.2](#82-trainingconfig)), and rejects a training
 `ds_config.zero_optimization.stage` of 3 or higher (ZeRO-3 is not supported).
+For training sub-jobs with `n_gpus`, the client checks that `sp_size` divides
+`n_gpus` and that the [DeepSpeed batch settings](../concepts/sizing-and-batching.md)
+match that layout. Omitted defaults stay out of the request.
 Everything else in a raw body, `optimizer` included, is forwarded exactly as
 given. `cortex-training submit` repeats those
 checks so `--dry-run` fails the same way without a connection.

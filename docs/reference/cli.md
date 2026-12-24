@@ -796,7 +796,9 @@ Without `--wait`, submission returns without waiting for the job to run.
 `--wait` waits until **running**, not until training finishes. `--dry-run`
 validates and prints the request body without sending it, applying the same
 checks as a live submit — so the printed body already shows any `peft_config`
-in its canonical form. A `log_probability` or `log_prob` sub-job is rejected
+in its canonical form. For training, the client also checks that `n_gpus` is
+divisible by `sp_size` and that the [DeepSpeed batch settings](../concepts/sizing-and-batching.md)
+match the GPU layout. A `log_probability` or `log_prob` sub-job is rejected
 before send, including on `--dry-run`, with
 `log_probability sub-jobs are not currently supported`.
 

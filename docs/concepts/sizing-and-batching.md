@@ -34,9 +34,13 @@ and with the GPU layout, counting the server's value for any you leave out:
 ds_config.train_batch_size == train_micro_batch_size_per_gpu * gradient_accumulation_steps * n_gpus / sp_size
 ```
 
-The examples do not check this before submitting, so an inconsistent config is
-only caught server-side. For MoE training, `n_gpus` must also be divisible by
-`ep_size`.
+The Python client and `cortex-training submit --dry-run` check this equation
+before submission. For example, 8 GPUs with `sp_size=4` give a data-parallel
+degree of 2. With a micro-batch of 3 and 2 accumulation steps, set
+`ds_config.train_batch_size` to 12. Leaving it out would use the default of 2.
+The client checks defaults without adding them to the request.
+
+For MoE training, `n_gpus` must also be divisible by `ep_size`.
 
 There is no validated sizing guide or GPU requirement matrix yet, so treat the
 catalog files as starting points and measure your own.
