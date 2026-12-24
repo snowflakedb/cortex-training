@@ -2738,6 +2738,43 @@ sync keeps clearing the cache. The `clear_cache` key in each sampling target's
 sync result shows whether the opt-out was applied (see
 [section 7.2](#72-weight-sync)).
 
+#### Engine step profile
+
+`vllm_config.engine_step_profile` records a window of the inference engine's
+steps with a torch profiler, for diagnosing sampling throughput. It is off by
+default.
+
+```python
+sampling = SubJobConfig.sampling_job(
+    model_name="<model>",
+    max_seq_len=16384,
+    n_gpus=8,
+    extra_sampling={
+        "vllm_config": {"engine_step_profile": {"start_step": 3, "num_steps": 4}},
+    },
+)
+```
+
+| Key | Type | Meaning |
+|---|---|---|
+| `start_step` | integer, at least `1` | The first engine step to record |
+| `num_steps` | integer, `1` to `100` | The number of consecutive engine steps to record |
+
+One profile is taken, on the first replica only. When it finishes, the server
+stages its files beside the sampling sub-job's execution log, under
+`_logs/<sub_job_id>/engine_step_profile/`: a Chrome trace
+(`*.pt.trace.json`) and a table of the profiler's operators
+(`*.profiler_out.txt`). `download_execution_logs` and
+`cortex-training download-log` fetch them with the other log files, as
+`<output_dir>/<sub_job_id>/engine_step_profile/<file>` (see
+[section 12.2](#122-full-execution-log-download)). A trace can be large, so
+prefer `download_execution_logs` to `fetch_execution_logs`.
+
+The profile is kept only for a job that stages its execution logs. The server
+collects it together with the sampling sub-job's metrics, and once more,
+for at most five seconds, when the sub-job is dropped. A profile that finished
+but has not been collected by then, and any file over 512 MiB, is not kept.
+
 For either config type, the server requires `multiplex_job_id` to be a complete
 `{job_id}:{sub_job_type}:{index}` id outside the job being created.
 
@@ -3526,6 +3563,10 @@ Return:
 ```
 
 `unchanged` is `True` when `resume` kept the earlier copy.
+
+A `filename` may include a subdirectory, such as
+`engine_step_profile/<file>` for an engine step profile (see
+[section 8.3](#engine-step-profile)).
 
 `fetch_execution_logs(job_id)` returns the same files with their bodies in
 memory. An execution log can be hundreds of megabytes, so prefer
