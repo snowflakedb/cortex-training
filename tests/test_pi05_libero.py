@@ -441,19 +441,23 @@ def test_the_video_copy_gives_the_frames_of_the_image_copy(tmp_path):
 
 
 class _LongVideo:
-    """A 30 fps video's PyAV container: frame k is shown at k/30 s and its pixels are k % 256."""
+    """A 30 fps h264 video's PyAV container: frame k is shown at k/30 s and its pixels are k % 256."""
+
+    skip_frames: set[str] = set()  # the codec's skip_frame settings packets were decoded with
 
     def __init__(self):
-        self.streams = SimpleNamespace(video=[SimpleNamespace(time_base=Fraction(1, 30))])
+        self.codec = SimpleNamespace(name="h264", skip_frame="DEFAULT")
+        self.streams = SimpleNamespace(video=[SimpleNamespace(time_base=Fraction(1, 30), codec_context=self.codec)])
         self._first = 0
 
     def seek(self, offset, *, stream, backward, any_frame):
-        self._first = max(0, offset - 10)  # back to an earlier key frame
+        self._first = max(0, offset - 60)  # back to a key frame 2 s earlier, past SKIP_NONREF_UNTIL_S
 
-    def decode(self, stream):
+    def demux(self, stream):
         k = self._first
         while True:
-            yield SimpleNamespace(time=float(k * stream.time_base), to_ndarray=lambda format, k=k: np.full((4, 4, 3), k % 256, np.uint8))
+            frame = SimpleNamespace(time=float(k * stream.time_base), to_ndarray=lambda format, k=k: np.full((4, 4, 3), k % 256, np.uint8))
+            yield SimpleNamespace(pts=k, decode=lambda frame=frame: (_LongVideo.skip_frames.add(self.codec.skip_frame), [frame])[1])
             k += 1
 
 
@@ -474,6 +478,8 @@ def test_a_float32_timestamp_far_into_a_video_names_its_frame(tmp_path, monkeypa
     for k in range(78371, 78382):
         video.timestamp[0] = np.float32(k / 30)
         assert video.image(0, CAMERAS[0])[0, 0, 0] == k % 256, k
+    # The frames 1 s or more before the one asked for were decoded skipping non-reference frames.
+    assert _LongVideo.skip_frames == {"NONREF", "DEFAULT"}
     # A time between two frames still names none.
     video.timestamp[0] = np.float32(78376.5 / 30)
     with pytest.raises(ValueError, match="no frame within"):
@@ -482,6 +488,77 @@ def test_a_float32_timestamp_far_into_a_video_names_its_frame(tmp_path, monkeypa
     video.timestamp[0] = np.float32(2**19)
     with pytest.raises(ValueError, match="too coarse"):
         video.image(0, CAMERAS[0])
+
+
+def _write_h264(path: Path, n_frames: int, *, gop: int, seed: int = 0) -> None:
+    """``n_frames`` of moving noise at 30 fps in an h264 file, with B frames (some never referenced) and a keyframe every ``gop``."""
+    av = _dependency("av")
+    rng = np.random.default_rng(seed)
+    base = rng.integers(0, 256, (72, 128, 3), dtype=np.uint8)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with av.open(str(path), "w") as container:
+        stream = container.add_stream("libx264", rate=30, options={"g": str(gop), "bf": "3", "b-pyramid": "normal"})
+        stream.codec_context.width, stream.codec_context.height = 128, 72
+        stream.codec_context.pix_fmt = "yuv420p"
+        for frame in range(n_frames):
+            image = np.roll(base, 2 * frame, axis=1)
+            image[:8] = rng.integers(0, 256, (8, 128, 3), dtype=np.uint8)
+            container.mux(stream.encode(av.VideoFrame.from_ndarray(image, format="rgb24")))
+        container.mux(stream.encode())
+
+
+def _every_frame(path: Path) -> list[tuple[float, np.ndarray]]:
+    """Each frame's time and pixels, decoded in one pass from the start, nothing skipped."""
+    av = _dependency("av")
+    with av.open(str(path)) as container:
+        return [(float(frame.time), frame.to_ndarray(format="rgb24")) for frame in container.decode(video=0)]
+
+
+@pytest.mark.parametrize("skip_until_s", [pi05.SKIP_NONREF_UNTIL_S, 0.1])
+def test_h264_frames_found_by_seeking_are_the_frames_of_a_full_decode(tmp_path, monkeypatch, skip_until_s):
+    # Non-reference frames are skipped on the way to the frame asked for: the frames decoded must not change.
+    monkeypatch.setattr(pi05, "SKIP_NONREF_UNTIL_S", skip_until_s)
+    path = tmp_path / "file-000.mp4"
+    _write_h264(path, 150, gop=60)
+    frames = _every_frame(path)
+    videos = pi05.VideoFrames()
+    order = np.random.default_rng(0).permutation(len(frames)).tolist()
+
+    assert len(frames) == 150
+    # Shuffled (seeks back and forward), then the first, the last (an episode's end) and around a keyframe.
+    for index in order + [0, 149, 59, 60, 61, 149]:
+        time, pixels = frames[index]
+        assert np.array_equal(videos.frame(path, time), pixels), index
+    # Within LeRobot's tolerance the nearest frame is returned; past it, none.
+    assert np.array_equal(videos.frame(path, frames[149][0] + 0.5 * pi05.VIDEO_TOLERANCE_S), frames[149][1])
+    assert np.array_equal(videos.frame(path, frames[90][0] - 0.5 * pi05.VIDEO_TOLERANCE_S), frames[90][1])
+    with pytest.raises(ValueError, match="no frame within"):
+        videos.frame(path, frames[90][0] + 0.5 / 30)
+    with pytest.raises(ValueError, match="no frame within"):
+        videos.frame(path, frames[149][0] + 1 / 30)
+
+
+@pytest.mark.parametrize("video", [False, True])
+def test_a_batch_is_the_same_on_worker_threads_as_on_one_thread(tmp_path, video):
+    if video:
+        _dependency("av")
+    root = _write_dataset(tmp_path / "libero", video=video)
+    rows = [9, 0, 5, 6, 3, 9, 1, 8]
+
+    serial = _batcher(_dataset(root), workers=1).batch(rows)
+    threaded = _batcher(_dataset(root), workers=4)
+
+    for _ in range(2):
+        batch = threaded.batch(rows)
+        assert batch.keys() == serial.keys()
+        assert all(torch.equal(batch[key], serial[key]) for key in serial)
+    assert all(torch.equal(threaded.sample(row)[key], serial[key][slot]) for slot, row in enumerate(rows) for key in serial)
+
+
+@pytest.mark.parametrize("workers", [-1, 1.5, True])
+def test_workers_is_a_count(dataset, workers):
+    with pytest.raises(ValueError, match="workers must be"):
+        _batcher(dataset, workers=workers)
 
 
 # ─── Parity with transformers' PI05Processor ─────────────────────────────────
@@ -766,6 +843,33 @@ def test_each_step_sends_a_batch_of_frames_with_the_pi05_flow_loss_and_openpis_r
     step, metrics = calls["logged"][0]
     assert step == 0 and metrics["train_loss"] == 0.5 and metrics["grad_norm"] == 1.0
     assert metrics["action_steps"] == float((~calls["steps"][0]["kwargs"]["action_is_pad"]).sum())
+
+
+def test_each_step_gets_the_batch_of_its_own_frames_though_it_is_built_ahead(monkeypatch, tmp_path):
+    _, calls = _run(monkeypatch, tmp_path, max_steps=3, seed=4)
+    batcher = pi05.Pi05Batcher(dataset=_dataset(tmp_path / "loop"), tokenizer=CharTokenizer(), workers=1)
+    order = pi05.frame_order(len(batcher.dataset), 3 * 8, seed=4)
+
+    assert len(calls["steps"]) == 3
+    for step, sent in enumerate(calls["steps"]):
+        expected = batcher.batch(order[step * 8 : (step + 1) * 8].tolist())
+        assert all(torch.equal(sent["kwargs"][key], expected[key]) for key in pi05.BATCH_KEYS), step
+    assert all(metrics["time_batch_wait"] >= 0.0 for _, metrics in calls["logged"])
+
+
+def test_a_batch_that_fails_on_the_prefetch_thread_stops_the_run(monkeypatch, tmp_path):
+    built = []
+    original = pi05.Pi05Batcher.batch
+
+    def batch(self, rows):
+        if built:
+            raise RuntimeError("frame 3 is unreadable")
+        built.append(rows)
+        return original(self, rows)
+
+    monkeypatch.setattr(pi05.Pi05Batcher, "batch", batch)
+    with pytest.raises(RuntimeError, match="frame 3 is unreadable"):
+        _run(monkeypatch, tmp_path, max_steps=3)
 
 
 def test_the_run_settings_reach_the_batches(monkeypatch, tmp_path):

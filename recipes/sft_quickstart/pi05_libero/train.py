@@ -7,12 +7,15 @@ Each step sends one batch of frames (camera images, prompt tokens with the state
 chunk that follows each frame) to the training job, which runs the ``pi05_flow`` loss, and
 then steps the optimizer at openpi's learning rate for that step. The client owns the data
 order and the schedule; the job holds the weights. The run saves a weights-only checkpoint.
+Each step's batch is built while the step before it runs on the job.
 """
 
 from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -103,8 +106,8 @@ class Config:
     sf_tracking: bool = False
 
 
-def job_body(config: Config) -> dict:
-    """The training job: the catalog file, overrides.json, then ``config``, from ``resume_checkpoint_id`` if set."""
+def job_body(config: Config, *, example_dir: Path = EXAMPLE_DIR) -> dict:
+    """The training job: the catalog, ``example_dir``'s overrides.json, ``config``, and the resume checkpoint if set."""
     body = build_job(
         "training",
         model=config.model,
@@ -112,8 +115,8 @@ def job_body(config: Config) -> dict:
         hardware=config.hardware,
         lora=config.lora,
         job_config=config.job_config,
-        example_dir=EXAMPLE_DIR,
-        search_dirs=(EXAMPLE_DIR,),
+        example_dir=example_dir,
+        search_dirs=(example_dir,),
         lr=config.lr,
         train_batch_size=config.train_batch_size,
         max_seq_len=config.max_seq_len,
@@ -155,7 +158,13 @@ def make_batcher(config: Config, *, max_seq_len: int) -> Pi05Batcher:
     return batcher
 
 
-def train(config: Config) -> dict[str, Any]:
+def train(
+    config: Config, *, batcher_factory: Callable[..., Pi05Batcher] | None = None, example_dir: Path = EXAMPLE_DIR
+) -> dict[str, Any]:
+    """Run ``config``'s training job; ``batcher_factory`` (``make_batcher`` by default) builds its batches.
+
+    A recipe on other LeRobot data passes its own factory, called as ``make_batcher`` is, and its folder.
+    """
     # setup_logging replaces these handlers once the job runs; until then this
     # keeps the created job id in the log, so an interrupted start can be cancelled.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -173,7 +182,7 @@ def train(config: Config) -> dict[str, Any]:
         raise ValueError("resuming needs start_step=, the step the checkpoint was saved at")
     if config.start_step and not resuming and config.job_id is None:
         raise ValueError("start_step needs resume_job_id and resume_checkpoint_id (or job_id of a job at that step)")
-    body = job_body(config)
+    body = job_body(config, example_dir=example_dir)
     training = training_sub_job(body)["training_config"]
     batch_size = int(training["train_batch_size"])
     n_gpus = int(training["n_gpus"])
@@ -182,7 +191,7 @@ def train(config: Config) -> dict[str, Any]:
         raise ValueError(f"train_batch_size={batch_size} must be a multiple of the job's n_gpus={n_gpus}")
     peak_lr = float(training["optimizer"]["lr"])
     decay_lr = peak_lr if config.decay_lr is None else config.decay_lr
-    batcher = make_batcher(config, max_seq_len=int(training["max_seq_len"]))
+    batcher = (batcher_factory or make_batcher)(config, max_seq_len=int(training["max_seq_len"]))
     order = frame_order(len(batcher.dataset), config.max_steps * batch_size, seed=config.seed)
     logger.info(
         "training %d steps of %d frames (%.1f passes over %d frames), peak lr %g",
@@ -194,17 +203,26 @@ def train(config: Config) -> dict[str, Any]:
     )
     step_loss = Pi05Flow(action_dim=int(batcher.dataset.action.shape[-1]))
 
+    def step_batch(step: int) -> dict[str, Any]:
+        return batcher.batch(order[step * batch_size : (step + 1) * batch_size].tolist())
+
     client = make_client(config.config, config.connection)
     with (
         running_job(client, body, job_id=config.job_id) as job_id,
         setup_logging(config, client=client, job_id=job_id) as ml_logger,
+        ThreadPoolExecutor(1, thread_name_prefix="pi05-next-batch") as prefetch,
     ):
+        next_batch = None
         for step in range(config.start_step, config.max_steps):
             started = time.time()
             lr = openpi_learning_rate(
                 step, peak_lr=peak_lr, warmup_steps=config.warmup_steps, decay_steps=config.decay_steps, decay_lr=decay_lr
             )
-            kwargs = batcher.batch(order[step * batch_size : (step + 1) * batch_size].tolist())
+            kwargs = (next_batch or prefetch.submit(step_batch, step)).result()
+            # Time spent waiting on the batch: above zero, the client and not the job sets the step time.
+            batch_wait = time.time() - started
+            if step + 1 < config.max_steps:
+                next_batch = prefetch.submit(step_batch, step + 1)
             loss_weight_sum = float((~kwargs["action_is_pad"]).sum())
             fwd_bwd, step_result = forward_backward_step(
                 client,
@@ -217,7 +235,7 @@ def train(config: Config) -> dict[str, Any]:
             metrics: dict[str, float] = dict(fwd_bwd.get("metrics") or {})
             metrics.update(step_result.get("metrics") or {})
             metrics.update(step_loss.metrics(fwd_bwd, loss_weight_sum))
-            metrics.update(lr=lr, progress=step / config.max_steps, time_step=time.time() - started)
+            metrics.update(lr=lr, progress=step / config.max_steps, time_step=time.time() - started, time_batch_wait=batch_wait)
             ml_logger.log_metrics(metrics=metrics, step=step)
             if step_result.get("global_steps") not in (None, step + 1):
                 # The job restored another step than start_step: the rates and rows would no longer match.

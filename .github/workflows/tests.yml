@@ -73,7 +73,7 @@ jobs:
       - name: Run the pi0.5 recipe tests
         env:
           CT_PI05_PARITY: "1"
-        run: python -m pytest tests/test_pi05_libero.py tests/test_pi05_policy.py -q -rs
+        run: python -m pytest tests/test_pi05_libero.py tests/test_pi05_fineart.py tests/test_pi05_policy.py -q -rs
 
   lint-docstrings:
     name: lint (docstrings)

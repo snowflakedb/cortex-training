@@ -1,0 +1,11 @@
+{
+  "_comment": "Job settings for pi0.5 FineART runs built from the catalog. The catalog file carries the pi05 model provider and openpi's AdamW settings; train.py sends openpi's pi05_aloha_pen_uncap batch and learning rate on the command line's behalf. This file adds fp32_masters: fp32 master weights and Adam states (the service's default is bf16 masters, which cannot represent an update below 2**-8 of a weight). Skipped with job_config=. See recipes/README.md, \"How a recipe builds its job\", for how this file is merged.",
+  "sub_job_configs": [
+    {
+      "job_type": "training",
+      "training_config": {
+        "fp32_masters": true
+      }
+    }
+  ]
+}
