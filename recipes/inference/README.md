@@ -54,7 +54,11 @@ python -m recipes.inference.generate \
 ```
 
 Other options: `prompts_file=`, `out=` (a JSONL file), `max_tokens=` (512),
-`temperature=` (0.6), and `enable_thinking=`.
+`temperature=` (0.6), `enable_thinking=`, and `poll_timeout=` (1800 seconds to wait for the
+job to start; raise it when capacity is shared). Each `prompts_file=` row has a
+`prompt` or a chat `messages` list; a `messages` list is rendered as the whole
+conversation, without its final assistant turn if it ends with one, so an SFT
+file can be scored as it was trained.
 
 ## Evaluate
 

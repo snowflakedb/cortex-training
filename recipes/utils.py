@@ -189,6 +189,12 @@ def _legacy_json_connection(config_path: str, overrides: Mapping[str, Any]) -> R
     )
 
 
+def client_overrides(config: Any) -> dict[str, Any]:
+    """Client keyword arguments an example's config sets; ``poll_timeout`` is the only one so far."""
+    poll_timeout = getattr(config, "poll_timeout", None)
+    return {} if poll_timeout is None else {"poll_timeout": poll_timeout}
+
+
 def make_client(
     config: str | None = None,
     connection: str | None = None,

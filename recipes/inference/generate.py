@@ -23,12 +23,14 @@ from pathlib import Path
 
 import chz
 from recipes.utils import build_renderer
+from recipes.utils import client_overrides
 from recipes.utils import make_client
 from recipes.utils import running_job
 from recipes.utils import stop_params_for
 from recipes.inference.endpoint import generate_results
 from recipes.inference.endpoint import inference_endpoint_body
 from recipes.inference.prompts import completion_text
+from recipes.inference.prompts import render_chat
 from recipes.inference.prompts import render_user_prompt
 
 logger = logging.getLogger(__name__)
@@ -41,18 +43,23 @@ def _load_prompt_rows(path: str) -> list[dict[str, str]]:
             continue
         obj = json.loads(line)
         prompt = obj.get("prompt")
-        if not prompt and isinstance(obj.get("messages"), list):
-            prompt = obj["messages"][0].get("content")
+        chat = None
+        messages = obj.get("messages")
+        if not prompt and isinstance(messages, list) and messages:
+            # A trailing assistant turn is the reference answer, not part of the prompt.
+            chat = messages[:-1] if messages[-1].get("role") == "assistant" else messages
+            prompt = chat[-1].get("content") if chat else None
         if not prompt:
-            raise ValueError(f"{path}:{index + 1} needs a prompt or messages[0].content")
-        rows.append(
-            {
-                "id": str(obj.get("id") or f"prompt-{index:03d}"),
-                "category": str(obj.get("category") or ""),
-                "split": str(obj.get("split") or ""),
-                "prompt": str(prompt),
-            }
-        )
+            raise ValueError(f"{path}:{index + 1} needs a prompt or messages")
+        row = {
+            "id": str(obj.get("id") or f"prompt-{index:03d}"),
+            "category": str(obj.get("category") or ""),
+            "split": str(obj.get("split") or ""),
+            "prompt": str(prompt),
+        }
+        if chat:
+            row["messages"] = chat
+        rows.append(row)
     if not rows:
         raise ValueError(f"{path} has no prompts")
     return rows
@@ -67,6 +74,8 @@ class Config:
     config: str | None = None
     # Snowflake connection profile name (connections.toml). Use config or connection, not both.
     connection: str | None = None
+    # Seconds to wait for the inference job to start running; None keeps the client default (1800).
+    poll_timeout: float | None = None
     job_id: str | None = None  # attach to a running inference endpoint
 
     # The job comes from model-catalog/models/; job_config= replaces it with a file.
@@ -125,7 +134,7 @@ def main(config: Config):
         config.enable_thinking,
     )
 
-    client = make_client(config.config, config.connection)
+    client = make_client(config.config, config.connection, **client_overrides(config))
     if source is not None:
         logger.info(
             "Creating inference endpoint from weights-only checkpoint %s (job %s)",
@@ -144,7 +153,10 @@ def main(config: Config):
         if config.prompts_file
         else [{"id": "prompt-000", "category": "", "split": "", "prompt": config.prompt}]
     )
-    prompt_tokens = [render_user_prompt(renderer, row["prompt"]) for row in prompt_rows]
+    prompt_tokens = [
+        render_chat(renderer, row["messages"]) if "messages" in row else render_user_prompt(renderer, row["prompt"])
+        for row in prompt_rows
+    ]
     with running_job(client, body, job_id=config.job_id, keep_job=config.keep_job) as job_id:
         results = generate_results(
             client,

@@ -19,6 +19,7 @@ import torch
 from recipes.logging import setup_logging
 from recipes.utils import build_job
 from recipes.utils import build_renderer
+from recipes.utils import client_overrides
 from recipes.utils import collate
 from recipes.utils import encoded_media_batch
 from recipes.utils import forward
@@ -303,7 +304,7 @@ def train(config: Config, task: Task) -> dict[str, Any]:
     make_step_loss = getattr(task, "step_loss", None)
     step_loss: StepLoss = make_step_loss() if callable(make_step_loss) else CausalCrossEntropy()
 
-    client = make_client(config.config, config.connection)
+    client = make_client(config.config, config.connection, **client_overrides(config))
     connection_args = example_connection_args(config.config, config.connection)
 
     def evaluate(job_id: str) -> dict[str, float]:

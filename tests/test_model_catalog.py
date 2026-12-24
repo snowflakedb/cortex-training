@@ -60,7 +60,9 @@ EXPECTED_FILES = {
     ],
     "Qwen/Qwen3-0.6B": _TRAINABLE_STANDARD + _b300(_TRAINABLE_STANDARD),
     "Qwen/Qwen3-1.7B": _TRAINABLE_STANDARD + _b300(_TRAINABLE_STANDARD),
-    "Qwen/Qwen3-4B-Instruct-2507": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
+    "Qwen/Qwen3-4B-Instruct-2507": _FULL_STANDARD_LONG
+    + ["standard/h200-inference-lora", "standard/h200-training-lora"]
+    + _b300(_FULL_STANDARD_LONG),
     "Qwen/Qwen3-8B": _TRAINABLE_STANDARD + _b300(_TRAINABLE_STANDARD),
     "Qwen/Qwen3.5-2B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _b300(_TRAINABLE_LONG + _TRAINABLE_STANDARD),
     "Qwen/Qwen3.5-4B": _TRAINABLE_LONG + _TRAINABLE_STANDARD + _b300(_TRAINABLE_LONG + _TRAINABLE_STANDARD),
@@ -79,7 +81,9 @@ EXPECTED_FILES = {
     "meta-models/Muse-Spark-Open-816B-A42B": ["standard/h200-inference-full", "long/h200-inference-full"],
     "Qwen/Qwen3-30B-A3B": [
         "standard/h200-inference-full",
+        "standard/h200-inference-lora",
         "standard/h200-training-full",
+        "standard/h200-training-lora",
         "standard/b300-inference-full",
         "standard/b300-training-full",
     ],
@@ -140,10 +144,10 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 24,
-        "files": 173,
-        "training": 83,
-        "inference": 90,
-        "rl": 80,
+        "files": 177,
+        "training": 85,
+        "inference": 92,
+        "rl": 82,
         "distillation": 1,
     }
 

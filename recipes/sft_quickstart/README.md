@@ -43,6 +43,7 @@ python -m recipes.sft_quickstart.conversational.train \
 | `lr=`, `train_batch_size=`, `max_seq_len=` | from the job | Override the job for this run |
 | `dataset=`, `dataset_split=` | `who_trained_you`, `train` | See [Datasets](#datasets) |
 | `max_steps=` | 100 | Training steps |
+| `poll_timeout=` | 1800 | Seconds to wait for the training job to start running. Raise it when capacity is shared and jobs queue |
 | `enable_thinking=` | `false` | Train with the thinking-mode chat template. The printed generate command repeats it |
 | `job_config=` | none | Use this job file instead of the catalog and `overrides.json`; `lr=`, `train_batch_size=` and `max_seq_len=` still apply |
 | `wandb_project=`, `sf_tracking=` | off | [Experiment tracking](../../docs/guides/operations/wandb.md) |

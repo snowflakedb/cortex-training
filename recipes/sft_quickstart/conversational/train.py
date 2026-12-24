@@ -15,6 +15,8 @@ class Config:
     # Snowflake connection profile name (connections.toml). Use config or connection, not both.
     connection: str | None = None
     job_id: str | None = None
+    # Seconds to wait for the job to start running; None keeps the client default (1800).
+    poll_timeout: float | None = None
 
     # The job comes from model-catalog/models/; job_config= replaces it with a file.
     model: str = "Qwen/Qwen3-8B"

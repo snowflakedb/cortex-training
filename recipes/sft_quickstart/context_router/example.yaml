@@ -1,0 +1,15 @@
+id: context-router-sft
+title: Context router SFT (topic-switch YES/NO classifier)
+status: runnable
+task: sft
+methods:
+  - lora
+  - full-parameter
+datasets:
+  - TACO synthetic packets (generated locally with SessionBreak's taco.generate)
+precision:
+  - bfloat16
+provenance:
+  project: Snowflake-AI-Research/SessionBreak
+  recipe: src/taco/router.py
+last_validated: null
