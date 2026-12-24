@@ -75,6 +75,7 @@ EXPECTED_FILES = {
         "long/h200-inference-full",
         "standard/b300-inference-full",
         "standard/b300-training-full",
+        "long/b300-training-full",
     ],
     "meta-models/Muse-Spark-Open-816B-A42B": ["standard/h200-inference-full", "long/h200-inference-full"],
     "Qwen/Qwen3-30B-A3B": [
@@ -140,8 +141,8 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 24,
-        "files": 173,
-        "training": 83,
+        "files": 174,
+        "training": 84,
         "inference": 90,
         "rl": 80,
         "distillation": 1,
@@ -248,6 +249,7 @@ def test_validation_dates_match_completed_live_smokes():
         ("Qwen/Qwen3.8-27B", "long/h200-training-full"): "2026-09-02",
         ("Qwen/Qwen3.8-27B", "long/h200-training-lora"): "2026-09-02",
         ("Qwen/Qwen3.8-27B", "standard/b300-inference-full"): "2026-12-02",
+        ("Qwen/Qwen4-35B-A3B", "long/b300-training-full"): "2026-12-24",
         ("Qwen/Qwen4-35B-A3B", "long/h200-inference-full"): "2026-12-08",
         ("Qwen/Qwen4-35B-A3B", "standard/h200-inference-full"): "2026-12-08",
         ("Qwen/Qwen4-35B-A3B", "standard/h200-training-full"): "2026-12-17",
@@ -332,6 +334,7 @@ def test_files_keep_their_source_sequence_lengths():
         ("Qwen/Qwen3.8-27B", "standard", "inference"): 65536,
         ("Qwen/Qwen3.8-27B", "standard", "training"): 65536,
         ("Qwen/Qwen4-35B-A3B", "long", "inference"): 262144,
+        ("Qwen/Qwen4-35B-A3B", "long", "training"): 262144,
         ("Qwen/Qwen4-35B-A3B", "standard", "inference"): 65536,
         ("Qwen/Qwen4-35B-A3B", "standard", "training"): 65536,
         ("meta-models/Muse-Spark-Open-816B-A42B", "long", "inference"): 262144,
