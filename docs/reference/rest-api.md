@@ -3302,6 +3302,48 @@ With the term enabled, the `metrics` of the forward/backward result carry:
 `-teacher_log_ratio_sum / teacher_term_token_count` is a per-token estimate of
 the reverse KL from the policy to the teacher on the trained tokens.
 
+#### MoE balance loss
+
+On server versions that include it, the `grpo` loss and its variants (`ap_grpo`,
+`grpo_echo_v1`, `ap_grpo_echo_v1`, `grpo_mixed_v1`, `ap_grpo_mixed_v1`) accept
+`moe_balance_loss_coef` in `processing.config`: a finite, non-negative
+coefficient `α` of a sequence-level expert-balance loss
+([arXiv 2412.19437](https://arxiv.org/abs/2412.19437), section 2.1.2) for a
+mixture-of-experts model. `0` (the default) adds no term.
+
+For each packed sequence and each router call, over the sequence's routed
+tokens, with `E` experts and `K` experts per token: `f_i = E * picks_i / (K * T)`
+from the experts the routes actually used (under router replay, the replayed
+ones), and `P_i` the mean of the router's normalized scores for expert `i`. The
+sequence adds `sum_i f_i * P_i`, which is `1` at a uniform load, averaged over
+router calls. The loss is `α` times the sum of that over the step's sequences,
+divided by `global_batch_size`, so its size relative to the policy term does not
+depend on how the step is split into microbatches or across workers. The
+gradient reaches the router through its scores.
+
+A request with `moe_balance_loss_coef` above `0`:
+
+- must send `global_batch_size`, the number of sequences in the whole step, as
+  a positive integer in `processing.config` or `context`;
+- is rejected with `loss_agg_mode` set to `prompt-mean`, where
+  `global_batch_size` counts prompts rather than sequences;
+- needs a model whose routers report their statistics, which the Arctic
+  training path provides for a mixture-of-experts model (hash-routed layers are
+  left out), and with router replay a model that routes each token to at least
+  two experts;
+- is rejected, with an error that names the key, when a step-global count its
+  aggregation mode needs is missing.
+
+With the term enabled, the `metrics` of the forward/backward result carry:
+
+| Metric | Meaning |
+|---|---|
+| `moe_balance_loss_coef` | The coefficient that was applied |
+| `moe_balance_loss_sum` | The sum over sequences of the balance value described above |
+| `moe_balance_sequence_count` | The number of sequences the sum covers |
+| `moe_balance_loss` | `moe_balance_loss_sum / moe_balance_sequence_count`: the mean balance value per sequence, `1` at a uniform load |
+| `loss_term_moe_balance` | The term's contribution to the loss: `α * moe_balance_loss_sum / global_batch_size`. Summed over data-parallel workers, it is the contribution to the whole step's loss |
+
 ### 10.4 Shifted log-probability convention
 
 ArcticTraining's RL adapter documents `_shifted` log-probability tensors as:
