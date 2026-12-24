@@ -1,0 +1,14 @@
+id: classifier-sft
+title: Label-token classifier SFT (hard or soft labels, binary or multi-class)
+status: runnable
+task: sft
+methods:
+  - lora
+  - full-parameter
+  - custom-loss
+  - soft-labels
+datasets:
+  - Local JSONL chats ending in a label (any Hugging Face dataset with `messages` also works)
+precision:
+  - bfloat16
+last_validated: null

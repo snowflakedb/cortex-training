@@ -304,6 +304,7 @@ EXAMPLE_ENTRYPOINTS = [
     "recipes.inference.serve",
     "recipes.model_deployment.deploy",
     "recipes.rl_quickstart.math_grpo.train",
+    "recipes.sft_quickstart.classifier.train",
     "recipes.sft_quickstart.conversational.train",
     "recipes.sft_quickstart.dare.evaluate",
     "recipes.sft_quickstart.dare.train",
