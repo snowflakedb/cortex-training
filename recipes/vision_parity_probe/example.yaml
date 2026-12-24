@@ -1,0 +1,12 @@
+id: vision-parity-probe
+title: Vision sampler-trainer logprob parity probe
+status: experimental
+task: evaluation
+methods:
+  - lora
+  - full-parameter
+datasets:
+  - your own prompts (JSONL with optional images)
+precision:
+  - bfloat16
+last_validated: null
