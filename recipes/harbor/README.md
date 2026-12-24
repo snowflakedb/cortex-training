@@ -8,6 +8,10 @@ the same task, the same sandbox, scored by the same `tests/test.sh`. Nothing is
 rewritten into an RL format, and the score you already track in eval becomes
 the reward.
 
+For a dataset published on [Harbor Hub](https://hub.harborframework.com),
+[`cortex-training train`](../harbor_hub/README.md) is simpler: Hub runs the
+sandboxes, and every setting is in one JSON file.
+
 `Qwen/Qwen3.5-4B` is trained with online RL (GSPO loss). SkyRL drives the loop
 from a CPU machine, and Cortex Training runs 4 training and 4 sampling H200
 GPUs. The code is [`recipes/rl/harbor`](https://github.com/Snowflake-AI-Research/Arctic-Platform/tree/main/recipes/rl/harbor)

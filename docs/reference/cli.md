@@ -133,6 +133,14 @@ cortex-training --job JOB_ID weight-sync --weight-format lora
 See also [generation payloads](#run-a-generate-smoke-test) and
 [weight-sync routing](#sync-training-weights).
 
+### [Train On A Harbor Hub Dataset](#train-on-a-harbor-hub-dataset)
+
+```bash
+cortex-training train --harbor-hub-dataset ORG/NAME --config config.json --check    # No GPUs
+cortex-training train --harbor-hub-dataset ORG/NAME --config config.json --detach   # Train in the background
+cortex-training train-report RUN_DIR                                                # Follow or summarize a run
+```
+
 ### [Load Checkpoints](#load-a-checkpoint-into-a-running-job)
 
 ```bash
@@ -569,6 +577,52 @@ folder, and only if it holds this skill. After you upgrade cortex-training,
 `status` and `login` say (in a terminal) when the skill installed in
 `~/.claude/skills` differs from the new version's; run `skills install` again
 to update it.
+
+### Train On A Harbor Hub Dataset
+
+```bash
+pip install "cortex-training[harbor-hub]"
+export HARBOR_API_KEY=...                       # from https://hub.harborframework.com
+
+echo '{"num_eval_tasks": 96, "max_turns": 4, "groups_per_batch": 6, "max_steps": 20}' > config.json
+cortex-training train --harbor-hub-dataset reasoning-gym/reasoning-gym-easy --config config.json --check
+cortex-training train --harbor-hub-dataset reasoning-gym/reasoning-gym-easy --config config.json --detach
+cortex-training train-report ~/harbor-hub-runs/RUN
+```
+
+`train` RL-trains a model on a dataset published on
+[Harbor Hub](https://hub.harborframework.com). Hub runs each task's sandbox,
+agent, and verifier; Cortex Training samples the agent's model calls and trains
+the model on the rewards. The loop is Arctic Platform's, which the
+`harbor-hub` extra installs. The [Harbor Hub recipe](../../recipes/harbor_hub/README.md)
+has the results and every setting.
+
+- `--harbor-hub-dataset` is `org/name`, optionally `@version`.
+- `--config` is a JSON file of training settings, such as `model_name`,
+  `learning_rate`, `num_eval_tasks`, and `start_from`; `{}` keeps every
+  default. An unknown or invalid setting is refused by name. After `train`,
+  `--config` is this file; before the subcommand it is still the
+  [older connection file](#older-connection-methods).
+- `--check` checks the settings, the dataset and every task on Hub, the Hub
+  agent and the secrets tasks need, the Cortex connection, and a `start_from`
+  checkpoint, then prints the plan and every setting as JSON. It requests no
+  GPUs.
+- `--detach` runs the same checks, then trains in a background process and
+  prints its `run_dir` and `pid`. Without it, `train` runs in the foreground
+  and prints a summary when it ends.
+- `--run-dir` sets where the run writes (default
+  `~/harbor-hub-runs/<dataset>-<time>`); `--comment` sets the Cortex job's
+  comment (default `harbor hub <dataset> <model>`).
+
+`train` connects with the profile other commands use (`--connection NAME` for
+another). The profile must sign in with a programmatic access token, because a
+run outlasts a browser sign-in; `setup-pat` creates one. Ctrl-C or `kill PID`
+stops a run and cancels its Hub and Cortex jobs.
+
+`train-report RUN_DIR` reads only the run directory. It prints JSON with the
+run's `status`, `step`, `cortex_job`, `checkpoints`, each step's metrics, each
+held-out evaluation's `pass_at_1` with its `standard_error` and `change` from
+the first, and why rollouts failed, and the same as a table on stderr.
 
 ### Manage Existing Jobs
 

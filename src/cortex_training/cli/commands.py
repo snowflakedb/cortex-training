@@ -758,6 +758,10 @@ def build_parser(
         help="Skills folder to install into (default ~/.claude/skills, where Claude Code loads skills).",
     )
 
+    from cortex_training import _harbor_hub
+
+    _harbor_hub.add_parsers(subparsers)
+
     subparsers.add_parser(
         "status",
         help="Show where commands connect (profile, account, database) and why, without signing in.",
@@ -1597,7 +1601,7 @@ def parse_args(
             parser.error(f"--until must be earlier than {date.max}")
         if args.user is not None and not args.user.strip():
             parser.error("--user must not be empty")
-    if args.command in ("login", "signup", "setup-pat", "skills"):
+    if args.command in ("login", "signup", "setup-pat", "skills", "train", "train-report"):
         return args
 
     dry_run = args.command == "submit" and args.dry_run
@@ -2976,6 +2980,12 @@ def _run(
         return code
     if args.command == "skills":
         return _cmd_skills_install(args, stdout, stderr)
+    if args.command in ("train", "train-report"):
+        from cortex_training import _harbor_hub
+
+        if args.command == "train":
+            return _harbor_hub.train(args, stdout, stderr)
+        return _harbor_hub.train_report(args, stdout, stderr)
 
     if args.command == "submit" and args.dry_run:
         return _cmd_submit(args, None, stdout, stdin)
@@ -3101,7 +3111,9 @@ def main(
             and args.model_deployment_command == "create"
             and args.dry_run
         )
-        no_client = dry_run or args.command in ("account-info", "login", "signup", "setup-pat", "status", "skills")
+        no_client = dry_run or args.command in (
+            "account-info", "login", "signup", "setup-pat", "status", "skills", "train", "train-report"
+        )
         if client_factory is None and not no_client:
             cortex_training_client_cls = _load_cortex_training_client_class()
 

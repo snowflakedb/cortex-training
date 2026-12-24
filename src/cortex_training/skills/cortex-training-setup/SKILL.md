@@ -1,6 +1,6 @@
 ---
 name: cortex-training-setup
-description: "Check and fix a user's Cortex Training connection with the cortex-training CLI. Use when: setting up Cortex Training, checking which Snowflake profile, account, role or database cortex-training uses, a cortex-training command can't connect (403, PAT invalid, not enabled, schema not found), converting an old JSON connection config, or a job is refused for USE CORTEX TRAINING or CREATE EXPERIMENT. Triggers: cortex-training login, cortex-training status, connections.toml, which account, can't connect, convert old config."
+description: "Check and fix a user's Cortex Training connection with the cortex-training CLI. Use when: setting up Cortex Training, checking which Snowflake profile, account, role or database cortex-training uses, a cortex-training command can't connect (403, PAT invalid, not enabled, schema not found), converting an old JSON connection config, a job is refused for USE CORTEX TRAINING or CREATE EXPERIMENT, or RL-training a model on a Harbor Hub dataset with cortex-training train. Triggers: cortex-training login, cortex-training status, connections.toml, which account, can't connect, convert old config, harbor hub, train on harbor."
 ---
 
 # Cortex Training setup
@@ -15,7 +15,8 @@ user see what it uses, confirm it works, and fix what doesn't.
   `token`/`password` lines of `connections.toml` aloud or paste them anywhere.
 - **Run only these commands yourself:** `cortex-training --version`,
   `cortex-training status`, `cortex-training account-info`, and
-  `cortex-training capacity`. All are read-only.
+  `cortex-training capacity`. All are read-only. Training commands are in
+  [harbor-hub-training.md](harbor-hub-training.md).
 - **Hand interactive commands to the user**, to run in their own terminal:
   `cortex-training login`, `cortex-training login NAME`, and
   `cortex-training login --convert-legacy-config FILE`. They ask questions and
@@ -110,8 +111,15 @@ That check runs in `cortex-training login`. Ask the user to run
 - `? Could not check …`: not an error; the job's own message will say if a
   privilege is missing.
 
+## Train on a Harbor Hub dataset
+
+Once setup works, the `train` command RL-trains a model on a Harbor Hub
+dataset from one JSON file of settings. Follow
+[harbor-hub-training.md](harbor-hub-training.md).
+
 ## More
 
+- Harbor Hub training: [harbor-hub-training.md](harbor-hub-training.md)
 - Errors and fixes: [troubleshooting.md](troubleshooting.md)
 - Setup guide: <https://github.com/snowflakedb/cortex-training/blob/main/docs/getting-started/authentication.md>
 - CLI reference: <https://github.com/snowflakedb/cortex-training/blob/main/docs/reference/cli.md>

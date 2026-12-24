@@ -228,19 +228,21 @@ class PatCredentials:
 def pat_credentials(
     connection: str | None = None,
     *,
+    config: str | None = None,
     default_database: str | None = None,
 ) -> PatCredentials:
     """Resolve a connection like :func:`resolve_connection`, without signing in, and return its PAT.
 
-    Reads only local files. Raises ValueError when the connection doesn't sign in
-    with a PAT (for example, a profile with a key file or browser sign-in), saying
-    how to get one that does.
+    Reads only local files. ``config`` names an older JSON connection file, as
+    the CLI's ``--config`` does. Raises ValueError when the connection doesn't
+    sign in with a PAT (for example, a profile with a key file or browser
+    sign-in), saying how to get one that does.
     """
     from cortex_training import _picker
     from cortex_training.client.auth import rest_host
 
     args = _resolved_args(
-        None, connection, default_database=default_database or _picker.DEFAULT_DATABASE, strict_config=False, overrides=None
+        config, connection, default_database=default_database or _picker.DEFAULT_DATABASE, strict_config=False, overrides=None
     )
     if args.base_url:
         raise ValueError("a base_url connection (a local or mock server) has no PAT to export")
