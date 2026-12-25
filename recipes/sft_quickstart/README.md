@@ -11,6 +11,11 @@ bundled data. It runs on the shared loop in `runner.py`.
 tool-calling traces, and [CaPtain robot-agent SFT](captain/README.md) for
 multimodal rows with many images each.
 
+[Decision-model SFT](decision_model/README.md) trains on your own decision
+data (a state, a question, and fixed options) to answer with one option key,
+with optional soft labels from a teacher, and scores checkpoints by
+restricted-option log-probabilities.
+
 ## Run
 
 The default is Qwen3-8B full-parameter at standard context on H200, thinking

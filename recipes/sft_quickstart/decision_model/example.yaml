@@ -1,0 +1,13 @@
+id: decision-model-sft
+title: Decision-model SFT on your own data
+status: runnable
+task: sft
+methods:
+  - full-parameter
+  - lora
+  - custom-loss
+datasets:
+  - bring-your-own decision JSONL
+precision:
+  - bfloat16
+last_validated: null

@@ -25,6 +25,7 @@ GEOMETRY_OVERRIDES = EXAMPLES / "rl_quickstart" / "geometry_grpo" / "overrides.j
 EXAMPLE_FOLDERS = (
     "sft_quickstart/conversational",
     "sft_quickstart/custom_loss",
+    "sft_quickstart/decision_model",
     "dpo_quickstart",
     "sft_quickstart/dare",
     "sft_quickstart/captain",
