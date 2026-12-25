@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -152,6 +153,9 @@ class Episode:
     prompt_messages: int = 0
     dropped: bool = False
     last_action: list[int] = field(default_factory=list)
+    # The episode's own tool, when it has one (the CadQuery task): ``tool.render(program)`` replaces the run's
+    # renderer for this episode, ``tool.reward()`` is its reward, and ``tool.note()`` is added to a render's text.
+    tool: Any = None
 
     def images(self) -> list[bytes]:
         return [part["data"] for message in self.messages for part in _parts(message) if part.get("type") == "image"]
@@ -302,6 +306,7 @@ def run_episodes(
     max_images_per_request: int = DEFAULT_MAX_IMAGES_PER_REQUEST,
     renderer: Callable[[str], list[bytes]] = cad_render.render,
     max_views: int | None = None,
+    tool_workers: int = 1,
 ) -> None:
     """Run every episode for up to ``max_turns`` turns, filling ``episode.turns``.
 
@@ -309,6 +314,9 @@ def run_episodes(
     What the policy writes never stops the run: with ``max_views`` set, renders are clamped to it and a config under
     which a prompt could overrun a cap raises before anything is sent (:func:`check_config_caps`); a render that would
     still overrun ``max_images_per_prompt`` is withheld (with a render error). Only config-level overruns raise.
+
+    Episodes with their own ``tool`` run a turn's programs on up to ``tool_workers`` threads at once (the tool must be
+    safe to call from several threads); the stub renderer always runs one program at a time.
 
     Raises:
         TooManyImagesPerPrompt: The config lets a prompt overrun ``max_images_per_prompt`` (or the target views
@@ -350,7 +358,12 @@ def run_episodes(
             if len(chunk_results) != len(chunk):
                 raise RuntimeError(f"generate returned {len(chunk_results)} results for {len(chunk)} prompts")
             results.extend(chunk_results)
-        for episode, episode_images, result in zip(live, images, results):
+        texts = [
+            result.get("text") or builder.decode([int(token) for token in result.get("token_ids") or []])
+            for result in results
+        ]
+        prepared = _run_tools(live, texts, tool_workers)
+        for index, (episode, episode_images, result) in enumerate(zip(live, images, results)):
             observation = [int(token) for token in (result.get("prompt_token_ids") or [])]
             action = [int(token) for token in (result.get("token_ids") or [])]
             if not observation or not action:
@@ -363,7 +376,7 @@ def run_episodes(
                 logprobs = sampled_token_logprobs(result, where=f"turn {turn}")
             episode.turns.append(Turn(observation=observation, action=action, images=episode_images, logprobs=logprobs))
             episode.last_action = action
-            text = result.get("text") or builder.decode(action)
+            text = texts[index]
             episode.messages.append({"role": "assistant", "content": text})
             program = extract_program(text)
             if program is None:
@@ -373,20 +386,49 @@ def run_episodes(
                 episode,
                 turn,
                 program,
-                renderer,
+                renderer if episode.tool is None else prepared.get(index, episode.tool.render),
                 max_views=max_views,
                 # A prompt must also fit one request on its own, or no chunking could send it.
                 max_images_per_prompt=min(max_images_per_prompt, max_images_per_request),
                 drop_images_older_than=drop_images_older_than,
             )
+            if episode.tool is not None and shown:
+                message["content"][0]["text"] += episode.tool.note()
             episode.last_images = rendered
             episode.messages.append(message)
             # A render is as old as the turn whose action drew it: K=1 keeps only the latest render.
             episode.image_turns.extend([turn] * len(shown))
 
 
+def _run_tools(live: Sequence[Episode], texts: Sequence[str], workers: int) -> dict[int, Callable[[str], list[bytes]]]:
+    """Start this turn's tool programs on ``workers`` threads; each value hands back its episode's outcome."""
+    jobs = [
+        (index, episode, program)
+        for index, (episode, text) in enumerate(zip(live, texts))
+        if episode.tool is not None and (program := extract_program(text)) is not None
+    ]
+    if workers <= 1 or len(jobs) <= 1:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(workers, len(jobs)), thread_name_prefix="cad-tool") as pool:
+        futures = {index: pool.submit(episode.tool.render, program) for index, episode, program in jobs}
+    return {index: _outcome(future) for index, future in futures.items()}
+
+
+def _outcome(future: Future) -> Callable[[str], list[bytes]]:
+    def renderer(_program: str) -> list[bytes]:
+        return future.result()  # the render's images, or its exception raised here
+
+    return renderer
+
+
 def episode_reward(episode: Episode) -> float:
-    """The scorer's reward: the last render compared with the problem's target views."""
+    """The scorer's reward: the last render compared with the problem's target views (or the episode's tool's).
+
+    A tool's reward comes from its own last result (for the CadQuery task, the solid itself), so a render withheld
+    by the image cap still counts.
+    """
+    if episode.tool is not None:
+        return float(episode.tool.reward())
     return cad_render.score(episode.last_images, episode.problem["target"])
 
 

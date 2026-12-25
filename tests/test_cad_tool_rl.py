@@ -497,7 +497,7 @@ def _patched_train(monkeypatch, client, logged):
 
 def _config(train, tmp_path, **settings):
     base = dict(
-        config="unused", max_steps=1, problems_per_batch=1, group_size=2, max_turns=3,
+        config="unused", renderer="stub", max_steps=1, problems_per_batch=1, group_size=2, max_turns=3,
         remove_constant_reward_groups=False, log_path=str(tmp_path),
     )
     return train.Config(**{**base, **settings})
