@@ -688,3 +688,82 @@ def test_rows_carry_sampler_logprobs_at_action_positions():
     (row,) = trajectory_to_rows([turns[0], {**turns[1], "logprobs": None}])
     assert row.logprobs is None and loop.row_logprobs(row) is None
 
+
+
+def _cad_job_body(**settings):
+    pytest.importorskip("torch")
+    pytest.importorskip("chz")
+    from recipes.cad_tool_rl import train
+    from recipes.rl_quickstart import runner
+
+    return runner.job_body(train.Config(config="unused", **settings))
+
+
+def _cad_sampling(body):
+    (sampling,) = [sub for sub in body["sub_job_configs"] if sub["job_type"] == "sampling"]
+    return sampling["inference_config"]
+
+
+def test_job_body_samples_processed_logprobs_away_from_temperature_one():
+    # use_sampler_logprobs is on by default here, so at 1.3 the sampler returns logprobs at that temperature.
+    on = _cad_job_body(temperature=1.3)
+    assert _cad_sampling(on)["vllm_config"]["extra_engine_kwargs"]["logprobs_mode"] == "processed_logprobs"
+    off = _cad_job_body(temperature=1.3, use_sampler_logprobs=False)
+    assert "logprobs_mode" not in ((_cad_sampling(off).get("vllm_config") or {}).get("extra_engine_kwargs") or {})
+    del _cad_sampling(on)["vllm_config"]["extra_engine_kwargs"]["logprobs_mode"]
+    for body in (on, off):
+        vllm_config = _cad_sampling(body).get("vllm_config") or {}
+        if not vllm_config.get("extra_engine_kwargs"):
+            vllm_config.pop("extra_engine_kwargs", None)
+        if not vllm_config:
+            _cad_sampling(body).pop("vllm_config", None)
+    assert on == off
+
+
+@pytest.mark.parametrize("top_p", [1.0, 0.5])
+def test_job_body_at_temperature_one_is_unchanged(top_p):
+    # The default temperature is 1.0, where raw logprobs already match the trainer, whatever top_p is.
+    assert _cad_job_body(top_p=top_p) == _cad_job_body(top_p=top_p, use_sampler_logprobs=False)
+
+
+def test_job_body_keeps_processed_and_refuses_raw_logprobs_mode(tmp_path):
+    import json
+
+    body = _cad_job_body(use_sampler_logprobs=False)
+    path = tmp_path / "job.json"
+    for mode in ("processed_logprobs", "raw_logprobs"):
+        vllm_config = _cad_sampling(body).setdefault("vllm_config", {})
+        vllm_config["extra_engine_kwargs"] = {"logprobs_mode": mode}
+        path.write_text(json.dumps(body), encoding="utf-8")
+        if mode == "processed_logprobs":
+            assert _cad_job_body(job_config=str(path), temperature=1.3) == body
+        else:
+            with pytest.raises(ValueError, match="logprobs_mode='raw_logprobs'"):
+                _cad_job_body(job_config=str(path), temperature=1.3)
+            assert _cad_job_body(job_config=str(path)) == body
+
+
+def test_job_body_refuses_top_p_below_one_away_from_temperature_one():
+    with pytest.raises(ValueError, match="top_p=0.5 with use_sampler_logprobs=True at temperature=1.3"):
+        _cad_job_body(temperature=1.3, top_p=0.5)
+    _cad_job_body(temperature=1.3, top_p=0.5, use_sampler_logprobs=False)
+
+
+@pytest.mark.parametrize(("temperature", "warns"), [(1.3, True), (1.0, False)])
+def test_train_main_warns_that_an_attached_job_keeps_its_logprobs_mode(monkeypatch, tmp_path, caplog, temperature, warns):
+    import logging
+
+    train = _patched_train(monkeypatch, _TrainClient(), [])
+
+    class _Stop(Exception):
+        pass
+
+    def make_client(*args, **kwargs):
+        raise _Stop
+
+    # The warning comes before the client is made; stop there rather than fake an attached job.
+    monkeypatch.setattr(train, "make_client", make_client)
+    with caplog.at_level(logging.WARNING), pytest.raises(_Stop):
+        train.main(_config(train, tmp_path, job_id="job-existing", temperature=temperature))
+    warned = [rec for rec in caplog.records if "keeps the logprobs_mode it was created with" in rec.message]
+    assert len(warned) == (1 if warns else 0)

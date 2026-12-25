@@ -168,3 +168,116 @@ def test_runner_wires_sampler_logprobs_and_zeros_padding_rows(monkeypatch):
     ]
     assert ctx["loss_mask"][2].tolist() == [0.0, 0.0, 0.0, 0.0]
     assert logged_metrics[0][1]["trainable_logprob_abs_delta_mean_all"] == pytest.approx(0.01)
+
+
+# ─── logprobs_mode on the sampling sub-job ────────────────────────────────────
+
+
+def _math_config(**settings):
+    pytest.importorskip("chz")
+    from recipes.rl_quickstart.math_grpo import train as math_train
+
+    return math_train.Config(config="unused", **settings)
+
+
+def _sampling_vllm_config(body: dict) -> dict | None:
+    (sampling,) = [sub for sub in body["sub_job_configs"] if sub["job_type"] == "sampling"]
+    return sampling["inference_config"].get("vllm_config")
+
+
+def _job_file(tmp_path, body: dict) -> str:
+    import json
+
+    path = tmp_path / "job.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    return str(path)
+
+
+def _without_vllm_config(body: dict) -> dict:
+    for sub in body["sub_job_configs"]:
+        if sub["job_type"] == "sampling":
+            sub["inference_config"].pop("vllm_config", None)
+    return body
+
+
+def test_job_body_with_sampler_logprobs_away_from_temperature_one_sets_processed_logprobs_mode():
+    off = runner.job_body(_math_config(temperature=1.3))
+    on = runner.job_body(_math_config(temperature=1.3, use_sampler_logprobs=True))
+    assert _sampling_vllm_config(on)["extra_engine_kwargs"] == {"logprobs_mode": "processed_logprobs"}
+    # Nothing else in the body changes.
+    vllm_config = dict(_sampling_vllm_config(on))
+    del vllm_config["extra_engine_kwargs"]
+    assert vllm_config == (_sampling_vllm_config(off) or {})
+    assert _without_vllm_config(on) == _without_vllm_config(off)
+
+
+@pytest.mark.parametrize("top_p", [1.0, 0.9])
+def test_job_body_at_temperature_one_is_unchanged_with_sampler_logprobs(top_p):
+    # Raw logprobs match the trainer's full-vocabulary recompute at 1.0, whatever top_p is.
+    off = runner.job_body(_math_config(temperature=1.0, top_p=top_p))
+    assert runner.job_body(_math_config(temperature=1.0, top_p=top_p, use_sampler_logprobs=True)) == off
+
+
+def test_job_body_without_sampler_logprobs_is_the_built_job(monkeypatch):
+    import copy
+
+    built = _rl_body()
+    monkeypatch.setattr(runner, "build_job", lambda *args, **kwargs: copy.deepcopy(built))
+    # Off: the body build_job made, untouched, even at a temperature other than 1 and top_p below 1.
+    assert runner.job_body(_math_config(temperature=1.3, top_p=0.9)) == built
+    assert runner.job_body(_math_config(temperature=1.0, use_sampler_logprobs=True)) == built
+    body = runner.job_body(_math_config(temperature=0.7, use_sampler_logprobs=True))
+    assert _sampling_vllm_config(body) == {"extra_engine_kwargs": {"logprobs_mode": "processed_logprobs"}}
+    assert [sub for sub in body["sub_job_configs"] if sub["job_type"] == "training"] == built["sub_job_configs"][:1]
+
+
+def test_job_file_with_processed_logprobs_mode_keeps_it(tmp_path):
+    body = runner.job_body(_math_config())
+    (sampling,) = [sub for sub in body["sub_job_configs"] if sub["job_type"] == "sampling"]
+    vllm_config = sampling["inference_config"].setdefault("vllm_config", {})
+    vllm_config["extra_engine_kwargs"] = {"logprobs_mode": "processed_logprobs", "seed": 0}
+    job_config = _job_file(tmp_path, body)
+    loaded = runner.job_body(_math_config(job_config=job_config, temperature=1.3, use_sampler_logprobs=True))
+    assert loaded == body
+
+
+def test_job_file_with_top_level_processed_logprobs_mode_is_kept_without_a_second_key(tmp_path):
+    body = runner.job_body(_math_config())
+    (sampling,) = [sub for sub in body["sub_job_configs"] if sub["job_type"] == "sampling"]
+    sampling["inference_config"].setdefault("vllm_config", {})["logprobs_mode"] = "processed_logprobs"
+    loaded = runner.job_body(
+        _math_config(job_config=_job_file(tmp_path, body), temperature=1.3, use_sampler_logprobs=True)
+    )
+    assert loaded == body
+    assert "extra_engine_kwargs" not in _sampling_vllm_config(loaded)
+
+
+@pytest.mark.parametrize(
+    ("vllm_config", "where"),
+    [
+        ({"extra_engine_kwargs": {"logprobs_mode": "raw_logprobs"}}, "vllm_config.extra_engine_kwargs.logprobs_mode"),
+        ({"extra_engine_kwargs": {"logprobs_mode": "processed_logits"}}, "vllm_config.extra_engine_kwargs.logprobs_mode"),
+        ({"logprobs_mode": "raw_logprobs"}, "vllm_config.logprobs_mode"),
+    ],
+)
+def test_job_file_with_another_logprobs_mode_is_refused(tmp_path, vllm_config, where):
+    body = runner.job_body(_math_config())
+    (sampling,) = [sub for sub in body["sub_job_configs"] if sub["job_type"] == "sampling"]
+    sampling["inference_config"]["vllm_config"] = {**(sampling["inference_config"].get("vllm_config") or {}), **vllm_config}
+    job_config = _job_file(tmp_path, body)
+    with pytest.raises(ValueError, match=f"{where}=.*needs 'processed_logprobs'") as refused:
+        runner.job_body(_math_config(job_config=job_config, temperature=1.3, use_sampler_logprobs=True))
+    mode = next(iter((vllm_config.get("extra_engine_kwargs") or vllm_config).values()))
+    reason = "returns logits, not logprobs" if mode.endswith("_logits") else "returns logprobs before the temperature"
+    assert f"{mode!r} {reason}" in str(refused.value)
+    # Without sampler logprobs, or at temperature 1.0, the file is used as is.
+    assert runner.job_body(_math_config(job_config=job_config, temperature=1.3)) == body
+    assert runner.job_body(_math_config(job_config=job_config, use_sampler_logprobs=True)) == body
+
+
+def test_top_p_below_one_with_sampler_logprobs_away_from_temperature_one_is_refused():
+    with pytest.raises(ValueError, match="top_p=0.9 with use_sampler_logprobs=True at temperature=1.3 is not supported"):
+        runner.job_body(_math_config(temperature=1.3, top_p=0.9, use_sampler_logprobs=True))
+    runner.job_body(_math_config(temperature=1.3, top_p=1.0, use_sampler_logprobs=True))
+    # eval_temperature does not decide it: eval samples train nothing.
+    runner.job_body(_math_config(temperature=1.0, top_p=0.9, eval_temperature=0.6, use_sampler_logprobs=True))

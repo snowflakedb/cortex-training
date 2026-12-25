@@ -15,7 +15,13 @@ import chz
 from cortex_training.client import media_processing_from_job
 from cortex_training.model_input import EncodedTextChunk, ImageChunk, ModelInput
 from recipes.logging import setup_logging
-from recipes.rl_quickstart.runner import job_body, processing_block, should_eval, should_save
+from recipes.rl_quickstart.runner import (
+    job_body,
+    processing_block,
+    should_eval,
+    should_save,
+    warn_attached_logprobs_mode,
+)
 from recipes.utils import (
     build_renderer,
     collate,
@@ -284,6 +290,7 @@ def evaluate(client, job_id: str, builder, sampling_params: dict, config: Config
 
 def train(config: Config) -> None:
     body = job_body(config)
+    warn_attached_logprobs_mode(config)
     subs = {sub.get("job_type"): sub for sub in body.get("sub_job_configs") or ()}
     training_sub, sampling_sub = subs.get("training") or {}, subs.get("sampling") or {}
     training = training_sub.get("training_config") or {}

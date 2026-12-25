@@ -139,9 +139,12 @@ def job_body(config: Config) -> dict:
     rl/overrides-full.json for a full-weight run, the example's own overrides.json
     (see :func:`_example_overrides`), then ``config``, with router replay filled in
     using the fixed default caps for an MoE model. A ``job_config`` file is used as
-    is instead, plus ``config``'s settings.
+    is instead, plus ``config``'s settings. With ``use_sampler_logprobs`` at a
+    training temperature other than 1.0, the sampling sub-job also gets
+    ``logprobs_mode=processed_logprobs`` and ``top_p < 1`` is refused (see
+    :func:`sampler_logprobs_mode`).
     """
-    return build_job(
+    body = build_job(
         "rl",
         model=config.model,
         context=config.context,
@@ -158,6 +161,113 @@ def job_body(config: Config) -> dict:
         idle_timeout_seconds=config.idle_timeout_seconds,
         debug_image_tag=config.debug_image_tag,
     )
+    if sampler_logprobs_mode(config):
+        set_processed_logprobs_mode(body)
+    return body
+
+
+# vLLM returns logprobs before temperature (``raw_logprobs``) unless the engine is told otherwise. The trainer
+# recomputes them at the run's temperature, so away from temperature 1.0 they must be the processed ones.
+PROCESSED_LOGPROBS_MODE = "processed_logprobs"
+
+
+def sampler_logprobs_mode(config: Config) -> bool:
+    """Whether the job's sampler must return ``processed_logprobs`` for ``config`` to train on them.
+
+    The trainer recomputes logprobs over the full vocabulary at the training ``temperature``. vLLM's default,
+    ``raw_logprobs``, is taken before temperature and top_p, so it matches at temperature 1.0 (with any top_p) and
+    the job is left as is there. At another temperature, ``processed_logprobs`` matches when ``top_p`` is 1; with
+    ``top_p < 1`` it is renormalised over the kept tokens, so neither mode matches and the run is refused.
+    ``eval_temperature`` does not count: eval samples train nothing.
+
+    Returns:
+        ``True`` when ``use_sampler_logprobs`` is on and the temperature is not 1.0.
+
+    Raises:
+        ValueError: ``use_sampler_logprobs`` at a temperature other than 1.0 with ``top_p`` below 1.
+    """
+    if not getattr(config, "use_sampler_logprobs", False) or config.temperature == 1.0:
+        return False
+    top_p = getattr(config, "top_p", 1.0)
+    if top_p is not None and top_p < 1.0:
+        raise ValueError(
+            f"top_p={top_p} with use_sampler_logprobs=True at temperature={config.temperature} is not supported: "
+            "the trainer recomputes logprobs over the full vocabulary at the temperature, and neither vLLM "
+            "logprobs mode returns those (raw_logprobs is before the temperature, processed_logprobs is "
+            "renormalised over the tokens top_p keeps). Use top_p=1.0, temperature=1.0, or "
+            "use_sampler_logprobs=False."
+        )
+    return True
+
+
+def _logprobs_mode_problem(mode: Any) -> str:
+    """Why ``mode`` doesn't give the trainer's logprobs."""
+    if isinstance(mode, str) and mode.endswith("_logits"):
+        return f"{mode!r} returns logits, not logprobs"
+    if mode == "raw_logprobs":
+        return f"{mode!r} returns logprobs before the temperature"
+    return f"{mode!r} is not a mode that returns them at that temperature"
+
+
+def warn_attached_logprobs_mode(config: Config) -> None:
+    """Warn that an attached job (``job_id=``) keeps the logprobs mode it was created with.
+
+    The job body is not submitted on attach, so a job created without ``processed_logprobs`` still returns raw
+    logprobs at a training temperature other than 1.0.
+    """
+    if config.job_id is not None and sampler_logprobs_mode(config):
+        logger.warning(
+            "Attaching to job %s: it keeps the logprobs_mode it was created with. use_sampler_logprobs=True at "
+            "temperature=%s needs the sampling sub-job's vllm_config.extra_engine_kwargs.logprobs_mode=%r; a job "
+            "created without it returns logprobs before the temperature.",
+            config.job_id,
+            config.temperature,
+            PROCESSED_LOGPROBS_MODE,
+        )
+
+
+def set_processed_logprobs_mode(body: dict) -> dict:
+    """Set the sampling sub-job's ``vllm_config.extra_engine_kwargs.logprobs_mode`` to ``processed_logprobs``.
+
+    vLLM's default, ``raw_logprobs``, is taken before temperature scaling, but the trainer recomputes logprobs at
+    the run's ``temperature``, so at a temperature other than 1.0 the importance ratios, clipping and mismatch
+    metrics would compare two different distributions. A body that already sets ``processed_logprobs``, under
+    ``extra_engine_kwargs`` or at the top of ``vllm_config``, is left as is, so the engine never gets the key twice.
+    Otherwise ``body`` is edited in place.
+
+    Returns:
+        ``body``.
+
+    Raises:
+        ValueError: The sampling sub-job sets another ``logprobs_mode``, under ``extra_engine_kwargs`` or at the
+            top of ``vllm_config``.
+    """
+    for sub in body.get("sub_job_configs") or ():
+        if not isinstance(sub, dict) or sub.get("job_type") != "sampling":
+            continue
+        inference_config = sub.setdefault("inference_config", {})
+        vllm_config = inference_config.get("vllm_config")
+        if vllm_config is None:
+            vllm_config = inference_config["vllm_config"] = {}
+        extra = vllm_config.get("extra_engine_kwargs") or {}
+        modes = [
+            (where, mapping["logprobs_mode"])
+            for where, mapping in (("vllm_config.extra_engine_kwargs", extra), ("vllm_config", vllm_config))
+            if mapping.get("logprobs_mode") is not None
+        ]
+        for where, mode in modes:
+            if mode != PROCESSED_LOGPROBS_MODE:
+                raise ValueError(
+                    f"the sampling sub-job sets {where}.logprobs_mode={mode!r}, but use_sampler_logprobs=True at a "
+                    f"temperature other than 1.0 needs {PROCESSED_LOGPROBS_MODE!r}: the trainer recomputes "
+                    f"logprobs at the run's temperature, and {_logprobs_mode_problem(mode)}. Remove the key, set it "
+                    f"to {PROCESSED_LOGPROBS_MODE!r}, or use use_sampler_logprobs=False."
+                )
+        if modes:
+            # Already processed_logprobs (at either level): keep the body, so the engine never sees two keys.
+            continue
+        vllm_config.setdefault("extra_engine_kwargs", {})["logprobs_mode"] = PROCESSED_LOGPROBS_MODE
+    return body
 
 
 def _example_overrides(config: Config) -> list[Path]:
@@ -539,6 +649,7 @@ def resume_from_checkpoint(
 
 def train(config: Config, task: Task) -> None:
     body = job_body(config)
+    warn_attached_logprobs_mode(config)
     if config.job_id is not None and config.idle_timeout_seconds is not None:
         logger.warning(
             "Ignoring idle_timeout_seconds=%s when attaching to existing job %s",

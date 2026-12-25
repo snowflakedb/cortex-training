@@ -81,7 +81,7 @@ A row with several images trains as a `RowMedia` (any number of items); `MediaPr
 | `drop_images_older_than` | `None` | Keep every image when `None`; otherwise keep the renders of the last K turns (never dropping the target views). |
 | `max_images_per_prompt` | 64 | The server's per-prompt image cap. A config under which a prompt could pass it (target views plus `views` per kept render, `views * (1 + min(max_turns - 1, drop_images_older_than))`) raises `TooManyImagesPerPrompt` before anything is sent. |
 | `max_images_per_request` | 256 | The server's per-request image cap. A turn's prompts are split into as many generate requests as it takes; only a config under which one prompt could pass it on its own raises `TooManyImagesPerRequest`, before anything is sent. |
-| `use_sampler_logprobs` | `True` | Request the sampler's per-token logprobs and send them as `old_log_probs_shifted`, at each row's action tokens. |
+| `use_sampler_logprobs` | `True` | Request the sampler's per-token logprobs and send them as `old_log_probs_shifted`, at each row's action tokens. At a `temperature` other than 1.0 the sampling sub-job then gets `vllm_config.extra_engine_kwargs.logprobs_mode=processed_logprobs`, so they are taken at that temperature, as the trainer's are; another `logprobs_mode` in a job file, or `top_p` below 1, is refused. At 1.0 the job is left as is. An attached job (`job_id=`) keeps the mode it was created with, and the run logs a warning saying so. |
 | `eval_every` | 0 | Every N steps, log `eval/reward_mean` over `n_test` held-out problems. |
 | `save_every` | 0 | Save a checkpoint every N steps; a checkpoint is always saved at the end. |
 
