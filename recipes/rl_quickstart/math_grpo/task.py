@@ -23,6 +23,23 @@ class MathProblems:
             raise ValueError("a math dataset needs at least one training problem")
 
 
+# Training sets `dataset=` accepts: name -> (HF dataset, question field, answer field).
+# The field names match tinker_cookbook's PolarisDataset and DeepMathDataset; "math" is Hendrycks MATH.
+EXTRA_DATASETS: dict[str, tuple[str, str, str]] = {
+    "polaris": ("POLARIS-Project/Polaris-Dataset-53K", "problem", "answer"),
+    "deepmath": ("zwhe99/DeepMath-103K", "question", "final_answer"),
+}
+DATASETS = ("math", *EXTRA_DATASETS)
+DATASET_NAMES = {"math": "MATH", "polaris": "Polaris-53K", "deepmath": "DeepMath-103K"}
+
+
+def check_dataset(dataset: str) -> None:
+    if dataset not in DATASETS:
+        raise ValueError(
+            f"unknown dataset {dataset!r}; choose one of {', '.join(DATASETS)}"
+        )
+
+
 def load_math(seed: int = 0) -> MathProblems:
     """Hendrycks MATH train (MATH-500 held out) + HuggingFaceH4/MATH-500 test."""
     from tinker_cookbook.recipes.math_rl.math_env import _get_hendrycks_math_test
@@ -31,6 +48,36 @@ def load_math(seed: int = 0) -> MathProblems:
 
     train_rows = _get_hendrycks_math_train().shuffle(seed=seed)
     train = [(row["problem"], extract_boxed(row["solution"])) for row in train_rows]
+    test = [
+        (row["problem"], extract_boxed(row["solution"]))
+        for row in _get_hendrycks_math_test()
+    ]
+    return MathProblems(train=train, test=test or None)
+
+
+def load_problems(dataset: str = "math", seed: int = 0) -> MathProblems:
+    """Train on ``dataset``; the held-out set is always MATH-500.
+
+    Polaris and DeepMath ship only a train split, so they are evaluated on
+    MATH-500 like MATH is (``eval_every=0`` skips it). Rows without a question
+    or an answer are dropped, as tinker_cookbook does; answers are graded the
+    same way as MATH's.
+    """
+    check_dataset(dataset)
+    if dataset == "math":
+        return load_math(seed=seed)
+
+    from datasets import load_dataset
+    from tinker_cookbook.recipes.math_rl.math_env import _get_hendrycks_math_test
+    from tinker_cookbook.recipes.math_rl.math_grading import extract_boxed
+
+    path, question_field, answer_field = EXTRA_DATASETS[dataset]
+    rows = load_dataset(path, split="train").shuffle(seed=seed)
+    train = [
+        (str(row[question_field]), str(row[answer_field]))
+        for row in rows
+        if row.get(question_field) and row.get(answer_field)
+    ]
     test = [
         (row["problem"], extract_boxed(row["solution"]))
         for row in _get_hendrycks_math_test()
@@ -50,9 +97,9 @@ def convo_prefix() -> list[dict[str, str]]:
     return list(MathEnv.standard_fewshot_prefix())
 
 
-def build_prompt(question: str, renderer) -> list[int]:
+def build_prompt(question: str, renderer, *, fewshot: bool = True) -> list[int]:
     conversation = [
-        *convo_prefix(),
+        *(convo_prefix() if fewshot else []),
         {"role": "user", "content": question + question_suffix()},
     ]
     return renderer.build_generation_prompt(conversation).to_ints()
@@ -164,12 +211,19 @@ class MathTask:
     format_coef: float = FORMAT_COEF
     name: str = "MATH"
     evaluation_name: str = "MATH-500"
+    # False drops the few-shot turn before each problem.
+    fewshot: bool = True
+    # Training set: "math", "polaris" or "deepmath" (see load_problems).
+    dataset: str = "math"
+
+    def __post_init__(self) -> None:
+        check_dataset(self.dataset)
 
     def load(self, *, seed: int) -> MathProblems:
-        return load_math(seed=seed)
+        return load_problems(self.dataset, seed=seed)
 
     def build_prompt(self, problem: str, renderer) -> list[int]:
-        return build_prompt(problem, renderer)
+        return build_prompt(problem, renderer, fewshot=self.fewshot)
 
     def score_response(
         self,

@@ -42,8 +42,16 @@ python -m recipes.rl_quickstart.math_grpo.train \
 | `max_tokens=`, `temperature=` | 4096, 1.0 | Rollout sampling |
 | `max_steps=` | 10 | Training steps |
 | `eval_every=`, `n_test=` | 10, all | MATH-500 eval cadence (`0` skips it) and size |
-| `use_sampler_logprobs=` | false | Request compact sampler log-probs (`logprobs=0`, `return_sampled_logprobs_only=true`) and send `context["old_log_probs_shifted"]`. Activates GRPO importance weighting and `eps_clip` clipping (changing the training gradient, not only logged metrics) and emits `trainable_logprob_*` trainer-vs-sampler agreement metrics |
-| `save_every=` | 0 | Save a `weights-only` checkpoint every N steps for evaluating intermediate snapshots (no optimizer state for resuming; `0` saves only at the end, and the final step always saves once) |
+| `dataset=` | `math` | Training problems: `math` (Hendrycks MATH, MATH-500 held out), `polaris` ([POLARIS-Project/Polaris-Dataset-53K](https://huggingface.co/datasets/POLARIS-Project/Polaris-Dataset-53K), `problem` and `answer`), or `deepmath` ([zwhe99/DeepMath-103K](https://huggingface.co/datasets/zwhe99/DeepMath-103K), `question` and `final_answer`). Polaris and DeepMath have only a train split, so every choice evaluates on MATH-500 (`eval_every=0` skips it); MATH-500 problems aren't removed from them. Answers are graded like MATH's. Any other name is refused when the config is built |
+| `fewshot=` | true | `false` drops the few-shot turn before each problem (training and eval prompts), for long rollouts where the short worked example pulls responses short |
+| `use_sampler_logprobs=` | false | Opt-in. Request compact sampler log-probs (`logprobs=0`, `return_sampled_logprobs_only=true`) and send `context["old_log_probs_shifted"]`. Activates GRPO importance weighting and `eps_clip` clipping (changing the training gradient, not only logged metrics) and emits `trainable_logprob_*` trainer-vs-sampler agreement metrics. A rollout that comes back without log-probs raises, unless the run asked for metrics only (`mismatch_metrics=true`, `correction=none`). At a `temperature` other than 1.0, the job's sampling sub-job gets `vllm_config.extra_engine_kwargs.logprobs_mode=processed_logprobs`, so the sampler's log-probs are taken at that temperature, as the trainer's are; a job file that sets another `logprobs_mode` is refused, and so is `top_p` below 1, where neither mode matches the trainer. At 1.0 the job is left as is. An attached job (`job_id=`) keeps the mode it was created with, and the run logs a warning saying so |
+| `mismatch_metrics=` | false | Opt-in; needs `use_sampler_logprobs=true`. Log the `mismatch/*` metrics each step (see [Trainer and sampler mismatch](#trainer-and-sampler-mismatch)). Each step then costs one extra no-grad trainer forward. With `use_sampler_logprobs=false` the run logs a warning and no mismatch metrics. If the forward returns no logprobs, a metrics-only run warns once and logs no mismatch metrics on such steps; with a correction the run raises |
+| `correction=` | `none` | Opt-in client-side off-policy correction that works with any server loss: `none`, `tis`, or `geo_mask`. Needs `use_sampler_logprobs=true`. With `tis` or `geo_mask`, `old_log_probs_shifted` carries the trainer's own log-probabilities (`pi_old`) instead of the sampler's, so the server's ratio and `eps_clip` don't count the mismatch a second time. A rollout without sampler log-probs, or a trainer forward without usable logprobs, raises. `tis` and `geo_mask` refuse to start with router replay (see [Trainer and sampler mismatch](#trainer-and-sampler-mismatch)) |
+| `tis_cap=` | 2.0 | `tis`: each sampled token's advantage is multiplied by `min(pi_old / mu, tis_cap)` |
+| `geo_mask_low=`, `geo_mask_high=` | 0.99, 1.01 | `geo_mask`: a sequence whose geometric-mean ratio `exp(mean(log pi_old - log mu))` leaves `[geo_mask_low, geo_mask_high]` gets an all-zero loss mask |
+| `save_every=` | 0 | Every N steps, save a `weights-only` checkpoint for evaluating intermediate snapshots (`0` saves only the final `weights-only` checkpoint; the final step never saves a periodic one) |
+| `resumable_every=` | 0 | Opt-in. Every N steps, save a `resumable` checkpoint (weights and optimizer state) and record the step to continue from, `problems_per_batch`, and the dataset seed in `log_path/resume-JOB_ID.json` (`0` saves none; the final step never saves one). Independent of `save_every` |
+| `resume=` | false | Opt-in. With `job_id=`, load the job's newest `resumable` checkpoint (weights and optimizer state), make the sampler serve those weights, and continue from the data position after it. Rollouts aren't seeded per step, so later steps see the same problems in the same order as an uninterrupted run but can sample different responses. Refuses with `NoResumableCheckpointError` when the job has no resumable checkpoint or `log_path` holds no step for it, and with `ResumeMismatchError` (a `NoResumableCheckpointError`) when the checkpoint was saved with another `problems_per_batch` or dataset seed |
 | `poll_timeout=` | client default (1800s) | Client request poll timeout in seconds for `/generate`, `/forward-backward`, `/save`, etc.; overrides any `poll_timeout` in a legacy JSON connection file |
 | `idle_timeout_seconds=` | server default (1800s) | Server idle job reclamation timeout in seconds when creating a job (`0` disables reclamation; otherwise `300`–`604800`). Ignored with `job_id=`, and retained in the saved job record if replayed via `job_config=` |
 | `weight_sync_format=` | server default | `vllm` or `hf` for full-parameter weight sync. LoRA jobs always sync `lora` |
@@ -143,15 +151,58 @@ Model-specific job fields are documented in the reference docs:
   for Qwen3.5-family models; turn it off if a job runs out of memory): see
   [REST API `model_options`](../../docs/reference/rest-api.md#model_options).
 
+## Trainer and sampler mismatch
+
+For each sampled token of a trained rollout, `mu` is the sampler's log-probability
+of the token (from generate) and `pi` is the trainer's log-probability of the same
+token under the weights that sampled it (`pi_old`, from a no-grad forward before
+the step's update). With `d = pi - mu` and `ratio = exp(d) = pi_old / mu`, every
+metric is a token mean over the step's sampled tokens unless stated otherwise:
+
+| Metric | Definition |
+|---|---|
+| `mismatch/k3_kl` | mean(`ratio - 1 - d`), the k3 estimate of KL(sampler ‖ trainer) |
+| `mismatch/is_ratio_std` | population standard deviation of `ratio` over tokens |
+| `mismatch/clip_frac` | fraction of tokens with `ratio` outside [0.8, 1.2] |
+| `mismatch/logprob_diff_p99`, `mismatch/logprob_diff_p999` | 99th and 99.9th percentile of `abs(d)` over tokens |
+| `mismatch/kl_sample_train_v1` | mean(`mu - pi`) |
+| `mismatch/kl_sample_train_v2` | mean(`0.5 * (mu - pi)^2`) |
+| `mismatch/max_abs_diff` | max of `abs(d)` over tokens |
+
+The same names are logged over subsets of tokens: `mismatch/depth_<start>_<end>/`
+for response depths `start` to `end - 1` (the first sampled token is depth 0, in
+50-token buckets, only buckets with tokens), `mismatch/first300/` for depths 0 to
+299, and `mismatch/images_<n>/` for the rollouts whose prompt holds `n` images
+(`images_0` for text). Padding rows aren't included. In a metrics-only run
+(`correction=none`), a step where some rollouts came back without sampler
+log-probs logs a warning and no mismatch metrics, doesn't train on those
+rollouts, and sends the sampler log-probs of the others; if none has them, the
+run raises.
+
+With router replay, the training forward can't replay the sampler's routing yet,
+so that forward sends no router replay fields and runs under the trainer's own
+routing, while the trained pass still replays the sampler's. The `mismatch/*`
+metrics then compare the trainer under its own routing with the sampler, which
+includes any routing difference, and each step logs `mismatch/trainer_routing`
+= 1.0 (0.0 would mean the forward replayed the sampler's routing). For the same
+reason, `correction=tis` and `correction=geo_mask` refuse to start with router
+replay: their `pi_old` must be computed under the trained pass's routing.
+
+`correction=tis` logs `correction/frac_capped`, the fraction of sampled tokens
+whose ratio was above `tis_cap`. `correction=geo_mask` logs
+`correction/frac_masked`, the fraction of trained sequences it masked; a step
+where it masks every sequence logs a warning and skips the optimizer step.
+
 ## Evaluation and logs
 
-Training logs reward, correctness, format, rollout counts and loss. By default
-(`use_sampler_logprobs=false`), `/forward-backward` omits `old_log_probs_shifted`,
-so GRPO uses detached trainer log-probabilities as π_old (`approx_kl=0`,
-`clip_ratio=0`, `importance_weight=1`) and `eps_clip` has no effect. Pass
-`use_sampler_logprobs=true` to enable importance weighting and `eps_clip`
-clipping against the sampler policy (which changes the gradient, not just the
-logged metrics) and emit `trainable_logprob_*` agreement metrics (see
+Training logs reward, correctness, format, rollout counts and loss. With
+`use_sampler_logprobs=true` (opt-in), `/forward-backward` carries the sampler's
+log-probabilities as `old_log_probs_shifted`, which enables importance weighting
+and `eps_clip` clipping against the sampler policy and emits
+`trainable_logprob_*` agreement metrics. By default (`use_sampler_logprobs=false`) it
+omits them, so GRPO uses detached trainer log-probabilities as π_old
+(`approx_kl=0`, `clip_ratio=0`, `importance_weight=1`) and `eps_clip` has no
+effect (see
 [REST API section 10.3](../../docs/reference/rest-api.md#103-arctictraining-extensions)).
 MATH-500 accuracy is logged as `test/env/all/correct`. After the final save, the example
 prints a matching `recipes.inference.evaluate` command that uses the same

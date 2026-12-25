@@ -2578,6 +2578,12 @@ stays a DSSST1 frame either way.
 ceiling for byte `forward()` `/operation` posts (integer bytes, default 16 MiB,
 minimum 16 KiB). Frames larger than that are split into request chunks.
 
+`CORTEX_TRAINING_FWD_BWD_CHUNK_BYTES` (largest request in bytes, at least
+16,384, default 60 MiB), `CORTEX_TRAINING_FWD_BWD_MIN_UPLOAD_BYTES_PER_S` (slowest
+upload rate a request is given time for, in bytes per second), and
+`CORTEX_TRAINING_FWD_BWD_CHUNK_RETRIES` (resends per request, default
+`max_retries`) tune forward-backward uploads on slow or lossy networks. All are unset by default. See the REST API reference, section 9.3.
+
 ### Troubleshooting
 
 If no profile is found, run `cortex-training login` to set one up, or pass

@@ -47,6 +47,10 @@ dev = [
     "mypy>=0.990",
     "ruff==0.17.5",
 ]
+# The CAD tool-loop recipe's CadQuery task (recipes/cad_tool_rl, renderer="cadquery"); about 1.3 GB installed.
+cad = [
+    "cadquery==2.8.0",
+]
 
 [tool.setuptools.package-data]
 # The agent skill ships with the package (see `cortex-training skills install`).

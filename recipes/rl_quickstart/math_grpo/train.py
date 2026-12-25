@@ -1,8 +1,10 @@
 """MATH task entrypoint for the shared GRPO runner."""
 
 import chz
+from recipes.rl_quickstart.math_grpo.task import DATASET_NAMES
 from recipes.rl_quickstart.math_grpo.task import FORMAT_COEF
 from recipes.rl_quickstart.math_grpo.task import MathTask
+from recipes.rl_quickstart.math_grpo.task import check_dataset
 from recipes.rl_quickstart.runner import train
 
 
@@ -31,6 +33,11 @@ class Config:
     temperature: float = 1.0
     top_p: float = 1.0
     format_coef: float = FORMAT_COEF
+    # False drops the few-shot turn before each problem.
+    fewshot: bool = True
+    # Training set: "math" (Hendrycks MATH), "polaris" (Polaris-53K) or "deepmath" (DeepMath-103K).
+    # All three evaluate on MATH-500.
+    dataset: str = "math"
 
     max_steps: int = 10
     eps_clip: float = 0.2
@@ -44,9 +51,21 @@ class Config:
     n_test: int | None = None
     eval_temperature: float | None = None
     eval_max_tokens: int | None = None
-    # Request per-token sampler log-probs and send them as old_log_probs_shifted so the server logs
-    # trainer-vs-sampler log-prob agreement and activates GRPO importance weighting / clipping.
+    # Request the sampler's log-prob of every sampled token and send them as old_log_probs_shifted, so the
+    # server logs trainer-vs-sampler agreement and activates GRPO importance weighting and eps_clip clipping.
     use_sampler_logprobs: bool = False
+    # Log mismatch/* metrics (sampler vs trainer log-probs of the sampled tokens) each step.
+    mismatch_metrics: bool = False
+    # Client-side correction: "none", "tis" (advantage times min(pi_old / mu, tis_cap)), or "geo_mask"
+    # (drop a sequence whose geometric-mean ratio leaves [geo_mask_low, geo_mask_high]).
+    correction: str = "none"
+    tis_cap: float = 2.0
+    geo_mask_low: float = 0.99
+    geo_mask_high: float = 1.01
+    # Restore weights, optimizer state, and the data cursor from job_id's newest resumable checkpoint (opt-in).
+    resume: bool = False
+    # Opt-in: every N steps, save a resumable checkpoint (weights and optimizer state) for resume=True; 0 = off.
+    resumable_every: int = 0
     # Client poll timeout in seconds; None keeps the client default (1800s).
     poll_timeout: float | None = None
     # Job idle reclamation timeout in seconds (300-604800, or 0 to disable); None keeps the server default (1800s).
@@ -64,8 +83,22 @@ class Config:
     sf_tracking: bool = False
 
 
+    @chz.validate
+    def _check_dataset(self) -> None:
+        check_dataset(self.dataset)
+
+
+def make_task(config: Config) -> MathTask:
+    return MathTask(
+        format_coef=config.format_coef,
+        name=DATASET_NAMES[config.dataset],
+        fewshot=config.fewshot,
+        dataset=config.dataset,
+    )
+
+
 def main(config: Config) -> None:
-    train(config, MathTask(format_coef=config.format_coef))
+    train(config, make_task(config))
 
 
 if __name__ == "__main__":

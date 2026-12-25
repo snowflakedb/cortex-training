@@ -211,3 +211,36 @@ def test_runner_logs_idle_timeout_on_attach_and_replayed_job_config(monkeypatch,
             _EmptyTask(),
         )
     assert any("Loaded job_config saved.json sets idle_timeout_seconds=0" in rec.message for rec in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("settings", "warns"),
+    [
+        ({"job_id": "job-existing", "temperature": 1.3, "use_sampler_logprobs": True}, True),
+        ({"job_id": "job-existing", "temperature": 1.0, "use_sampler_logprobs": True}, False),
+        ({"job_id": "job-existing", "temperature": 1.3}, False),
+        ({"temperature": 1.3, "use_sampler_logprobs": True}, False),
+    ],
+)
+def test_runner_warns_that_an_attached_job_keeps_its_logprobs_mode(monkeypatch, caplog, settings, warns):
+    pytest.importorskip("chz")
+    from recipes.rl_quickstart.math_grpo import train as math_train
+
+    class _EmptyTask:
+        name = evaluation_name = "empty"
+
+        def load(self, *, seed):
+            return SimpleNamespace(train=[], test=None)
+
+    _patch_runner(
+        monkeypatch,
+        _rl_body(),
+        client=SimpleNamespace(),
+        logged_metrics=[],
+        save_calls=[],
+        client_calls=[],
+    )
+    with caplog.at_level(logging.WARNING, logger=runner.__name__):
+        runner.train(math_train.Config(max_steps=0, eval_every=0, **settings), _EmptyTask())
+    warned = [rec for rec in caplog.records if "keeps the logprobs_mode it was created with" in rec.message]
+    assert len(warned) == (1 if warns else 0)

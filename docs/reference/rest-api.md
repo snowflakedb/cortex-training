@@ -1158,6 +1158,20 @@ split across several chunks. Each chunk is posted to the same path; only the
 last response may carry the `request_id`. See
 [section 9.3](#93-request-chunking).
 
+**Gradient accumulation (opt-in).** A forward-backward frame may carry a
+top-level boolean `accumulate` next to `args` and `kwargs`. `true` keeps the
+job's gradient-accumulation window open, so the next forward-backward adds to
+the same gradients; the following `/step` applies them once.
+`forward_backward(job_id, data, accumulate=True)` sets the flag by rewriting
+only the frame's header (tensor bytes are unchanged); without `accumulate` the
+frame is sent as before. `forward_backward_accumulated(job_id, kwargs, *,
+max_items=N, max_bytes=B, grad_accumulation_normalization=None,
+learning_rate=None, media_processing=None)` splits the batch's rows, in order,
+into calls of at most `N` rows whose frame is at most `B` bytes (as many rows as
+fit), sends every call but the last with `accumulate: true` and the last
+without it, then submits one `/step` with `learning_rate` and the normaliser.
+It doesn't poll; it returns the forward-backward request ids, then the step's.
+
 **Router replay coordination belongs in frame operation metadata.** For requests that replay sampler routing, encode `router_replay` with `wire.dumps(..., metadata=...)` and use the sampling zone ID returned by bootstrap, not the public sampling sub-job ID. See [section 7.4](#74-bootstrap-router-replay) for the source/target mapping and encoding example.
 
 Typical polled result:
@@ -1203,6 +1217,13 @@ The field is optional. `step(job_id)` sends `{}`. When `learning_rate` is
 provided, it overrides `training_config.optimizer.lr` and any configured
 DeepSpeed learning-rate schedule for that step; omitting it leaves the job's
 configured optimizer or scheduler learning rate in effect.
+
+`grad_accumulation_normalization` (optional) is how gradients accumulated over
+several forward-backward calls (see `accumulate` in
+[section 6.1](#61-forwardbackward---post-job_idforward-backward)) are scaled
+before the step: `"num_loss_tokens"`, `"num_sequences"`, or `"none"`. Absent
+means today's behaviour. `step(job_id, grad_accumulation_normalization=...)`
+sends it; `step(job_id)` still sends `{}`.
 
 Immediate response:
 
@@ -2989,6 +3010,26 @@ The final chunk schedules work and returns the pollable `request_id`. Retrying a
 final chunk after losing its response can return a new `request_id`, but both
 request records resolve through the same at-most-once forward-backward
 execution.
+
+The client builds each chunk frame only when it sends it (`wire.iter_byte_chunks`,
+which takes the arguments of `encode_byte_chunks` and yields the same chunks one
+at a time), so memory holds the original frame plus one chunk. A chunk's bytes are deterministic, so a resend of
+chunk `i`, or the one replay from chunk `0`, carries the same bytes, group id,
+and frame hash.
+
+Forward-backward uploads have opt-in knobs; each is a `CortexTrainingClient`
+argument and an environment variable, and unset keeps the behaviour above:
+
+| Argument | Environment variable | Effect |
+|---|---|---|
+| `fwd_bwd_chunk_bytes` | `CORTEX_TRAINING_FWD_BWD_CHUNK_BYTES` | `max_bytes` for the chunks, at least 16,384 (default 60 MiB). No posted chunk is larger. |
+| `fwd_bwd_min_upload_bytes_per_s` | `CORTEX_TRAINING_FWD_BWD_MIN_UPLOAD_BYTES_PER_S` | Each non-final chunk is posted with `timeout=(connect, max(read, len(chunk) / rate))`, where `(connect, read)` is `request_timeout`. |
+| `fwd_bwd_chunk_retries` | `CORTEX_TRAINING_FWD_BWD_CHUNK_RETRIES` | How many times one chunk post that failed with a temporary error is resent (default `max_retries`); then the call raises that error. |
+
+The argument wins over the environment variable. A resend never changes the
+group id or frame hash, so the server applies the batch at most once. A
+`chunk_group_restart_required` 409 still replays once from chunk `0`; there is
+no other resume point.
 
 ### 9.4 Encoded results
 

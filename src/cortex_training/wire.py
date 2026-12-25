@@ -46,6 +46,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import warnings
+from collections.abc import Iterator
 from typing import Any
 
 import torch
@@ -164,6 +166,46 @@ def _read_header(data: bytes) -> dict:
     return header.get("__metadata__", {}) or {}
 
 
+def with_top_level_value(frame: Any, key: str, value: Any) -> bytes:
+    """Return ``frame`` with JSON ``value`` set under top-level dict ``key``.
+
+    Only the header is rewritten: the tensor bytes are reused as they are, so
+    this costs one copy of the frame and never decodes a tensor. The frame's
+    top-level object must be a dict.
+    """
+    if not isinstance(frame, (bytes, bytearray, memoryview)):
+        raise WireError("with_top_level_value expects frame bytes")
+    view = memoryview(frame)
+    if len(view) < 8:
+        raise WireError("payload too short to be a DSSST1 safetensors blob")
+    header_len = int.from_bytes(view[:8], "little")
+    if header_len <= 0 or 8 + header_len > len(view) or header_len > _MAX_HEADER_BYTES:
+        raise WireError("invalid DSSST1 safetensors header length")
+    header = json.loads(bytes(view[8 : 8 + header_len]).decode("utf-8"))
+    meta = header.get("__metadata__") or {}
+    raw = meta.get(_STRUCT_KEY)
+    if raw is None:
+        raise WireError("DSSST1 structure missing from safetensors header")
+    info = json.loads(raw)
+    tree = info.get("tree")
+    if not isinstance(tree, list) or not tree:
+        raise WireError("DSSST1 frame has no structure tree")
+    if tree[0] == "j" and isinstance(tree[1], dict):
+        tree = ["j", {**tree[1], key: value}]
+    elif tree[0] == "d":
+        items = [item for item in tree[1] if item[0] != key]
+        items.append([key, ["j", value]])
+        tree = ["d", items]
+    else:
+        raise WireError("DSSST1 frame's top-level object is not a dict")
+    info["tree"] = tree
+    meta[_STRUCT_KEY] = json.dumps(info)
+    header["__metadata__"] = meta
+    encoded = json.dumps(header, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    encoded += b" " * (-len(encoded) % 8)
+    return b"".join((len(encoded).to_bytes(8, "little"), encoded, view[8 + header_len :]))
+
+
 def loads(data: Any) -> Any:
     """Deserialize a frame produced by :func:`dumps`.
 
@@ -239,7 +281,7 @@ def _tensor_to_bytes(tensor: Any) -> bytes:
 
 
 def _make_byte_chunk_frame(
-    frame: bytes,
+    frame: bytes | memoryview,
     *,
     frame_sha256: str,
     kind: str,
@@ -250,18 +292,169 @@ def _make_byte_chunk_frame(
     start: int,
     end: int,
 ) -> bytes:
+    """Build one chunk frame: the safetensors layout ``dumps`` writes, built directly.
+
+    Writing the header ourselves copies the payload range exactly once and fixes
+    the order of the header's metadata keys, so re-encoding a chunk for a retry
+    gives the same bytes. ``loads`` and ``read_byte_chunk_metadata`` read it as
+    any other frame.
+    """
     key = _chunk_key(kind)
+    view = frame if isinstance(frame, memoryview) else memoryview(frame)
     desc: dict[str, Any] = {
         "chunk_idx": chunk_idx,
         "total_chunks": total_chunks,
         "frame_sha256": frame_sha256,
-        "frame_size_bytes": len(frame),
+        "frame_size_bytes": len(view),
     }
     if group_id is not None:
         desc["chunk_group_id"] = group_id
     if operation is not None:
         desc["operation"] = operation
-    return dumps({_CHUNK_PAYLOAD_KEY: _bytes_to_tensor(frame[start:end])}, metadata={key: desc})
+    length = end - start
+    if length <= 0:
+        # Degenerate empty payload: keep the generic path.
+        return dumps({_CHUNK_PAYLOAD_KEY: torch.zeros(0, dtype=torch.uint8)}, metadata={key: desc})
+    tree = json.dumps({"v": WIRE_FORMAT_VERSION, "tree": ["d", [[_CHUNK_PAYLOAD_KEY, ["t", _CHUNK_PAYLOAD_KEY]]]]})
+    header_obj = {
+        "__metadata__": {_OP_KEY: json.dumps({key: desc}), _STRUCT_KEY: tree},
+        _CHUNK_PAYLOAD_KEY: {"dtype": "U8", "shape": [length], "data_offsets": [0, length]},
+    }
+    header = json.dumps(header_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    header += b" " * (-len(header) % 8)
+    return b"".join((len(header).to_bytes(8, "little"), header, view[start:end]))
+
+
+class ByteChunkPlan:
+    """A lazily encoded split of one DSSST1 frame into byte-range chunk frames.
+
+    ``chunk(idx)`` builds one chunk frame on demand, so at most one chunk is
+    held in memory besides the original frame. Iterating yields the same bytes
+    ``encode_byte_chunks`` returns. When no chunking is needed (and
+    ``force_chunk`` is false) the plan has one item, the original frame, and
+    ``chunk_group_id`` is ``None``.
+    """
+
+    def __init__(
+        self,
+        frame: Any,
+        *,
+        kind: str,
+        operation: str | None = None,
+        max_bytes: int = 0,
+        chunk_group_id: str | None = None,
+        force_chunk: bool = False,
+    ) -> None:
+        if not isinstance(frame, (bytes, bytearray, memoryview)):
+            raise WireError("encode_byte_chunks expects frame bytes")
+        self._frame = frame if isinstance(frame, bytes) else bytes(frame)
+        self._view = memoryview(self._frame)
+        self._kind = kind
+        self._operation = operation
+        self._passthrough = not force_chunk and (max_bytes <= 0 or len(self._frame) <= max_bytes)
+        self.chunk_group_id: str | None = None
+        self.frame_sha256: str | None = None
+        if self._passthrough:
+            self._ranges = [(0, len(self._frame))]
+            return
+        if 0 < max_bytes <= _DEFAULT_CHUNK_OVERHEAD_BYTES:
+            raise WireError(f"max_bytes must exceed {_DEFAULT_CHUNK_OVERHEAD_BYTES} bytes")
+        # Hash once: every chunk carries the same whole-frame digest.
+        self.frame_sha256 = hashlib.sha256(self._view).hexdigest()
+        group_id = chunk_group_id if kind == "request" else None
+        if kind == "request" and not group_id:
+            import uuid
+
+            group_id = str(uuid.uuid4())
+        self.chunk_group_id = group_id
+        size = len(self._frame)
+        if max_bytes <= 0:
+            self._ranges = [(0, size)]
+            return
+        payload_size = max_bytes - _DEFAULT_CHUNK_OVERHEAD_BYTES
+        while True:
+            ranges = [(start, min(start + payload_size, size)) for start in range(0, size, payload_size)] or [(0, 0)]
+            self._ranges = ranges
+            if self._fits(max_bytes):
+                return
+            if payload_size == 1:
+                raise WireError("max_bytes is too small to hold one DSSST1 byte chunk frame")
+            payload_size = max(1, payload_size // 2)
+
+    def _fits(self, max_bytes: int) -> bool:
+        # A chunk's frame is its payload plus a header whose size grows only with
+        # the digit counts of its index and payload length. So the largest frame
+        # is the last full-size chunk or the final chunk; probe just those.
+        total = len(self._ranges)
+        probes = {total - 1}
+        full = self._ranges[0][1] - self._ranges[0][0]
+        for idx in range(total - 1, -1, -1):
+            start, end = self._ranges[idx]
+            if end - start == full:
+                probes.add(idx)
+                break
+        return all(len(self.chunk(idx)) <= max_bytes for idx in sorted(probes))
+
+    @property
+    def total_chunks(self) -> int:
+        """The number of chunk frames in the plan."""
+        return len(self._ranges)
+
+    def __len__(self) -> int:
+        return len(self._ranges)
+
+    def chunk(self, idx: int) -> bytes:
+        """Build and return chunk frame ``idx``."""
+        if self._passthrough:
+            if idx != 0:
+                raise IndexError(idx)
+            return self._frame
+        start, end = self._ranges[idx]
+        return _make_byte_chunk_frame(
+            self._view,
+            frame_sha256=self.frame_sha256 or "",
+            kind=self._kind,
+            operation=self._operation,
+            group_id=self.chunk_group_id,
+            chunk_idx=idx,
+            total_chunks=len(self._ranges),
+            start=start,
+            end=end,
+        )
+
+    def payload_bytes(self, idx: int) -> int:
+        """The number of original-frame bytes chunk ``idx`` carries."""
+        start, end = self._ranges[idx]
+        return end - start
+
+    def __iter__(self) -> Iterator[bytes]:
+        for idx in range(len(self._ranges)):
+            yield self.chunk(idx)
+
+
+def iter_byte_chunks(
+    frame: bytes,
+    *,
+    kind: str,
+    operation: str | None = None,
+    max_bytes: int = 0,
+    chunk_group_id: str | None = None,
+    force_chunk: bool = False,
+) -> Iterator[bytes]:
+    """Yield the chunk frames :func:`encode_byte_chunks` returns, building each when it is taken.
+
+    Only the chunk being yielded is held besides ``frame``. The split is planned
+    (and argument errors raised) when the iterator is created.
+    """
+    plan = ByteChunkPlan(
+        frame,
+        kind=kind,
+        operation=operation,
+        max_bytes=max_bytes,
+        chunk_group_id=chunk_group_id,
+        force_chunk=force_chunk,
+    )
+    return iter(plan)
 
 
 def encode_byte_chunks(
@@ -277,66 +470,19 @@ def encode_byte_chunks(
 
     Returns ``[frame]`` when no chunking is needed unless ``force_chunk`` is
     true. Chunk frames contain a 1-D uint8 ``payload`` tensor plus metadata
-    under ``request_chunk`` or ``result_chunk``.
+    under ``request_chunk`` or ``result_chunk``. :class:`ByteChunkPlan` gives
+    the same chunks one at a time.
     """
-    if not isinstance(frame, (bytes, bytearray, memoryview)):
-        raise WireError("encode_byte_chunks expects frame bytes")
-    frame = bytes(frame)
-    if not force_chunk and (max_bytes <= 0 or len(frame) <= max_bytes):
-        return [frame]
-    if 0 < max_bytes <= _DEFAULT_CHUNK_OVERHEAD_BYTES:
-        raise WireError(f"max_bytes must exceed {_DEFAULT_CHUNK_OVERHEAD_BYTES} bytes")
-
-    # Hash once: every chunk carries the same whole-frame digest, and the sizing
-    # loop may rebuild the chunk list more than once.
-    frame_sha256 = hashlib.sha256(frame).hexdigest()
-
-    group_id = chunk_group_id if kind == "request" else None
-    if kind == "request" and not group_id:
-        import uuid
-
-        group_id = str(uuid.uuid4())
-
-    if max_bytes <= 0:
-        return [
-            _make_byte_chunk_frame(
-                frame,
-                frame_sha256=frame_sha256,
-                kind=kind,
-                operation=operation,
-                group_id=group_id,
-                chunk_idx=0,
-                total_chunks=1,
-                start=0,
-                end=len(frame),
-            )
-        ]
-
-    payload_size = max_bytes - _DEFAULT_CHUNK_OVERHEAD_BYTES
-    while True:
-        ranges = [(start, min(start + payload_size, len(frame))) for start in range(0, len(frame), payload_size)] or [
-            (0, 0)
-        ]
-        total = len(ranges)
-        chunks = [
-            _make_byte_chunk_frame(
-                frame,
-                frame_sha256=frame_sha256,
-                kind=kind,
-                operation=operation,
-                group_id=group_id,
-                chunk_idx=idx,
-                total_chunks=total,
-                start=start,
-                end=end,
-            )
-            for idx, (start, end) in enumerate(ranges)
-        ]
-        if all(len(chunk) <= max_bytes for chunk in chunks):
-            return chunks
-        if payload_size == 1:
-            raise WireError("max_bytes is too small to hold one DSSST1 byte chunk frame")
-        payload_size = max(1, payload_size // 2)
+    return list(
+        ByteChunkPlan(
+            frame,
+            kind=kind,
+            operation=operation,
+            max_bytes=max_bytes,
+            chunk_group_id=chunk_group_id,
+            force_chunk=force_chunk,
+        )
+    )
 
 
 def read_byte_chunk_metadata(frame: Any) -> dict | None:

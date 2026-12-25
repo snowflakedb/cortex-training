@@ -165,6 +165,23 @@ one RL API. Its backend can be Cortex Training or an on-prem Arctic Platform
 deployment, so it is also the better fit for portable RL recipes and framework
 integrations.
 
+### Large batches and flaky networks
+
+`CortexTrainingClient` can upload large forward-backward batches in smaller
+pieces, with timeouts sized for a slow link and more retries, for example
+`CortexTrainingClient(..., fwd_bwd_chunk_bytes=8 * 1024 * 1024,
+fwd_bwd_min_upload_bytes_per_s=100_000, fwd_bwd_chunk_retries=30)`, or the
+matching `CORTEX_TRAINING_FWD_BWD_*` environment variables. A resent piece is
+never applied twice.
+
+To train on one batch in several smaller passes with one optimizer step
+(gradient accumulation), call
+`client.forward_backward_accumulated(job_id, kwargs, max_items=8,
+grad_accumulation_normalization="num_loss_tokens")`, where `kwargs` holds the
+batch's tensors (`input_ids`, `labels`, ...). It sends every part but the last
+with `accumulate=True`, then one `step`, and returns all their request IDs. See the REST API reference,
+sections 6.1, 6.2, and 9.3.
+
 ## Documentation
 
 - **New users:** [account setup and first job](https://github.com/snowflakedb/cortex-training/blob/main/docs/getting-started/README.md)
