@@ -890,10 +890,11 @@ sampling sub-jobs and can be repeated — see
 
 #### DP Size Compatibility
 
-When changing `n_gpus` from the checkpoint's source job, create the target
-training sub-job with `"load_optimizer_states": false` in its `training_config`.
-This cannot be changed at load time. See
-[DP size compatibility](rest-api.md#dp-size-compatibility) for the constraint.
+A load that changes `n_gpus` from the checkpoint's source job keeps the
+optimizer states. To start the optimizer fresh instead, create the target
+training sub-job with `"load_optimizer_states": false` in its `training_config`;
+this cannot be changed at load time. See
+[DP size compatibility](rest-api.md#dp-size-compatibility).
 
 This is the runtime load path. Create-time initialization from a checkpoint
 saved by Cortex Training still uses

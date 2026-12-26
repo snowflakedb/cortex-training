@@ -11,7 +11,6 @@ Training checkpoints and sampling weights serve different purposes:
 - Weight synchronization updates a sampling sub-job from a training sub-job
   during colocated reinforcement learning.
 
-Changing data-parallel size while loading requires optimizer state loading to
-be disabled when the job is created. See the
+Changing data-parallel size while loading keeps the optimizer states. See the
 [CLI reference](../reference/cli.md#load-a-checkpoint-into-a-running-job) for
 the current commands and constraints.
