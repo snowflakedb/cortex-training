@@ -156,3 +156,30 @@ def test_no_catalog_lora_file_targets_8bit_served_experts():
                 checked.add(path)
                 assert client_peft.lora_expert_targets(peft) == [], f"{path} puts LoRA on {precision} experts"
     assert set(INKLING_LORA_FILES) <= checked
+
+
+EXPERT_SUFFIXES = (["w1", "w2", "w3"], ["mlp.experts.w2"], ["layers.3.mlp.experts.w1"], ["model.layers.0.mlp.experts.w3"])
+
+
+@pytest.mark.parametrize("targets", EXPERT_SUFFIXES, ids=lambda targets: targets[0])
+def test_expert_parameters_targeted_by_suffix_are_refused(targets):
+    """PEFT takes a target_parameters entry that ends a parameter's name after a dot, so ``w1`` alone attaches to
+    every model.layers.<i>.mlp.experts.w1: refused like ``experts.w1``, typed or raw."""
+    peft = {**ATTENTION_LORA, "target_parameters": targets}
+    with pytest.raises(ValidationError, match="BF16-served experts"):
+        _sampling(INKLING, peft)
+    with pytest.raises(ValueError, match="BF16-served experts"):
+        _validate_raw_sub_job_configs(_raw(INKLING, peft, "sampling"))
+
+
+@pytest.mark.parametrize("target", ["mlp.w1", "layers.3.w1", "w4", "wq_du"])
+def test_names_that_end_no_expert_parameter_are_not_expert_targets(target):
+    assert client_peft.lora_expert_targets({"target_parameters": [target]}) == []
+
+
+def test_expert_lora_on_the_released_inkling_2_small_is_refused():
+    """The released checkpoint's config.json declares ModelOpt NVFP4 (its experts are NVFP4 and MXFP8)."""
+    model_name = "thinkingmachines/Inkling-2-Small"
+    assert client_peft.served_expert_precision(model_name) == "NVFP4"
+    with pytest.raises(ValidationError, match=rf"{model_name}.*NVFP4"):
+        _sampling(model_name, EXPERT_LORA)

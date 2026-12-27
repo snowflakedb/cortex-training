@@ -123,7 +123,14 @@ INKLING2_SERVED_QUANTIZATION: dict[str, dict[str, Any]] = {
         "scale_fmt": "ue8m0",
         "modules_to_not_convert": ["model.llm.unembed", "model.visual", "model.llm.layers.*.attn.*"],
     },
+    # NVFP4 experts with some MXFP8 layers (its hf_quant_config.json); config.json declares NVFP4.
+    "thinkingmachines/Inkling-2-Small": {"quant_method": "modelopt", "quant_algo": "NVFP4"},
 }
+
+# Inkling 2's routed expert parameters as the trainer names them, model.layers.<i>.mlp.experts.w1/w2/w3 (None: the
+# layer index).
+_EXPERT_PARAMETER_PATH = ("model", "layers", None, "mlp", "experts")
+_EXPERT_PARAMETER_LEAVES = ("w1", "w2", "w3")
 
 
 def expert_precision_from_quantization(quantization: dict[str, Any] | None) -> str | None:
@@ -149,15 +156,27 @@ def served_expert_precision(model_name: Any) -> str | None:
     return expert_precision_from_quantization(INKLING2_SERVED_QUANTIZATION[model_name])
 
 
+def _names_experts(target: str) -> bool:
+    return any(part.startswith("experts") for part in target.split("."))
+
+
+def _takes_expert_parameter(target: str) -> bool:
+    """Whether PEFT's ``target_parameters`` matching (a parameter name equal to *target*, or ending in ``"." +
+    target``) takes an Inkling 2 routed expert: ``w1``, ``experts.w1``, ``layers.3.mlp.experts.w1`` and so on."""
+    *path, leaf = target.split(".")
+    if leaf not in _EXPERT_PARAMETER_LEAVES or len(path) > len(_EXPERT_PARAMETER_PATH):
+        return False
+    tail = _EXPERT_PARAMETER_PATH[len(_EXPERT_PARAMETER_PATH) - len(path) :]
+    return all(part.isdigit() if want is None else part == want for want, part in zip(tail, path))
+
+
 def lora_expert_targets(peft_config: dict[str, Any]) -> list[str]:
     """The ``target_parameters`` and ``target_modules`` of *peft_config* that name the MoE experts."""
-    targets = list(peft_config.get("target_parameters") or [])
+    parameters = [target for target in peft_config.get("target_parameters") or [] if isinstance(target, str)]
     modules = peft_config.get("target_modules") or []
-    targets += [modules] if isinstance(modules, str) else list(modules)
-    return [
-        target
-        for target in targets
-        if isinstance(target, str) and any(part.startswith("experts") for part in target.split("."))
+    modules = [modules] if isinstance(modules, str) else [target for target in modules if isinstance(target, str)]
+    return [target for target in parameters if _names_experts(target) or _takes_expert_parameter(target)] + [
+        target for target in modules if _names_experts(target)
     ]
 
 
