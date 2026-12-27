@@ -43,6 +43,13 @@ _FULL_STANDARD_LONG = [
     "long/h200-inference-full",
     "long/h200-training-full",
 ]
+# LoRA training and inference files for both contexts.
+_LORA_STANDARD_LONG = [
+    "standard/h200-inference-lora",
+    "standard/h200-training-lora",
+    "long/h200-inference-lora",
+    "long/h200-training-lora",
+]
 
 
 def _b300(files: list[str]) -> list[str]:
@@ -94,7 +101,7 @@ EXPECTED_FILES = {
     ],
     "openai/gpt-oss-120b": ["long/h200-inference-full"],
     "google/gemma-3-4b-it": _FULL_STANDARD_LONG,
-    "google/gemma-4-31B-it": _FULL_STANDARD_LONG,
+    "google/gemma-4-31B-it": _FULL_STANDARD_LONG + _LORA_STANDARD_LONG + _b300(_LORA_STANDARD_LONG),
     "google/medgemma-4b-it": _FULL_STANDARD_LONG,
     "google/medgemma-1.5-4b-it": _FULL_STANDARD_LONG,
     "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16": _FULL_STANDARD_LONG + _b300(_FULL_STANDARD_LONG),
@@ -140,10 +147,10 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 24,
-        "files": 173,
-        "training": 83,
-        "inference": 90,
-        "rl": 80,
+        "files": 181,
+        "training": 87,
+        "inference": 94,
+        "rl": 84,
         "distillation": 1,
     }
 
