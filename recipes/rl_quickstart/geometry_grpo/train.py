@@ -78,8 +78,16 @@ class Config:
     # models only: an Inkling 2 model must name its own image (debug_image_tag=), or main refuses the run.
     debug_image_tag: str | None = None
     eval_every: int = 5
+    save_every: int = 0
     eval_temperature: float | None = 0.0
     eval_max_tokens: int | None = None
+    # Request per-token sampler log-probs and send them as old_log_probs_shifted so the server logs
+    # trainer-vs-sampler log-prob agreement and activates GRPO importance weighting / clipping.
+    use_sampler_logprobs: bool = False
+    # Client poll timeout in seconds; None keeps the client default (1800s).
+    poll_timeout: float | None = None
+    # Job idle reclamation timeout in seconds (300-604800, or 0 to disable); None keeps the server default (1800s).
+    idle_timeout_seconds: int | None = None
     # Full-parameter weight sync format, vllm or hf; None uses the server default (hf for Inkling 2 Small, which
     # refuses vllm). LoRA jobs always sync lora.
     weight_sync_format: str | None = None

@@ -63,7 +63,6 @@ OUT_SOURCE_CHECKPOINT = "source_checkpoint"
 OUT_CREATED_ON = "created_on"
 OUT_COMMENT = "comment"
 OUT_DROPPED = "dropped"
-OUT_DEPLOYMENTS = "deployments"
 OUT_WARNING = "warning"
 
 # Keys of a version's ``SHOW VERSIONS`` metadata that registration writes.
@@ -92,10 +91,6 @@ REGISTRATION_WAIT_SECONDS = 95 * 60.0
 # How long a wait keeps asking about an operation ID Snowflake doesn't know
 # before it decides the ID is wrong.
 REGISTRATION_NOT_FOUND_SECONDS = 60.0
-
-# ``SHOW MODEL DEPLOYMENTS`` statuses that no longer block a drop. A FAILED or
-# TERMINATED deployment still blocks it until the deployment is dropped.
-ENDED_MODEL_DEPLOYMENT_STATUSES = frozenset({"DROPPED", "DELETED"})
 
 # Connector QueryStatus names, grouped by the operation state they mean.
 _SUCCEEDED_QUERY_STATUSES = frozenset({"SUCCESS"})

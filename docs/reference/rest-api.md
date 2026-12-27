@@ -1199,7 +1199,10 @@ In the default `"strict"` mode these keys are absent.
 {"learning_rate": 0.00002}
 ```
 
-The field is optional. `step(job_id)` sends `{}`.
+The field is optional. `step(job_id)` sends `{}`. When `learning_rate` is
+provided, it overrides `training_config.optimizer.lr` and any configured
+DeepSpeed learning-rate schedule for that step; omitting it leaves the job's
+configured optimizer or scheduler learning rate in effect.
 
 Immediate response:
 
@@ -1705,7 +1708,10 @@ Each entry maps a token id to an object that includes `logprob`: the
 log probability of that token given everything before it. With `0`, the map
 holds only the token that actually appears at that position; a positive value
 `k` also includes the `k` most likely alternatives. The token id is a JSON
-object key, so it can arrive as a string.
+object key, so it can arrive as a string. Passing
+`"return_sampled_logprobs_only": true` alongside `logprobs` returns `logprobs`
+as a compact `list[float]` aligned 1:1 with `token_ids` instead of per-position
+token dictionaries.
 
 `prompt_logprobs` scores a known token sequence without decoding or
 re-tokenizing it: send the sequence as a pre-tokenized prompt with
@@ -3239,6 +3245,29 @@ enough to keep each worker's share in one call. Two rejections come later:
 ratio control without `use_cispo_loss` is rejected. A worker raises both when it
 resolves the loss, before any forward pass.
 
+#### Trainer-vs-sampler log-probability agreement metrics
+
+When `/forward-backward` includes `context["old_log_probs_shifted"]` (sampler
+log probabilities requested per [Per-token log probabilities](#per-token-log-probabilities)
+and aligned per [section 10.4](#104-shifted-log-probability-convention)), GRPO
+computes importance ratios, clipping, and `approx_kl` against the sampler
+policy, and `result["metrics"]` reports agreement across all trainable
+(`loss_mask > 0`) tokens:
+
+- `trainable_logprob_count_all` — number of trainable tokens compared.
+- `trainable_logprob_abs_delta_mean_all` and `trainable_logprob_abs_delta_max_all` —
+  mean and max `|log_p_trainer - log_p_sampler|`.
+- `trainable_logprob_signed_delta_mean_all` and `trainable_logprob_frac_positive_all` —
+  mean signed delta and fraction of tokens where `log_p_trainer > log_p_sampler`.
+- `trainable_logprob_lowvar_all/mean`, `trainable_logprob_lowvar_all/min`, and
+  `trainable_logprob_lowvar_all/max` — mean, min, and max of the k3 estimator
+  described under [Ratio controls for the CISPO loss](#ratio-controls-for-the-cispo-loss).
+
+When `old_log_probs_shifted` is omitted, GRPO defaults `old_log_probs` to the
+detached trainer log probabilities (`π_old = π_new`), so `approx_kl` and
+`clip_ratio` report `0`, `importance_weight` reports `1`, and the
+`trainable_logprob_*` metrics are not emitted.
+
 #### Teacher term for on-policy distillation
 
 On server versions that include it, the `grpo` and `ap_grpo` losses accept a
@@ -4115,10 +4144,14 @@ the deployment, for example speculative decoding:
               "vllm_config": {"speculative_config": {"method": "ngram", "num_speculative_tokens": 4}}}
 ```
 
-The client checks only the sizes it can compare with the spec. The service
-checks the other options, so a new engine option needs no client release.
-`speculative_config.model` may name a base model as a draft; a training
-checkpoint can't be a draft yet.
+The client checks only the sizes it can compare with the spec, and the shape
+and characters of `extra_env`: names can't be empty or contain `=` or NUL, and
+values can't contain NUL. The service checks the other options, so a new engine
+option needs no client release. The service refuses an `extra_env` name or a
+value it doesn't support, and its error at create lists the supported ones. On
+some deployments it doesn't check names or values and passes them to the
+engine unchanged. `speculative_config.model` may name a base model as a
+draft; a training checkpoint can't be a draft yet.
 
 Client-side checks (all others are left to the server):
 
@@ -4137,7 +4170,7 @@ Client-side checks (all others are left to the server):
 | `inference` | `max_seq_len` required; `vllm_config` optional, and an object |
 | `vllm_config.tensor_parallel_size`, `vllm_config.pipeline_parallel_size` | positive integers; their product (each 1 if unset) equals `gpus_per_replica` |
 | `vllm_config.max_model_len` | a positive integer equal to `max_seq_len` |
-| `vllm_config.extra_env` | refused: not supported for model deployments yet |
+| `vllm_config.extra_env` | optional; an object of engine environment variables whose names are non-empty strings without `=`; values must be strings; neither can contain NUL. It's sent unchanged; the server refuses a name or a value it doesn't support, and its error at create lists the supported ones; on some deployments it doesn't check names or values (see above). Don't put secrets in it: `describe` shows it as stored |
 
 Which models can be deployed, and the minimum GPUs per replica each needs, is
 decided by the server (`Unsupported model for a model deployment: <name>`), as
@@ -4156,12 +4189,12 @@ The spec becomes a `POST /deployments` body:
 }
 ```
 
-`vllm_config` is the spec's, with `max_model_len` set to `max_seq_len`. When
-the spec sets neither `tensor_parallel_size` nor `pipeline_parallel_size`,
-`tensor_parallel_size` is `gpus_per_replica`. Either way the server runs
-`min_replicas * gpus_per_replica` GPUs. The source is sent as the spec gives it,
-except that a checkpoint source becomes
-`{"type": "checkpoint", "model": <the source job's model>, "checkpoint": {"job_id", "checkpoint_id"}}`
+`vllm_config` is the spec's (including `extra_env`, unchanged), with
+`max_model_len` set to `max_seq_len`. When the spec sets neither
+`tensor_parallel_size` nor `pipeline_parallel_size`, `tensor_parallel_size` is
+`gpus_per_replica`. Either way the server runs `min_replicas * gpus_per_replica`
+GPUs. The source is sent as the spec gives it, except that a checkpoint source
+becomes `{"type": "checkpoint", "model": <the source job's model>, "checkpoint": {"job_id", "checkpoint_id"}}`
 and a `registry_model` source becomes
 `{"type": "registry_model", "registry_model": {"name", "version"}}`. A
 `PRODUCTION` body also has `deployment.name`. The response is `{"job_id", "model_id": "sf-ct-<UUID>"}`,
@@ -4336,6 +4369,7 @@ accepted by `create`. `spec.inference.vllm_config` is the sub-job's stored
 `inference_config.vllm_config`, as stored, as a job read returns it: it
 includes the sizes the client or service filled in, and numbers may be floats.
 It is left out when the record stores no `vllm_config`. `get`, `list`, and `wait` don't return it.
+Don't put secrets in `extra_env`: `describe` shows it as stored.
 
 Missing metadata is reported, not guessed:
 
@@ -4640,15 +4674,13 @@ gets an `error`, and stays in a `kind`-filtered list. `created_on` is turned
 from the SQL API's seconds, or the Connector's timestamp, into an ISO 8601 time
 in UTC.
 `drop_registered_model` first checks with `SHOW MODELS` that the model is a
-`CORTEX_TRAINING` model. Unless `force`, it then reads `SHOW MODEL DEPLOYMENTS
-IN ACCOUNT FOR MODEL ... [VERSION ...]`, which finds deployments by the model's
-ID, and drops nothing while a named deployment still serves the model or
-version. It then runs `DROP MODEL` or `ALTER MODEL ... DROP VERSION`, resent
-only if the first one never reached Snowflake. The client's database and
-schema are quoted in this SQL when they need it.
-The server itself refuses both while a named deployment uses the model
-(`402156`, "Model is being used by MODEL DEPLOYMENT"); the client then
-returns `dropped: false` with a `warning`. The server also refuses dropping a
+`CORTEX_TRAINING` model. It then runs `DROP MODEL` or `ALTER MODEL ... DROP
+VERSION`, resent only if the first one never reached Snowflake. The client's
+database and schema are quoted in this SQL when they need it. `force` has no
+effect.
+The server refuses both while a named deployment in any schema uses the model
+or version (`402156`, "Model is being used by MODEL DEPLOYMENT"); the client
+then returns `dropped: false` with a `warning`. The server also refuses dropping a
 model's only version (`092958`) or its default version (`092922`).
 A statement that the SQL API answers with 202 (still running) is read again
 until it ends, for up to `poll_timeout`, so an empty result always means a

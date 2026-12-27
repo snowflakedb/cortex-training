@@ -1076,12 +1076,116 @@ def test_engine_options_are_sent_with_sizes_that_fill_gpus_per_replica(vllm_conf
         ({"tensor_parallel_size": True}, "inference.vllm_config.tensor_parallel_size must be a positive integer"),
         ({"max_model_len": 4096}, "inference.vllm_config.max_model_len 4096 must equal inference.max_seq_len 8192"),
         ({"max_model_len": "8192"}, "inference.vllm_config.max_model_len must be a positive integer"),
-        ({"extra_env": {"A": "1"}}, "inference.vllm_config.extra_env is not supported for model deployments"),
     ],
 )
 def test_engine_options_that_contradict_the_spec_are_refused(vllm_config, error):
     with pytest.raises(ValueError, match=re.escape(error)):
         engine_spec(vllm_config)
+
+
+EXTRA_ENV = "inference.vllm_config.extra_env"
+
+
+@pytest.mark.parametrize(
+    ("extra_env", "error"),
+    [
+        ("MY_FLAG=1", f"{EXTRA_ENV} must be an object, got str"),
+        (["MY_FLAG"], f"{EXTRA_ENV} must be an object, got list"),
+        (None, f"{EXTRA_ENV} must be an object, got NoneType"),
+        *[
+            ({"MY_FLAG": v}, f"{EXTRA_ENV} name starting 'MY_FLAG' must be a string, got {type(v).__name__}")
+            for v in (1, 1.5, True, None, {"a": "1"})
+        ],
+        ({"OK": "1", "MY_FLAG": 0}, f"{EXTRA_ENV} name starting 'MY_FLAG' must be a string, got int"),
+        ({"": "1"}, f"{EXTRA_ENV} name must not be empty"),
+        ({1: "1"}, f"{EXTRA_ENV} names must be strings, got int"),
+        ({"MY_TOKEN=s3cret": ""}, f"{EXTRA_ENV} name starting 'MY_TOKEN' must not contain '=' or NUL"),
+        ({"MY_TOKEN\0x=s3cret": ""}, f"{EXTRA_ENV} name starting 'MY_TOKEN' must not contain '=' or NUL"),
+        ({"=s3cret": ""}, f"{EXTRA_ENV} name starting '' must not contain '=' or NUL"),
+        ({"K" * 1000 + "=v": ""}, f"{EXTRA_ENV} name starting '{'K' * 64}' must not contain '=' or NUL"),
+        ({"K" * 1000: 1}, f"{EXTRA_ENV} name starting '{'K' * 64}' must be a string, got int"),
+        ({"A\nB": 1}, f"{EXTRA_ENV} name starting 'A\\nB' must be a string, got int"),
+        ({"MY_FLAG": "x\0y"}, f"{EXTRA_ENV} name starting 'MY_FLAG' must not contain NUL"),
+    ],
+)
+def test_malformed_extra_env_is_refused(extra_env, error):
+    # An exact match also proves nothing past the cut, such as a secret, is shown.
+    with pytest.raises(ValueError) as raised:
+        engine_spec({"extra_env": extra_env})
+    assert str(raised.value) == error
+
+
+@pytest.mark.parametrize(("setting", "fragment"), [(12345, "12345"), ("s3cr\0t", "s3cr")])
+def test_extra_env_errors_never_echo_the_value(setting, fragment):
+    with pytest.raises(ValueError) as error:
+        engine_spec({"extra_env": {"MY_TOKEN": setting}})
+    message = str(error.value)
+    assert str(setting) not in message
+    assert repr(setting) not in message
+    assert fragment not in message
+
+
+@pytest.mark.parametrize(
+    "extra_env", [{}, {"MY_FLAG": "1"}, {"MY_FLAG": ""}, {"a": "x", "B_2": "y z"}, {"MY_FLAG": "a=b"}]
+)
+def test_extra_env_of_strings_is_accepted_and_sent_unchanged(extra_env):
+    spec = engine_spec({"extra_env": extra_env})
+    assert spec._to_deployments_body()["inference"]["vllm_config"] == {
+        "extra_env": extra_env,
+        "tensor_parallel_size": 4,
+        "max_model_len": 8192,
+    }
+    assert spec.to_public_spec()["inference"]["vllm_config"]["extra_env"] == extra_env
+
+
+def test_create_posts_extra_env_with_the_other_engine_options():
+    instance = posting_client()
+    value = deployment_spec(gpus=4)
+    value["inference"]["vllm_config"] = {
+        "extra_env": {"MY_FLAG": "1"},
+        "tensor_parallel_size": 4,
+        "speculative_config": {"method": "dflash", "num_speculative_tokens": 15},
+    }
+
+    instance.create_model_deployment(value)
+
+    assert instance._session.post.call_args.kwargs["json"]["inference"] == {
+        "max_seq_len": 8192,
+        "vllm_config": {
+            "extra_env": {"MY_FLAG": "1"},
+            "tensor_parallel_size": 4,
+            "speculative_config": {"method": "dflash", "num_speculative_tokens": 15},
+            "max_model_len": 8192,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("extra_env", "error"),
+    [
+        ({"A=B": "1"}, "extra_env name starting 'A' must not contain '=' or NUL"),
+        ({"MY_FLAG": "x\0y"}, "extra_env name starting 'MY_FLAG' must not contain NUL"),
+    ],
+)
+def test_create_refuses_extra_env_the_os_rejects_without_posting(extra_env, error):
+    instance = posting_client()
+    value = deployment_spec(gpus=4)
+    value["inference"]["vllm_config"] = {"extra_env": extra_env}
+
+    with pytest.raises(ValueError, match=re.escape(error)):
+        instance.create_model_deployment(value)
+    instance._session.post.assert_not_called()
+
+
+@pytest.mark.parametrize("extra_env", [{"MY_FLAG": 1}, "not an object"])
+def test_reading_a_deployment_that_stores_malformed_extra_env_tolerates_it(extra_env):
+    job = marked_job()
+    job["sub_jobs"][0]["inference_config"]["vllm_config"]["extra_env"] = extra_env
+
+    metadata = client_module._model_deployment_metadata(job, DEPLOYMENT_ID, engine_options=True)
+
+    assert (metadata["replicas"], metadata["gpus_per_replica"]) == (3, 2)
+    assert metadata["vllm_config"]["extra_env"] == extra_env
 
 
 def test_inference_still_refuses_unknown_keys():

@@ -289,7 +289,7 @@ class TestRunnerMediaPrompts:
         monkeypatch.setattr(runner, "make_client", lambda *args, **kwargs: _Client())
         monkeypatch.setattr(runner, "running_job", lambda client, body, job_id=None: nullcontext(job_id or "job-1"))
         monkeypatch.setattr(runner, "write_job_record", lambda config, body: None)
-        monkeypatch.setattr(runner, "setup_logging", lambda *args, **kwargs: ml_logger)
+        monkeypatch.setattr(runner, "setup_logging", lambda *args, **kwargs: nullcontext(ml_logger))
         monkeypatch.setattr(
             runner,
             "forward_backward_step",

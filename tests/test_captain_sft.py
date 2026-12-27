@@ -20,6 +20,7 @@ from __future__ import annotations
 import io
 import sys
 from contextlib import contextmanager
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -268,9 +269,11 @@ class TestConstantNormalizer:
         monkeypatch.setattr(
             runner,
             "setup_logging",
-            lambda *args, **kwargs: SimpleNamespace(
-                log_metrics=lambda metrics, step: logged.append(metrics),
-                close=lambda: None,
+            lambda *args, **kwargs: nullcontext(
+                SimpleNamespace(
+                    log_metrics=lambda metrics, step: logged.append(metrics),
+                    close=lambda: None,
+                )
             ),
         )
         monkeypatch.setattr(runner, "forward_backward_step", forward_backward_step)

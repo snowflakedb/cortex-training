@@ -232,7 +232,13 @@ def test_tc4_describe_returns_the_full_record_without_internal_ids(ready_deploym
     assert described["schema"].upper() == connection().schema.upper()
     for field in ("created_at", "creator", "owner_role"):
         assert described.get(field), f"describe has no {field}: {described}"
-    assert described["spec"] == base_spec()
+    # describe also reports the engine options create sent: the sizes the spec implies.
+    expected_spec = base_spec()
+    expected_spec["inference"]["vllm_config"] = {
+        "tensor_parallel_size": expected_spec["deployment"]["gpus_per_replica"],
+        "max_model_len": expected_spec["inference"]["max_seq_len"],
+    }
+    assert described["spec"] == expected_spec
     assert_only_deployment_ids(described, deployment_id)
 
 

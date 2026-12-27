@@ -410,8 +410,10 @@ cortex-training model-deployment describe SUPPORT_BOT
 cortex-training model-deployment drop SUPPORT_BOT
 ```
 
-Only a role that owns the deployment can drop it. A registered model that a
-deployment still serves can't be dropped: drop the deployment first.
+Only a role that owns the deployment can drop it. A registered model or
+version that a `PRODUCTION` deployment still serves can't be dropped: drop the
+deployment first. An `EVALUATION` deployment doesn't block the drop; see
+[CLI reference: Registered Models](../../reference/cli.md#registered-models).
 
 ## 8. Tune the engine
 
@@ -445,9 +447,19 @@ Other vLLM options go in by name, such as `reasoning_parser`,
                 "extra_engine_kwargs": {"seed": 0}}
 ```
 
-The service checks these options and refuses one it doesn't accept when you
-create the deployment. `describe` shows the engine options as the service
-stored them, including the sizes filled in at create; `list` doesn't show them.
+`extra_env` sets environment variables for the engine. The client checks that
+it's an object whose names are non-empty strings without `=`; values must be
+strings, so write `"1"`, not `1`, and neither can contain a NUL character. The
+service refuses a name or a value it doesn't support, and its error at create
+lists the supported ones. On some deployments it doesn't check names or
+values and passes them to the engine unchanged. Don't put secrets in
+`extra_env`: the service stores the values, and `describe` and `--dry-run`
+print them.
+
+The service checks the other engine options and refuses one it doesn't accept
+when you create the deployment. `describe` shows the engine options as the
+service stored them, including the sizes filled in at create; `list` doesn't
+show them.
 
 ## Reference
 

@@ -43,3 +43,43 @@ ZeRO stage 3 also fails before submission; use stage 1 or 2. Everything else,
 schema for its fields. To see a complete job with every field, write one with
 `python -m recipes.utils` (see
 [Create a job config from the command line](../../../recipes/README.md#create-a-job-config-from-the-command-line)).
+
+## Learning rate precedence
+
+When a learning rate appears in more than one place, the winning value is
+decided in two stages:
+
+1. **Job creation (lowest to highest priority):**
+   1. The model catalog training file (`training_config.optimizer.lr`).
+   2. The recipe's shared `overrides.json` (and `overrides-full.json` for
+      full-parameter RL runs).
+   3. Any task-specific `overrides.json` beside the entry point.
+   4. The `lr=` command-line argument, which always wins over all files above.
+
+   When you pass `job_config=`, that file replaces layers 1–3 (the catalog
+   file, shared overrides, and any task-specific `overrides.json`), and `lr=`
+   still overrides it.
+2. **Runtime (`POST /{job_id}/step`):**
+   - Passing `{"learning_rate": ...}` in a `/step` request overrides
+     `training_config.optimizer.lr` (and any DeepSpeed LR scheduler configured on
+     the job) for that step. Omitting it uses the job's configured optimizer or
+     scheduler learning rate.
+   - The RL quickstart runner passes the `learning_rate` read from its built job
+     body on every `/step`. When attaching to an existing job with `job_id=`,
+     pass matching `lr=` or `job_config=` so `/step` does not overwrite the
+     attached job's learning rate with the default catalog/override value.
+
+## Timeouts (`idle_timeout_seconds` and `poll_timeout`)
+
+Two independent timeouts govern long-running jobs and slow steps (such as large
+rollout batches or heavy client-side scoring):
+
+- **`idle_timeout_seconds` (server-side job reclamation):** set on the
+  create-job body (or `idle_timeout_seconds` in `CortexTrainingClient.create_job`).
+  Defaults to `1800` seconds (30 minutes) of inactivity between API calls. Set
+  to `0` to disable idle reclamation, or any integer from `300` to `604800` (7
+  days). See [REST API `idle_timeout_seconds`](../rest-api.md#idle_timeout_seconds).
+- **`poll_timeout` (client-side wait):** how long `CortexTrainingClient.poll_request`
+  waits for a single async request (`/generate`, `/forward-backward`, `/save`,
+  etc.) before raising `TimeoutError`. Defaults to `1800.0` seconds (30
+  minutes); pass `poll_timeout=...` when constructing `CortexTrainingClient`.

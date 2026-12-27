@@ -717,7 +717,16 @@ def _run_rl_example(monkeypatch, tmp_path, events, *, fail=None, renderer_error=
         renderer = type("Renderer", (), {"get_stop_sequences": lambda self: ["<|im_end|>"]})()
         return type("Tokenizer", (), {"pad_token_id": 0, "eos_token_id": 0})(), renderer, "fake"
 
-    ml_logger = type("Logger", (), {"log_metrics": lambda self, *args, **kwargs: None, "close": lambda self: None})()
+    ml_logger = type(
+        "Logger",
+        (),
+        {
+            "__enter__": lambda self: self,
+            "__exit__": lambda self, *_exc: self.close(),
+            "log_metrics": lambda self, *args, **kwargs: None,
+            "close": lambda self: None,
+        },
+    )()
     monkeypatch.setattr(runner, "write_job_record", write_job_record)
     monkeypatch.setattr(runner, "build_renderer", build_renderer)
     monkeypatch.setattr(runner, "make_client", lambda config_path, connection=None, **kw: _FakeJobClient(events, fail))
@@ -856,7 +865,16 @@ def test_rl_weight_sync_format_applies_to_full_parameter_runs(tmp_path, monkeypa
     syncs: list[dict] = []
     renderer = type("Renderer", (), {"get_stop_sequences": lambda self: ["<|im_end|>"]})()
     tokenizer = type("Tokenizer", (), {"pad_token_id": 0, "eos_token_id": 0})()
-    ml_logger = type("Logger", (), {"log_metrics": lambda self, *args, **kwargs: None, "close": lambda self: None})()
+    ml_logger = type(
+        "Logger",
+        (),
+        {
+            "__enter__": lambda self: self,
+            "__exit__": lambda self, *_exc: self.close(),
+            "log_metrics": lambda self, *args, **kwargs: None,
+            "close": lambda self: None,
+        },
+    )()
     monkeypatch.setattr(runner, "CONFIGS_DIR", tmp_path / "configs")
     monkeypatch.setattr(runner, "build_renderer", lambda model_name, renderer_name=None: (tokenizer, renderer, "fake"))
     monkeypatch.setattr(runner, "make_client", lambda config_path, connection=None, **kw: _RolloutClient([]))

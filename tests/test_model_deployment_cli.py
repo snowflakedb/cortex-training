@@ -444,6 +444,42 @@ def test_create_dry_run_keeps_engine_options(tmp_path, monkeypatch):
     assert json.loads(stdout.getvalue())["inference"] == inference
 
 
+@pytest.mark.parametrize(
+    ("extra_env", "error"),
+    [
+        ({"MY_FLAG": "1"}, None),
+        ({"MY_FLAG": 1}, "inference.vllm_config.extra_env name starting 'MY_FLAG' must be a string, got int"),
+        ({"A=B": "1"}, "inference.vllm_config.extra_env name starting 'A' must not contain '=' or NUL"),
+        ({"A\0B": "1"}, "inference.vllm_config.extra_env name starting 'A' must not contain '=' or NUL"),
+        ({"MY_FLAG": "x\0y"}, "inference.vllm_config.extra_env name starting 'MY_FLAG' must not contain NUL"),
+    ],
+)
+def test_create_dry_run_checks_the_shape_of_extra_env(tmp_path, extra_env, error):
+    inference = {"max_seq_len": 8192, "vllm_config": {"extra_env": extra_env}}
+    spec_path = tmp_path / "deployment.json"
+    spec_path.write_text(
+        json.dumps(
+            {
+                "deployment": {"class": "EVALUATION", "min_replicas": 1, "gpus_per_replica": 1, "gpu_type": "H200"},
+                "source": {"type": "base_model", "model": "Qwen/Qwen3-1.7B"},
+                "inference": inference,
+            }
+        )
+    )
+    stdout, stderr = io.StringIO(), io.StringIO()
+
+    result = cli.main(
+        ["model-deployment", "create", "--spec", str(spec_path), "--dry-run"], stdout=stdout, stderr=stderr
+    )
+
+    if error is None:
+        assert result == 0
+        assert json.loads(stdout.getvalue())["inference"] == inference
+    else:
+        assert result == 1
+        assert error in stderr.getvalue()
+
+
 def test_create_dry_run_reports_spec_errors(tmp_path):
     spec_path = tmp_path / "deployment.json"
     spec_path.write_text(json.dumps({"deployment": {"class": "EVALUATION"}}))

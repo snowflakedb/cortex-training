@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass
 from dataclasses import field
 from pathlib import Path
@@ -838,9 +839,11 @@ def _patch_runner(monkeypatch, client, tokenizer_for=lambda model: _Tokenizer())
     monkeypatch.setattr(
         runner,
         "setup_logging",
-        lambda config, client=None, job_id=None: SimpleNamespace(
-            log_metrics=lambda metrics, step: logged.append((step, metrics)),
-            close=lambda: None,
+        lambda config, client=None, job_id=None: nullcontext(
+            SimpleNamespace(
+                log_metrics=lambda metrics, step: logged.append((step, metrics)),
+                close=lambda: None,
+            )
         ),
     )
     pytest.importorskip("tinker_cookbook")

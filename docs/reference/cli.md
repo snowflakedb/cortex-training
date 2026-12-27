@@ -1200,9 +1200,12 @@ checkpoint, or stage source, or `PRODUCTION` for a registered version; see
 must be at most 8 or a multiple of 8. `inference` may also carry `vllm_config`,
 engine options. If it sets `tensor_parallel_size` or `pipeline_parallel_size`,
 their product must equal `gpus_per_replica`; if it sets neither, each replica
-runs with tensor parallelism across its GPUs
-([REST API reference section 14.2](rest-api.md#142-deployment-spec)). `create --help` shows a full example
-spec, and `create --dry-run` checks a spec and prints it without connecting.
+runs with tensor parallelism across its GPUs. For the rules of an `extra_env`
+in `vllm_config` (engine environment variables), see
+[REST API reference section 14.2](rest-api.md#142-deployment-spec). Don't put
+secrets in `extra_env`: `describe` shows it as stored. `create --help` shows a
+full example spec, and `create --dry-run` checks a spec and prints it without
+connecting.
 
 `create`, `create --wait`, and `wait` print the same summary (plus `failure`
 when the deployment failed):
@@ -1269,7 +1272,8 @@ model>}`, without its stage path. A `PRODUCTION` deployment has no
 shows the engine options as the service stored them, which can differ from the
 spec: sizes such as `tensor_parallel_size` and `max_model_len` are filled in at
 create, and numbers may read back as floats. A deployment that stored no engine
-options has no `vllm_config`.
+options has no `vllm_config`. Don't put secrets in `extra_env`: `describe` shows
+it as stored.
 
 ```json
 {
@@ -1393,15 +1397,14 @@ filter the rows. A version whose spec is missing or can't be read has empty
 
 `drop MODEL` drops a model and `drop MODEL/VERSION` one version. It drops only
 Cortex Training models (type `CORTEX_TRAINING`); another type of model is
-refused. If a named model deployment in any schema still serves it, nothing is
-dropped and `drop` exits `1`, listing those deployments: Snowflake refuses to
-drop a model or version that a named deployment uses, so drop the deployment
-first. `--force` skips this check and sends the drop anyway. When Snowflake
-refuses the drop (error `402156`), `drop` prints `dropped: false` with a
-warning and exits `1`. EVALUATION
-deployments keep no record of the version they serve, so they are not
-checked. This is intended: an evaluation deployment is short-lived and loads
-its weights when it starts. After the version is dropped, a new deployment of
+refused. Snowflake refuses to drop a model or version that a named model
+deployment in any schema uses (error `402156`); `drop` then prints
+`dropped: false` with a warning and exits `1`, so drop the deployment first.
+`--force` is still accepted but has no effect. EVALUATION
+deployments keep no record of the version they serve, so they don't block
+the drop. An evaluation deployment loads its weights when it starts and keeps
+running until it's dropped, even after its version is dropped, so drop it
+yourself. After the version is dropped, a new deployment of
 it is refused. Snowflake also refuses to drop a model's only version or its default
 version; drop the whole model, or set another default, instead.
 

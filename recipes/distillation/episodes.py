@@ -42,11 +42,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import torch
-
 from recipes.distillation.teacher import generate_results
 from recipes.distillation.teacher import sampled_token_logprobs
 from recipes.utils import TrainSequence
+from recipes.utils import shifted_tensor as shifted_tensor
 
 TOOL_CALL = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
 # Qwen3.5-family models write tool calls as XML; Qwen3 models write JSON.
@@ -284,14 +283,6 @@ def train_sequences(
         if shifted is not None:
             shifted.append(row)
     return sequences, shifted
-
-
-def shifted_tensor(rows: Sequence[Sequence[float]], loss_mask: torch.Tensor) -> torch.Tensor:
-    """Pad per-row teacher logprobs to the collated batch width."""
-    out = torch.zeros(loss_mask.shape, dtype=torch.float32)
-    for row, values in enumerate(rows):
-        out[row, : len(values)] = torch.tensor(list(values), dtype=torch.float32)
-    return out
 
 
 def judge(

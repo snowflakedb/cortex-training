@@ -449,6 +449,10 @@ _MIN_OPERATION_MAX_JSON_BYTES = 16 * 1024
 # ``operation_type``, the routing hints, the JSON punctuation and key names.
 _OPERATION_ENVELOPE_OVERHEAD_BYTES = 4096
 
+# Server's default cap on total image and video chunks across all prompts in one
+# /generate request (see docs/reference/rest-api.md section 6.6).
+_DEFAULT_MAX_MEDIA_ITEMS_PER_GENERATE = 256
+
 
 def _operation_max_json_bytes() -> int:
     """Read the per-request ``/operation`` JSON body ceiling from the env."""
@@ -1828,6 +1832,15 @@ _RELAUNCH_JOB_FIELDS = ("hardware", "comment", "experiment_name", "idle_timeout_
 # it was set, so a body states these for one that was not.
 _DEFAULT_IDLE_TIMEOUT_SECONDS = 1800
 _DEFAULT_PENDING_TIMEOUT_SECONDS = 86_400
+
+
+def _validate_idle_timeout_seconds(value: Any) -> int:
+    """Validate an ``idle_timeout_seconds`` value (0 or 300 to 604800 seconds)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("idle_timeout_seconds must be an integer")
+    if value != 0 and not (300 <= value <= 604_800):
+        raise ValueError("idle_timeout_seconds must be 0 or between 300 and 604800")
+    return value
 # A sub-job's CreateJob fields that its record entry can leave out when unset; a
 # body has each, null for the service's default.
 _RELAUNCH_SUB_JOB_FIELDS = ("dtype", "seed", "source_checkpoint_info")
@@ -4286,16 +4299,7 @@ class CortexTrainingClient:
         if not sub_jobs:
             raise ValueError("create_job requires a non-empty sub_jobs list")
         if idle_timeout_seconds is not None:
-            if isinstance(idle_timeout_seconds, bool) or not isinstance(
-                idle_timeout_seconds, int
-            ):
-                raise ValueError("idle_timeout_seconds must be an integer")
-            if idle_timeout_seconds != 0 and not (
-                300 <= idle_timeout_seconds <= 604_800
-            ):
-                raise ValueError(
-                    "idle_timeout_seconds must be 0 or between 300 and 604800"
-                )
+            _validate_idle_timeout_seconds(idle_timeout_seconds)
         if pending_timeout_seconds is not None:
             if isinstance(pending_timeout_seconds, bool) or not isinstance(
                 pending_timeout_seconds, int
@@ -4920,31 +4924,6 @@ class CortexTrainingClient:
             model, _registry.sql_name_part(self.database), _registry.sql_name_part(self.schema)
         )
 
-    def _model_deployments_using(self, model: str, version: str | None) -> list[dict[str, Any]]:
-        """Named model deployments, in any schema, that use ``model`` (and ``version``, if given).
-
-        Snowflake looks the deployments up by the model's ID, so a model of the
-        same name elsewhere doesn't match. Failed or ended ones are included,
-        since they still block the drop. EVALUATION deployments keep no record,
-        so they are not found.
-
-        Returns:
-            The named deployment records that still reference the target.
-        """
-        statement = f"SHOW MODEL DEPLOYMENTS IN ACCOUNT FOR MODEL {model}"
-        if version is not None:
-            statement += f" VERSION {version}"
-        return [
-            {
-                "name": row.get("name"),
-                "status": row.get("status"),
-                "model": row.get("model"),
-                "version": row.get("version"),
-            }
-            for row in self._sql_rows(statement)
-            if str(row.get("status", "")).upper() not in _registry.ENDED_MODEL_DEPLOYMENT_STATUSES
-        ]
-
     def _require_cortex_training_model(self, model: str) -> None:
         """Refuse to go on unless ``model`` is a ``CORTEX_TRAINING`` model.
 
@@ -4972,16 +4951,15 @@ class CortexTrainingClient:
         Args:
             model: The model, as name, schema.name, or database.schema.name.
             version: The version to drop. Omit it to drop the whole model.
-            force: Skip the check for named deployments and send the drop.
-                Snowflake still refuses to drop a model a named deployment uses.
+            force: Has no effect, and is kept so existing calls still work.
+                Snowflake itself refuses the drop while a named deployment uses
+                the model or version.
 
         Returns:
-            A dictionary with model, version, deployments, and dropped. When a
-            named deployment still references the target and force is false,
-            dropped is false and warning explains how to proceed. Failed and
-            ended deployment records also block the drop. When Snowflake refuses
-            the drop because a named deployment still uses the target (error
-            402156), dropped is false and warning says so too.
+            A dictionary with model, version, and dropped. When Snowflake refuses
+            the drop because a named model deployment still uses the target
+            (error 402156), dropped is false and warning explains how to proceed.
+            EVALUATION deployments don't block the drop.
 
         Raises:
             ValueError: If the model doesn't exist or is not a Cortex Training
@@ -4999,21 +4977,7 @@ class CortexTrainingClient:
         if version is not None:
             version = _registry.require_version_name(version)
         self._require_cortex_training_model(model)
-        deployments = [] if force else self._model_deployments_using(model, version)
-        result: dict[str, Any] = {
-            _registry.OUT_MODEL: model,
-            _registry.OUT_VERSION: version,
-            _registry.OUT_DEPLOYMENTS: deployments,
-        }
-        in_use_warning = (
-            "model deployments still serve this model. Snowflake refuses to drop a model or "
-            "version that a named model deployment uses: drop those deployments first "
-            "(cortex-training model-deployment drop)."
-        )
-        if deployments:
-            result[_registry.OUT_DROPPED] = False
-            result[_registry.OUT_WARNING] = in_use_warning
-            return result
+        result: dict[str, Any] = {_registry.OUT_MODEL: model, _registry.OUT_VERSION: version}
         statement = (
             f"DROP MODEL {model}" if version is None else f"ALTER MODEL {model} DROP VERSION {version}"
         )
@@ -5024,7 +4988,12 @@ class CortexTrainingClient:
             if _sql_error_code(exc) != _registry.MODEL_DEPLOYMENT_IN_USE_ERROR_CODE:
                 raise
             result[_registry.OUT_DROPPED] = False
-            result[_registry.OUT_WARNING] = in_use_warning
+            result[_registry.OUT_WARNING] = (
+                "a named model deployment still uses this model or version, so Snowflake "
+                "refused to drop it. The deployment can be in any schema. To list "
+                "deployments, run `cortex-training model-deployment list --database <db> "
+                "--schema <schema>`."
+            )
             return result
         result[_registry.OUT_DROPPED] = True
         return result
@@ -6124,13 +6093,14 @@ class CortexTrainingClient:
             A Snowpark `Session`.
 
         Raises:
-            RuntimeError: If the client didn't sign in that way, for example because it uses a
-                connection profile.
+            RuntimeError: If the client isn't signed in to Snowflake, for example because it uses
+                a direct `base_url`.
         """
         from snowflake.snowpark import Session
 
         if self._artifact_connection_factory is not None:
             connection = self._artifact_connection_factory()
+            session = None
             try:
                 session = Session.builder.configs({"connection": connection}).create()
                 # The profile may name another database or schema than this client uses.
@@ -6138,8 +6108,14 @@ class CortexTrainingClient:
                     session.use_database(self.database)
                 if self.schema:
                     session.use_schema(self.schema)
-            except Exception:
-                connection.close()
+            except BaseException:
+                if session is not None:
+                    try:
+                        session.close()
+                    except Exception:
+                        connection.close()
+                else:
+                    connection.close()
                 raise
             return session
         if self._artifact_connection_config is None:

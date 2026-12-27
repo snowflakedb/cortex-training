@@ -395,8 +395,12 @@ at most 8 or a multiple of 8. "inference" may also carry "vllm_config" (engine
 options). If it sets tensor_parallel_size or pipeline_parallel_size, their
 product (the other 1 if unset) must equal gpus_per_replica; if it sets neither,
 tensor_parallel_size is gpus_per_replica. A max_model_len must equal
-max_seq_len, and extra_env is not supported. Use --dry-run to check a spec
-without creating anything.
+max_seq_len. An extra_env (engine environment variables) must be an object of
+string values; names must be non-empty and can't contain = or NUL, and values
+can't contain NUL. Don't put secrets in extra_env: describe shows it as stored.
+Full rules:
+https://github.com/snowflakedb/cortex-training/blob/main/docs/reference/rest-api.md#142-deployment-spec
+Use --dry-run to check a spec without creating anything.
 """
 
 
@@ -536,12 +540,11 @@ def _add_model_parsers(subparsers) -> None:
         help="Drop a registered model, or one version with MODEL/VERSION.",
         description=(
             "Drop a registered Cortex Training model, or one of its versions "
-            "(MODEL/VERSION). Other types of models are not dropped. If named "
-            "model deployments still serve it, in any schema, nothing is dropped "
-            "and they are listed. Snowflake also refuses the drop while a named "
-            "deployment uses it; the command then reports that nothing was "
-            "dropped. EVALUATION deployments are not checked; they keep no record "
-            "of the version they serve."
+            "(MODEL/VERSION). Other types of models are not dropped. Snowflake "
+            "refuses the drop while a named model deployment, in any schema, uses "
+            "it; the command then reports that nothing was dropped. EVALUATION "
+            "deployments don't block the drop; they keep no record of the version "
+            "they serve."
         ),
     )
     _add_model_common_args(drop)
@@ -549,7 +552,7 @@ def _add_model_parsers(subparsers) -> None:
     drop.add_argument(
         "--force",
         action="store_true",
-        help="Skip the deployment check and send the drop (Snowflake still refuses it while a named deployment uses the model).",
+        help="No longer needed, and has no effect: Snowflake itself refuses the drop while a named deployment uses the model.",
     )
 
 

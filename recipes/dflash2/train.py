@@ -202,8 +202,10 @@ def train(config: Config) -> dict[str, Any]:
 
     client = make_client(config.config, config.connection)
     saved: dict[str, Any] = {}
-    with running_job(client, body, job_id=config.job_id) as job_id:
-        ml_logger = setup_logging(config, client=client, job_id=job_id)
+    with (
+        running_job(client, body, job_id=config.job_id) as job_id,
+        setup_logging(config, client=client, job_id=job_id) as ml_logger,
+    ):
         for step in range(total_steps):
             started = time.time()
             lr = learning_rate(
@@ -253,7 +255,6 @@ def train(config: Config) -> dict[str, Any]:
 
         saved = save_draft(client, job_id)
         logger.info("saved final draft: draft_job_id=%s draft_checkpoint_id=%s", job_id, saved["checkpoint_id"])
-    ml_logger.close()
     result: dict[str, Any] = {"job_id": job_id, "checkpoint": saved}
 
     if config.eval_prompts:
