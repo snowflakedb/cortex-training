@@ -12,6 +12,7 @@ type on the command line instead of writing a job file.
 | [DARE-Bench agent SFT](sft_quickstart/dare/README.md) | Full-parameter multi-turn tool SFT + agent eval | DARE-Bench |
 | [CaPtain robot-agent SFT](sft_quickstart/captain/README.md) (experimental) | Full-parameter multimodal SFT, many images per row | CaPtain-SFT-Data (LIBERO agent trajectories, visual QA) |
 | [Chat SFT with images on Inkling 2 Small](sft_quickstart/inkling_sft/README.md) (experimental) | LoRA or full-weight multimodal SFT with Inkling 2's chat template, many images per row | Your own chat rows with images |
+| [Synthetic video QA SFT on Inkling 2 Small](sft_quickstart/video_inkling/README.md) (experimental) | LoRA SFT on video clips as Inkling 2's timestamped frames | Generated clips of coloured shapes |
 | [Math GRPO](rl_quickstart/README.md) | Reinforcement learning | Hendrycks MATH, MATH-500 |
 | [Geometry3K GRPO](rl_quickstart/geometry_grpo/README.md) | Reinforcement learning on image prompts (experimental) | Geometry3K diagram problems |
 | [On-policy distillation](distillation/README.md) | Multi-turn tool-use distillation from a frozen teacher | Wiki-search trivia |
@@ -30,7 +31,7 @@ type on the command line instead of writing a job file.
 recipes/
 ├── utils.py                 # make_config, build_job and shared helpers
 ├── logging.py               # metrics logging
-├── sft_quickstart/          # runner.py (shared loop), overrides.json, conversational/, dare/, captain/, inkling_sft/
+├── sft_quickstart/          # runner.py (shared loop), overrides.json, conversational/, dare/, captain/, inkling_sft/, video_inkling/
 ├── rl_quickstart/           # runner.py (shared loop), overrides.json, math_grpo/, geometry_grpo/, configs/ (generated)
 ├── distillation/            # runner.py (shared loop), episodes.py, overrides.json, on_policy/, tasks/, configs/ (generated)
 ├── inference/               # serve.py, generate.py, evaluate.py, overrides.json

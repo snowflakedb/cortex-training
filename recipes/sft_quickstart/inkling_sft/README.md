@@ -96,6 +96,8 @@ For a smoke run, add `max_steps=5`.
 | `eval_every=`, `log_path=` | 0, `/tmp/cortex-training-recipes/inkling-sft` | As in the other SFT examples |
 | `debug_image_tag=` | required, none | The serving image the jobs run on, with Inkling 2 image support; a run without one, or on the Qwen examples' image (which refuses Inkling 2 image chunks), is refused before any job |
 
+The [video QA example](../video_inkling/README.md) builds on this task's row rules for clips as frames.
+
 ## Untested
 
 - No run on the service: the job, the server's preprocessing of the images for Inkling and the loss curve are
