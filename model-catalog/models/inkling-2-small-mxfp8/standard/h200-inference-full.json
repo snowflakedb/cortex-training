@@ -15,7 +15,15 @@
           "gpu_memory_utilization": 0.9,
           "enable_chunked_prefill": true,
           "reasoning_parser": "inkling",
-          "tool_call_parser": "inkling"
+          "tool_call_parser": "inkling",
+          "extra_engine_kwargs": {
+            "tokenizer_mode": "inkling",
+            "dtype": "bfloat16",
+            "kernel_config": {
+              "enable_flashinfer_autotune": false
+            },
+            "enable_prefix_caching": false
+          }
         }
       },
       "job_type": "sampling",

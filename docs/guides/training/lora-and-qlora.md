@@ -24,8 +24,13 @@ to a file, edit it, and pass it back with `job_config=`; see
 [Where to make a change](../../../recipes/README.md#where-to-make-a-change).
 Keep the shipped attention-only target list for `Qwen/Qwen3.6-35B-A3B`: its
 PrimeRL backend does not yet support LoRA on routed experts, and Hugging Face
-MLP target names are no-ops. An inference job that serves a LoRA checkpoint
-needs the same `peft_config`.
+MLP target names are no-ops. Keep Inkling 2 Small's attention-only targets
+too: on today's samplers its experts are served in 8 bits and take no LoRA, so
+a sampling sub-job's expert target such as `experts.w1` is refused. The
+service decides from the model it serves, and the client refuses early for
+the model names it knows; see the
+[REST API](../../reference/rest-api.md#optimizer-canonicalization). An
+inference job that serves a LoRA checkpoint needs the same `peft_config`.
 
 QLoRA is not implemented: there are no quantization settings in the examples or in
 the job-config schema.

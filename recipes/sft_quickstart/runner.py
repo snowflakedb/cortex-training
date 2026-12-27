@@ -78,6 +78,8 @@ class Task(Protocol):
     def sample_prompt(self) -> str | None: ...
 
     # Optional: step_loss() -> StepLoss, the loss every step trains on; CausalCrossEntropy otherwise.
+    # Optional: tokenizer() -> the tokenizer the task renders rows with. The runner then builds no
+    # renderer (build_sequence gets renderer=None) and pads with its pad id, or eos when it has none.
 
 
 class StepLoss(Protocol):
@@ -252,17 +254,26 @@ def train(config: Config, task: Task) -> dict[str, Any]:
     learning_rate = float((training.get("optimizer") or {}).get("lr"))
     model_name = training_sub.get("model_name")
 
-    tokenizer, renderer, renderer_name = build_renderer(
-        model_name,
-        renderer_name=config.renderer_name,
-        enable_thinking=config.enable_thinking,
-    )
-    pad_token_id = tokenizer.pad_token_id or tokenizer.eos_token_id
-    logger.info(
-        "Using renderer: %s (enable_thinking=%s)",
-        renderer_name,
-        config.enable_thinking,
-    )
+    task_tokenizer = getattr(task, "tokenizer", None)
+    if callable(task_tokenizer):
+        # A task that renders its own rows (e.g. Inkling 2's chat template) has no tinker-cookbook renderer.
+        tokenizer, renderer = task_tokenizer(), None
+        pad_token_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
+        if pad_token_id is None:
+            raise ValueError(f"{task.name}'s tokenizer has neither a pad nor an eos token id to pad batches with")
+        logger.info("Using %s's own tokenizer (pad id %s)", task.name, pad_token_id)
+    else:
+        tokenizer, renderer, renderer_name = build_renderer(
+            model_name,
+            renderer_name=config.renderer_name,
+            enable_thinking=config.enable_thinking,
+        )
+        pad_token_id = tokenizer.pad_token_id or tokenizer.eos_token_id
+        logger.info(
+            "Using renderer: %s (enable_thinking=%s)",
+            renderer_name,
+            config.enable_thinking,
+        )
 
     logger.info("Loading %s dataset...", task.name)
     train_dataset = task.load_dataset(n_train=config.max_steps * batch_size)

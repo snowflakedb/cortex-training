@@ -11,6 +11,8 @@
     "glm-5.3-flash--long--lora",
     "glm-5.3-flash-bf16--standard--full",
     "glm-5.3-flash-bf16--long--full",
+    "inkling-2-small-mxfp8--standard--full",
+    "inkling-2-small-mxfp8--long--full",
     "medgemma-1.5-4b-it--standard--full",
     "medgemma-1.5-4b-it--long--full",
     "medgemma-4b-it--standard--full",

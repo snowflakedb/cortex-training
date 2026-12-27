@@ -9,7 +9,8 @@ bundled data. It runs on the shared loop in `runner.py`.
 
 [DARE-Bench agent SFT](dare/README.md) uses the same loop for multi-turn
 tool-calling traces, and [CaPtain robot-agent SFT](captain/README.md) for
-multimodal rows with many images each.
+multimodal rows with many images each. [`inkling_sft/`](inkling_sft/README.md)
+trains Inkling 2 Small on chat rows with images, with LoRA or full-weight.
 
 ## Run
 

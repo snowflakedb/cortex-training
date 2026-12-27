@@ -270,6 +270,7 @@ class TestRunnerMediaPrompts:
 
         class _Task:
             name = evaluation_name = "one clip"
+            evaluate_task = "clip-eval"
 
             def load(self, seed):
                 return SimpleNamespace(train=[("clip", "right")], test=None)
@@ -296,12 +297,17 @@ class TestRunnerMediaPrompts:
         )
         monkeypatch.setattr(runner, "sync_weights", lambda *args, **kwargs: None)
         monkeypatch.setattr(runner, "save_example_checkpoints", lambda client, job_id: {})
-        monkeypatch.setattr(runner, "log_saved_checkpoints", lambda **kwargs: None)
+        logged = []
+        monkeypatch.setattr(runner, "log_saved_checkpoints", lambda **kwargs: logged.append(kwargs))
         config = math_train.Config(
             job_id="job-1" if attached else None, problems_per_batch=1, group_size=2, max_steps=1, eval_every=0
         )
 
         runner.train(config, _Task())
+
+        # The printed evaluate command names the task's eval and the image the run served on.
+        [printed] = logged
+        assert (printed["eval_task"], printed["debug_image_tag"]) == ("clip-eval", config.debug_image_tag)
 
         [step] = steps
         kwargs = step["kwargs"]

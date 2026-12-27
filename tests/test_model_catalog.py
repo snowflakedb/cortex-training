@@ -53,9 +53,11 @@ EXPECTED_FILES = {
     "thinkingmachines/Inkling-2-Small-MXFP8": [
         "standard/h200-inference-full",
         "standard/h200-inference-lora",
+        "standard/h200-training-full",
         "standard/h200-training-lora",
         "long/h200-inference-full",
         "long/h200-inference-lora",
+        "long/h200-training-full",
         "long/h200-training-lora",
     ],
     "Qwen/Qwen3-0.6B": _TRAINABLE_STANDARD + _b300(_TRAINABLE_STANDARD),
@@ -140,10 +142,10 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 24,
-        "files": 173,
-        "training": 83,
+        "files": 175,
+        "training": 85,
         "inference": 90,
-        "rl": 80,
+        "rl": 82,
         "distillation": 1,
     }
 
@@ -583,6 +585,29 @@ def test_deepseek_v41_training_meshes_match_the_completed_h200_runs():
             assert ds_config["zero_optimization"]["offload_optimizer"]["device"] == "cpu"
 
 
+def test_inkling2_full_weight_training_accumulates_gradients_in_bf16():
+    # Without data_types the engine defaults accumulation to fp32, and ZeRO-2 offload then keeps an fp32 gradient
+    # buffer for every local expert on the GPU (about 68 GiB at EP32), which ran the first full-weight job out of memory.
+    files = sorted(
+        (model_id, folder / context / "h200-training-full.json")
+        for model_id, (folder, _) in _models().items()
+        if model_id.startswith("thinkingmachines/Inkling-2")
+        for context in ("standard", "long")
+        if (folder / context / "h200-training-full.json").is_file()
+    )
+    assert [path.parent.name for _, path in files] == ["long", "standard"]
+    for model_id, path in files:
+        body = json.loads(path.read_text())
+        training = _config(body)
+        ds_config = training["ds_config"]
+        assert ds_config["data_types"] == {"grad_accum_dtype": "bf16"}, path
+        assert ds_config["gradient_accumulation_steps"] == 1, path
+        assert ds_config["bf16"]["bf16_master_weights_and_grads"] is True, path
+        assert ds_config["zero_optimization"]["offload_optimizer"]["device"] == "cpu", path
+        assert "communication_data_type" not in ds_config, path
+        assert job_errors(body) == [], path
+
+
 def test_deepseek_v41_sampler_captures_every_layer_for_router_replay():
     model_id = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
     for context in ("standard", "long"):
@@ -740,6 +765,19 @@ def _invalid(catalog_dir: Path, match: str) -> str:
 
 def test_copied_catalog_is_valid(catalog):
     assert validate_catalog(catalog)["models"] == 24
+
+
+@pytest.mark.parametrize("context", ["standard", "long"])
+@pytest.mark.parametrize("kind", ["inference", "training"])
+def test_an_inkling_lora_file_with_expert_targets_is_an_error(catalog, context, kind):
+    path = catalog / "inkling-2-small-mxfp8" / context / f"h200-{kind}-lora.json"
+    body = json.loads(path.read_text())
+    config_key = "training_config" if kind == "training" else "inference_config"
+    peft = body["sub_job_configs"][0][config_key]["peft_config"]
+    peft["target_parameters"] = ["experts.w1", "experts.w2", "experts.w3"]
+    path.write_text(json.dumps(body, indent=2) + "\n")
+
+    _invalid(catalog, rf"{context}/h200-{kind}-lora\.json: .*MXFP8.*BF16-served experts")
 
 
 def test_distillation_jobs_build_with_make_distillation_config(catalog):

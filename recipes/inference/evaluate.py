@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""MATH-500, GSM8K, and identity eval against an inference endpoint."""
+"""MATH-500, GSM8K, identity and Geometry3K eval against an inference endpoint."""
 
 from __future__ import annotations
 
@@ -239,6 +239,32 @@ def _run_math500(
     return metrics
 
 
+def _geometry3k_evaluator(
+    model_name: str,
+    *,
+    renderer_name: str | None,
+    max_examples: int | None,
+    max_tokens: int,
+    temperature: float,
+    top_p: float,
+):
+    """The Geometry3K GRPO example's held-out evaluator: its prompts come from the model's processor (Qwen-VL) or
+    chat template (Inkling 2), not from a renderer, so a model with no non-thinking renderer runs too."""
+    from recipes.rl_quickstart.geometry_grpo.task import GeometryTask
+    from recipes.rl_quickstart.runner import tokenizer_and_stops
+
+    n_test = 128 if max_examples is None else max_examples
+    task = GeometryTask(model=model_name, n_test=n_test)
+    _, renderer, _, stop_sequences = tokenizer_and_stops(model_name, renderer_name, builds_own_prompts=True)
+    sampling_params = {
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+        "top_p": top_p,
+        **stop_params_for(stop_sequences),
+    }
+    return task.make_evaluator(task.load(seed=42).test, renderer, sampling_params=sampling_params, n_test=n_test)
+
+
 @chz.chz
 class Config:
     # Legacy JSON connection file. Omit it to use `connection` or the default profile.
@@ -261,6 +287,8 @@ class Config:
     # Required with source_job_id. Use the cp_* id.
     checkpoint_id: str | None = None
 
+    # math500, gsm8k, identity, or geometry3k (the Geometry3K GRPO example's test split, prompted as that example
+    # prompts; its diagrams need a serving image with media support, debug_image_tag=).
     task: str = "math500"
     # False (default): same disable-thinking renderer as conversational SFT.
     enable_thinking: bool = False
@@ -321,18 +349,29 @@ def run_evaluation(
     )
     model_name = sampling_sub.get("model_name")
     prompt_limit = int((sampling_sub.get("inference_config") or {}).get("max_seq_len"))
-    _, renderer, renderer_name = build_renderer(
-        model_name,
-        renderer_name=renderer_name,
-        enable_thinking=enable_thinking,
-    )
-    logger.info("Using renderer: %s (enable_thinking=%s)", renderer_name, enable_thinking)
+    task_name = task.strip().lower()
+    labels = {"math500": "MATH-500", "gsm8k": "GSM8K test", "identity": "identity", "geometry3k": "Geometry3K test"}
+    if task_name not in labels:
+        raise ValueError(f"unsupported eval task {task!r}; use math500, gsm8k, identity, or geometry3k")
+    label = labels[task_name]
+    if task_name == "geometry3k":
+        evaluator = _geometry3k_evaluator(
+            model_name,
+            renderer_name=renderer_name,
+            max_examples=max_examples,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            top_p=top_p,
+        )
+    else:
+        _, renderer, renderer_name = build_renderer(
+            model_name,
+            renderer_name=renderer_name,
+            enable_thinking=enable_thinking,
+        )
+        logger.info("Using renderer: %s (enable_thinking=%s)", renderer_name, enable_thinking)
 
     client = make_client(config, connection)
-    task_name = task.strip().lower()
-    if task_name not in {"math500", "gsm8k", "identity"}:
-        raise ValueError(f"unsupported eval task {task!r}; use math500, gsm8k, or identity")
-    label = {"math500": "MATH-500", "gsm8k": "GSM8K test", "identity": "identity"}[task_name]
     if source is not None:
         logger.info(
             "Starting %s eval from weights-only checkpoint %s (job %s)",
@@ -342,6 +381,12 @@ def run_evaluation(
         )
     elif job_id is None:
         logger.info("Starting %s eval from original weights (%s)", label, model_name)
+
+    if task_name == "geometry3k":
+        with running_job(client, body, job_id=job_id, keep_job=keep_job) as eval_job_id:
+            metrics = evaluator(client, eval_job_id)
+        logger.info("Results: %s", metrics)
+        return metrics
 
     sampling_params = {
         "max_tokens": max_tokens,
