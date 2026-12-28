@@ -48,8 +48,8 @@ _ADAPTER_TENSOR = re.compile(r"^(base_model\.model\..+)\.(lora_A|lora_B)\.weight
 SAMPLE_KEYS = {
     "input_ids": "input_ids",
     "attention_mask": "attention_mask",
-    "observation_images": "pixel_values",
-    "observation_image_mask": "pixel_attention_mask",
+    "pi05_observation_images": "pixel_values",
+    "pi05_observation_image_mask": "pixel_attention_mask",
 }
 
 # LeRobot config.json fields that fix the model, and must equal PI05Config's (the training job checks the same).
@@ -243,9 +243,9 @@ def sample_actions(model: Any, batch: dict[str, torch.Tensor], noise: torch.Tens
     Args:
         model: A model from :func:`load_policy` or :func:`load_full`.
         batch: The recipe's batch (``Pi05Batcher.batch``, ``rows.build_batch``): ``input_ids``,
-            ``attention_mask``, ``observation_images`` and ``observation_image_mask`` with a batch dimension. The
-            other keys (``actions``, ``action_is_pad``) are not read. Build it with the training run's ``cameras``,
-            so the same cameras fill the same slots; an empty slot is not read.
+            ``attention_mask``, ``pi05_observation_images`` and ``pi05_observation_image_mask`` with a batch
+            dimension. The other keys (``pi05_actions``, ``pi05_action_is_pad``) are not read. Build it with the
+            training run's ``cameras``, so the same cameras fill the same slots; an empty slot is not read.
         noise: ``[B, chunk_size, max_action_dim]`` starting noise; drawn from a standard normal when None.
         **kwargs: Passed on, such as ``num_steps``.
 

@@ -2932,21 +2932,23 @@ A `pi05` job is rejected when any of these hold:
 Requests use `processing.loss_fn="pi05_flow"`, the only loss a `pi05` job
 trains; any other provider refuses `pi05_flow`. Its
 `processing.config.action_dim` is the number of real action columns, an
-integer from 1 to the width of `actions`: pi0.5's actions are 32 wide, and a
-LIBERO dataset's 7 columns are zero-padded to 32 with `action_dim` 7. The
-batch's keys, flat or in `context`, with `B` rows each:
+integer from 1 to the width of `pi05_actions`: pi0.5's actions are 32 wide,
+and a LIBERO dataset's 7 columns are zero-padded to 32 with `action_dim` 7.
+The batch's keys, flat or in `context`, with `B` rows each (the per-sample
+keys carry a `pi05_` prefix because the training stack reserves a loss's
+per-sample names for every loss):
 
 | Key | Shape | dtype |
 |---|---|---|
 | `input_ids` | `[B, L]` | integer: the prompt, `<image>` tokens for each present camera then the text, right-padded |
 | `attention_mask` | `[B, L]` | 0/1, its ones a non-empty prefix of each row |
 | `position_ids` | `[B, L]` | optional; when sent, 0, 1, 2, ... over each row's real tokens (positions over padding are not checked) |
-| `observation_images` | `[B, n_cam, 3, H, W]` | floating point, in [-1, 1] |
-| `observation_image_mask` | `[B, n_cam]` | `bool`, false for an empty camera slot |
-| `actions` | `[B, chunk, width]` | floating point, normalized |
-| `action_is_pad` | `[B, chunk]` | `bool`, true for a step that is not supervised |
-| `noise` | `[B, chunk, width]`, shaped like `actions` | optional, floating point; the model draws it when it is left out |
-| `timestep` | `[B]` | optional, floating point; the model draws it when it is left out |
+| `pi05_observation_images` | `[B, n_cam, 3, H, W]` | floating point, in [-1, 1] |
+| `pi05_observation_image_mask` | `[B, n_cam]` | `bool`, false for an empty camera slot |
+| `pi05_actions` | `[B, chunk, width]` | floating point, normalized |
+| `pi05_action_is_pad` | `[B, chunk]` | `bool`, true for a step that is not supervised |
+| `pi05_noise` | `[B, chunk, width]`, shaped like `pi05_actions` | optional, floating point; the model draws it when it is left out |
+| `pi05_timestep` | `[B]` | optional, floating point; the model draws it when it is left out |
 
 A `state` tensor is refused: pi0.5 reads the robot state from the prompt, as
 256-bin tokens. The result's `avg_loss` is the flow-matching loss over the

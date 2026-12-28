@@ -287,21 +287,21 @@ def _pi05_probe_spec(
     return {
         "payload": {
             "kwargs": {
-                "observation_images": {
+                "pi05_observation_images": {
                     "full": [batch_size, n_slots, 3, PI05_IMAGE_SIZE, PI05_IMAGE_SIZE],
                     "fill": 0.0,
                     "dtype": "bfloat16",
                 },
-                "observation_image_mask": {
+                "pi05_observation_image_mask": {
                     "data": [list(PI05_CAMERA_SLOTS) for _ in range(batch_size)],
                     "dtype": "bool",
                 },
-                "actions": {
+                "pi05_actions": {
                     "full": [batch_size, PI05_CHUNK_SIZE, PI05_MAX_ACTION_DIM],
                     "fill": 0.0,
                     "dtype": "float32",
                 },
-                "action_is_pad": {
+                "pi05_action_is_pad": {
                     "full": [batch_size, PI05_CHUNK_SIZE],
                     "fill": False,
                     "dtype": "bool",

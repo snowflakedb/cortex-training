@@ -503,19 +503,19 @@ def test_pi05_forward_backward_probe_sends_a_pi05_flow_batch(job):
     # Not the text SFT probe: images, actions and the prompt, trained with pi05_flow.
     kwargs = spec["payload"]["kwargs"]
     assert set(kwargs) == {
-        "observation_images",
-        "observation_image_mask",
-        "actions",
-        "action_is_pad",
+        "pi05_observation_images",
+        "pi05_observation_image_mask",
+        "pi05_actions",
+        "pi05_action_is_pad",
         "input_ids",
         "attention_mask",
     }
     assert spec["processing"] == {"loss_fn": "pi05_flow", "config": {"action_dim": 7}}
-    assert kwargs["observation_images"]["full"] == [256, 2, 3, 224, 224]
-    assert kwargs["actions"]["full"] == [256, 50, 32]
-    assert kwargs["action_is_pad"]["full"] == [256, 50]
+    assert kwargs["pi05_observation_images"]["full"] == [256, 2, 3, 224, 224]
+    assert kwargs["pi05_actions"]["full"] == [256, 50, 32]
+    assert kwargs["pi05_action_is_pad"]["full"] == [256, 50]
     # The two LIBERO cameras, with no empty third slot.
-    assert kwargs["observation_image_mask"]["data"][0] == [True, True]
+    assert kwargs["pi05_observation_image_mask"]["data"][0] == [True, True]
     input_ids, attention_mask = kwargs["input_ids"]["data"], kwargs["attention_mask"]["data"]
     assert len(input_ids) == len(attention_mask) == 256
     # 256 <image> tokens per present camera, <bos> and 7 more text tokens, right-padded to 200 text tokens.
@@ -546,10 +546,10 @@ def test_pi05_probe_payload_carries_the_tensors_the_pi05_flow_loss_reads():
     kwargs = frame["kwargs"]
     # The dtypes the server's pi05 batch check requires; no use_cache, which the policy's forward does not take.
     assert {key: (tuple(value.shape), value.dtype) for key, value in kwargs.items()} == {
-        "observation_images": ((2, 2, 3, 224, 224), torch.bfloat16),
-        "observation_image_mask": ((2, 2), torch.bool),
-        "actions": ((2, 50, 32), torch.float32),
-        "action_is_pad": ((2, 50), torch.bool),
+        "pi05_observation_images": ((2, 2, 3, 224, 224), torch.bfloat16),
+        "pi05_observation_image_mask": ((2, 2), torch.bool),
+        "pi05_actions": ((2, 50, 32), torch.float32),
+        "pi05_action_is_pad": ((2, 50), torch.bool),
         "input_ids": ((2, 712), torch.long),
         "attention_mask": ((2, 712), torch.long),
     }

@@ -9,13 +9,13 @@ denoises a 50-step chunk of actions with a flow-matching loss. Each training sam
 frame of a LeRobot dataset (format ``v3.0``) and the 50 actions that follow it in its
 episode:
 
-- ``observation_images`` ``[n_cam, 3, 224, 224]`` float in [-1, 1], one to three camera slots (the two
+- ``pi05_observation_images`` ``[n_cam, 3, 224, 224]`` float in [-1, 1], one to three camera slots (the two
   LIBERO cameras by default): each camera resized to fit
   224 x 224 with its aspect ratio kept and padded, as LeRobot's and openpi's pi0.5 do (bilinear,
-  centred black bars), or as the Hugging Face ``PI0ImageProcessor`` does; ``observation_image_mask``
+  centred black bars), or as the Hugging Face ``PI0ImageProcessor`` does; ``pi05_observation_image_mask``
   ``[n_cam]`` bool is False for an empty slot;
-- ``actions`` ``[50, 32]``, mapped to [-1, 1] with the dataset's ``q01`` and ``q99`` quantiles
-  (``meta/stats.json``) and zero-padded to 32; ``action_is_pad`` ``[50]`` marks the steps past
+- ``pi05_actions`` ``[50, 32]``, mapped to [-1, 1] with the dataset's ``q01`` and ``q99`` quantiles
+  (``meta/stats.json``) and zero-padded to 32; ``pi05_action_is_pad`` ``[50]`` marks the steps past
   the episode's end, which repeat its last action as LeRobot's delta windows do, and the steps
   from ``action_horizon`` on;
 - ``input_ids`` and ``attention_mask`` ``[L]``: the prompt ``PI05Processor`` builds, ``<image>``
@@ -72,7 +72,14 @@ STATE_KEY = "observation.state"
 ACTION_KEY = "action"
 # LeRobot's tolerance for a decoded video frame's timestamp (LeRobotDataset tolerance_s).
 VIDEO_TOLERANCE_S = 1e-4
-BATCH_KEYS = ("observation_images", "observation_image_mask", "actions", "action_is_pad", "input_ids", "attention_mask")
+BATCH_KEYS = (
+    "pi05_observation_images",
+    "pi05_observation_image_mask",
+    "pi05_actions",
+    "pi05_action_is_pad",
+    "input_ids",
+    "attention_mask",
+)
 # "lerobot": LeRobot's and openpi's resize_with_pad; "transformers": PI0ImageProcessor.
 IMAGE_RESIZES = ("lerobot", "transformers")
 IMAGE_DTYPES = {"float32": torch.float32, "bfloat16": torch.bfloat16}
@@ -428,10 +435,10 @@ def build_sample(
         )
     padding = seq_len - len(token_ids)
     return {
-        "observation_images": pixels.to(IMAGE_DTYPES[image_dtype]),
-        "observation_image_mask": image_mask,
-        "actions": pad_last(actions, MAX_ACTION_DIM),
-        "action_is_pad": action_is_pad,
+        "pi05_observation_images": pixels.to(IMAGE_DTYPES[image_dtype]),
+        "pi05_observation_image_mask": image_mask,
+        "pi05_actions": pad_last(actions, MAX_ACTION_DIM),
+        "pi05_action_is_pad": action_is_pad,
         "input_ids": torch.tensor(token_ids + [tokenizer.pad_token_id] * padding, dtype=torch.long),
         "attention_mask": torch.tensor([1] * len(token_ids) + [0] * padding, dtype=torch.long),
     }
@@ -443,7 +450,7 @@ class Pi05Batcher:
 
     ``cameras`` names the dataset feature of each of 1 to 3 camera slots, None for an empty slot.
     ``action_horizon`` steps of each chunk are supervised (all 50 by default): the rest are marked in
-    ``action_is_pad``. ``image_resize`` is ``"lerobot"`` (the preprocessing pi0.5 was trained with) or
+    ``pi05_action_is_pad``. ``image_resize`` is ``"lerobot"`` (the preprocessing pi0.5 was trained with) or
     ``"transformers"`` (``PI0ImageProcessor``'s).
     """
 

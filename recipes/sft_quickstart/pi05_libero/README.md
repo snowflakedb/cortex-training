@@ -21,10 +21,10 @@ compares only those of the 32 padded action dimensions; then it steps the optimi
 
 | Key | Shape | What |
 |---|---|---|
-| `observation_images` | `[n_cam, 3, 224, 224]` | One slot per name in `cameras=` (1 to 3; pi0.5 has three: base, left wrist, right wrist), each resized to fit 224 x 224 and scaled to [-1, 1] (see [Images](#images)). LIBERO's two cameras by default |
-| `observation_image_mask` | `[n_cam]` bool | False for an empty slot |
-| `actions` | `[50, 32]` | The frame's action and the 49 after it in its episode, mapped to [-1, 1] with the dataset's `q01` and `q99` quantiles, zero-padded |
-| `action_is_pad` | `[50]` bool | True past the episode's end (those steps repeat its last action, as LeRobot does) and from step `action_horizon` on |
+| `pi05_observation_images` | `[n_cam, 3, 224, 224]` | One slot per name in `cameras=` (1 to 3; pi0.5 has three: base, left wrist, right wrist), each resized to fit 224 x 224 and scaled to [-1, 1] (see [Images](#images)). LIBERO's two cameras by default |
+| `pi05_observation_image_mask` | `[n_cam]` bool | False for an empty slot |
+| `pi05_actions` | `[50, 32]` | The frame's action and the 49 after it in its episode, mapped to [-1, 1] with the dataset's `q01` and `q99` quantiles, zero-padded |
+| `pi05_action_is_pad` | `[50]` bool | True past the episode's end (those steps repeat its last action, as LeRobot does) and from step `action_horizon` on |
 | `input_ids`, `attention_mask` | `[L]` | 256 `<image>` tokens per present camera, `<bos>`, then `Task: {task}, State: {state in 256 bins};\nAction: `, right-padded |
 
 The default sends LIBERO's two cameras in the base and left-wrist slots and no third slot.
@@ -98,7 +98,7 @@ python -m recipes.sft_quickstart.pi05_libero.train data=~/data/libero \
 | `lr=`, `train_batch_size=`, `max_seq_len=` | from the job: 5e-5, 256, 1,024 | Override the job for this run. `lr` is the peak |
 | `max_steps=` | 30,000 | Training steps |
 | `warmup_steps=`, `decay_steps=`, `decay_lr=` | 10,000, 1,000,000, the peak | openpi's warmup and cosine schedule; the defaults hold the peak after warmup |
-| `action_horizon=` | 50 | Supervised steps per chunk; the rest are marked in `action_is_pad`. 10 is openpi's `pi05_libero` loss |
+| `action_horizon=` | 50 | Supervised steps per chunk; the rest are marked in `pi05_action_is_pad`. 10 is openpi's `pi05_libero` loss |
 | `cameras=` | `observation.images.image,observation.images.image2` | The dataset feature of each of 1 to 3 slots; an empty name is an empty slot |
 | `tokenizer=` | `google/paligemma-3b-pt-224` | The PaliGemma tokenizer |
 | `max_text_tokens=` | 200 | Text budget of the prompt after the image tokens |

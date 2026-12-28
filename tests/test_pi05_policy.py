@@ -95,12 +95,12 @@ def make_batch() -> dict[str, torch.Tensor]:
     rows = [[IMAGE_TOKEN_ID] * (2 * TOKENS_PER_IMAGE) + text, [IMAGE_TOKEN_ID] * TOKENS_PER_IMAGE + text]
     width = max(len(row) for row in rows)
     return {
-        "observation_images": torch.rand(2, 2, 3, 28, 28, generator=generator) * 2 - 1,
-        "observation_image_mask": torch.tensor([[True, True], [True, False]]),
+        "pi05_observation_images": torch.rand(2, 2, 3, 28, 28, generator=generator) * 2 - 1,
+        "pi05_observation_image_mask": torch.tensor([[True, True], [True, False]]),
         "input_ids": torch.tensor([row + [0] * (width - len(row)) for row in rows]),
         "attention_mask": torch.tensor([[1] * len(row) + [0] * (width - len(row)) for row in rows]),
-        "actions": torch.zeros(2, CHUNK, ACTION_DIM),
-        "action_is_pad": torch.zeros(2, CHUNK, dtype=torch.bool),
+        "pi05_actions": torch.zeros(2, CHUNK, ACTION_DIM),
+        "pi05_action_is_pad": torch.zeros(2, CHUNK, dtype=torch.bool),
     }
 
 
@@ -303,8 +303,8 @@ def test_a_lerobot_config_that_disagrees_is_refused(tmp_path):
 
 def test_sample_actions_refuses_a_batch_without_images(saved):
     batch = make_batch()
-    del batch["observation_image_mask"]
-    with pytest.raises(ValueError, match="observation_image_mask"):
+    del batch["pi05_observation_image_mask"]
+    with pytest.raises(ValueError, match="pi05_observation_image_mask"):
         policy.sample_actions(saved["base_model"], batch)
 
 
@@ -313,13 +313,13 @@ def test_an_empty_third_slot_gives_the_same_loss_velocity_and_actions_as_two_slo
     # cameras only, so input_ids are the same, and embed_prefix reads no feature of the empty slot (here random,
     # so a read would show).
     two = make_batch()
-    two["observation_image_mask"] = torch.tensor([[True, True], [True, True]])
+    two["pi05_observation_image_mask"] = torch.tensor([[True, True], [True, True]])
     two["input_ids"] = torch.tensor([[IMAGE_TOKEN_ID] * (2 * TOKENS_PER_IMAGE) + [11, 12, 13, 14]] * 2)
     two["attention_mask"] = torch.ones_like(two["input_ids"])
     three = dict(two)
     empty = torch.rand(2, 1, 3, 28, 28, generator=torch.Generator().manual_seed(3)) * 2 - 1
-    three["observation_images"] = torch.cat([two["observation_images"], empty], dim=1)
-    three["observation_image_mask"] = torch.tensor([[True, True, False], [True, True, False]])
+    three["pi05_observation_images"] = torch.cat([two["pi05_observation_images"], empty], dim=1)
+    three["pi05_observation_image_mask"] = torch.tensor([[True, True, False], [True, True, False]])
     model = saved["full_model"]
     actions = torch.randn(2, CHUNK, ACTION_DIM, generator=torch.Generator().manual_seed(4))
 
@@ -328,8 +328,8 @@ def test_an_empty_third_slot_gives_the_same_loss_velocity_and_actions_as_two_slo
             return model(
                 input_ids=batch["input_ids"],
                 attention_mask=batch["attention_mask"],
-                pixel_values=batch["observation_images"],
-                pixel_attention_mask=batch["observation_image_mask"],
+                pixel_values=batch["pi05_observation_images"],
+                pixel_attention_mask=batch["pi05_observation_image_mask"],
                 actions=actions,
                 noise=fixed_noise(),
                 timestep=torch.tensor([0.7, 0.2]),

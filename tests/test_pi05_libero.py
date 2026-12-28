@@ -224,15 +224,15 @@ def test_a_batch_holds_exactly_the_contract_keys_shapes_and_dtypes(dataset):
 
     # The images default to bfloat16, the recipe's image_dtype.
     assert {key: (tuple(value.shape), value.dtype) for key, value in batch.items()} == {
-        "observation_images": ((4, 2, 3, 224, 224), torch.bfloat16),
-        "observation_image_mask": ((4, 2), torch.bool),
-        "actions": ((4, 50, 32), torch.float32),
-        "action_is_pad": ((4, 50), torch.bool),
+        "pi05_observation_images": ((4, 2, 3, 224, 224), torch.bfloat16),
+        "pi05_observation_image_mask": ((4, 2), torch.bool),
+        "pi05_actions": ((4, 50, 32), torch.float32),
+        "pi05_action_is_pad": ((4, 50), torch.bool),
         "input_ids": ((4, seq_len), torch.long),
         "attention_mask": ((4, seq_len), torch.long),
     }
     # The two LIBERO cameras, with no empty third slot.
-    assert batch["observation_image_mask"].tolist() == [[True, True]] * 4
+    assert batch["pi05_observation_image_mask"].tolist() == [[True, True]] * 4
 
 
 def test_the_payload_carries_the_batch_and_the_pi05_flow_loss_through_the_wire(dataset):
@@ -244,7 +244,7 @@ def test_the_payload_carries_the_batch_and_the_pi05_flow_loss_through_the_wire(d
     assert frame["processing"] == {"loss_fn": "pi05_flow", "config": {"action_dim": 7}}
     assert "context" not in frame
     assert set(frame["kwargs"]) == set(pi05.BATCH_KEYS)
-    assert frame["kwargs"]["observation_images"].dtype == torch.bfloat16
+    assert frame["kwargs"]["pi05_observation_images"].dtype == torch.bfloat16
     for key, value in kwargs.items():
         assert torch.equal(frame["kwargs"][key], value), key
 
@@ -262,19 +262,19 @@ def test_the_chunk_repeats_the_last_action_past_the_episode_end(dataset):
     # Frame 3 of episode 0 (rows 0 to 5): rows 3, 4 and 5, then row 5 again.
     sample = batcher.sample(3)
     expected_rows = [3, 4, 5] + [5] * 47
-    assert sample["action_is_pad"].tolist() == [False] * 3 + [True] * 47
-    assert torch.allclose(sample["actions"][:, :7], pi05.quantile_normalize(dataset.action[expected_rows], q01, q99))
-    assert torch.count_nonzero(sample["actions"][:, 7:]) == 0
+    assert sample["pi05_action_is_pad"].tolist() == [False] * 3 + [True] * 47
+    assert torch.allclose(sample["pi05_actions"][:, :7], pi05.quantile_normalize(dataset.action[expected_rows], q01, q99))
+    assert torch.count_nonzero(sample["pi05_actions"][:, 7:]) == 0
     # The first frame of episode 1 never reaches into episode 0's rows, nor past row 9.
-    assert batcher.sample(6)["action_is_pad"].tolist() == [False] * 4 + [True] * 46
+    assert batcher.sample(6)["pi05_action_is_pad"].tolist() == [False] * 4 + [True] * 46
 
 
 def test_action_horizon_marks_the_steps_after_it(dataset):
     sample = _batcher(dataset, action_horizon=2).sample(0)
 
-    assert sample["action_is_pad"].tolist() == [False] * 2 + [True] * 48
+    assert sample["pi05_action_is_pad"].tolist() == [False] * 2 + [True] * 48
     # Only the padding mask changes: the actions are the same chunk.
-    assert torch.equal(sample["actions"], _batcher(dataset).sample(0)["actions"])
+    assert torch.equal(sample["pi05_actions"], _batcher(dataset).sample(0)["pi05_actions"])
 
 
 def test_state_and_actions_map_q01_to_minus_one_and_q99_to_one():
@@ -323,9 +323,9 @@ def test_the_state_bins_follow_the_processor_including_out_of_range_values():
 def test_a_missing_camera_is_a_masked_slot(dataset, image_resize, fill):
     sample = _batcher(dataset, cameras=(CAMERAS[1], None, CAMERAS[0]), image_resize=image_resize).sample(2)
 
-    assert sample["observation_image_mask"].tolist() == [True, False, True]
+    assert sample["pi05_observation_image_mask"].tolist() == [True, False, True]
     # Black (-1) as LeRobot fills an empty camera; zeros as PI05Processor pads a missing one.
-    assert torch.all(sample["observation_images"][1] == fill)
+    assert torch.all(sample["pi05_observation_images"][1] == fill)
     # One prompt image per present camera.
     assert sample["input_ids"].tolist().count(pi05.IMAGE_TOKEN_ID) == 512
 
@@ -336,26 +336,26 @@ def test_an_empty_slot_changes_only_the_image_slots_of_the_batch(dataset):
 
     # The prompt counts only present cameras, so the tokens are the same; the third slot is the empty one.
     for key in pi05.BATCH_KEYS:
-        if key in ("observation_images", "observation_image_mask"):
+        if key in ("pi05_observation_images", "pi05_observation_image_mask"):
             assert torch.equal(three[key][:, :2], two[key]), key
         else:
             assert torch.equal(three[key], two[key]), key
-    assert three["observation_image_mask"][:, 2].logical_not().all()
+    assert three["pi05_observation_image_mask"][:, 2].logical_not().all()
 
 
 def test_one_camera_is_one_slot_and_one_prompt_image(dataset):
     batcher = _batcher(dataset, cameras=(CAMERAS[1],))
     sample = batcher.sample(5)
 
-    assert sample["observation_images"].shape == (1, 3, 224, 224)
-    assert sample["observation_image_mask"].tolist() == [True]
+    assert sample["pi05_observation_images"].shape == (1, 3, 224, 224)
+    assert sample["pi05_observation_image_mask"].tolist() == [True]
     assert sample["input_ids"].tolist().count(pi05.IMAGE_TOKEN_ID) == 256
     assert batcher.seq_len == 256 + 200
 
 
 @pytest.mark.parametrize("image_resize", ["lerobot", "transformers"])
 def test_images_are_resized_to_224_and_scaled_to_minus_one_to_one(dataset, image_resize):
-    images = _batcher(dataset, image_resize=image_resize).sample(2)["observation_images"]
+    images = _batcher(dataset, image_resize=image_resize).sample(2)["pi05_observation_images"]
     red, green, blue = _frame_color(2, 0)
 
     expected = torch.tensor([red, green, blue]) / 255.0 * 2 - 1
@@ -370,7 +370,7 @@ def test_each_image_route_goes_through_its_own_resize(dataset, image_resize, res
     noise = np.random.default_rng(2).integers(0, 256, (256, 256, 3), dtype=np.uint8)
     dataset.image = lambda row, key: noise
 
-    images = _batcher(dataset, image_resize=image_resize).sample(0)["observation_images"]
+    images = _batcher(dataset, image_resize=image_resize).sample(0)["pi05_observation_images"]
 
     assert torch.equal(images[0], getattr(pi05, resize)(noise))
 
@@ -461,7 +461,7 @@ def test_the_video_copy_gives_the_frames_of_the_image_copy(tmp_path):
             decoded = video.image(row, key).reshape(-1, 3).mean(axis=0)
             assert np.allclose(decoded, _frame_color(row, camera), atol=4), (row, key, decoded)
     batch = _batcher(video).batch([6])
-    assert batch["observation_images"].shape == (1, 2, 3, 224, 224)
+    assert batch["pi05_observation_images"].shape == (1, 2, 3, 224, 224)
 
 
 class _LongVideo:
@@ -564,11 +564,11 @@ def test_the_sample_matches_transformers_pi05_processor(dataset):
 
     assert sample["input_ids"].tolist() == expected["input_ids"][0].tolist()
     assert sample["attention_mask"].tolist() == expected["attention_mask"][0].tolist()
-    assert torch.allclose(sample["actions"], expected["actions"][0], atol=1e-6)
+    assert torch.allclose(sample["pi05_actions"], expected["actions"][0], atol=1e-6)
     # The processor emits one slot per given image, as the recipe's default two cameras do.
-    assert sample["observation_images"].shape == expected["pixel_values"][0].shape
-    assert torch.allclose(sample["observation_images"], expected["pixel_values"][0], atol=1e-6)
-    assert sample["observation_image_mask"].tolist() == expected["pixel_attention_mask"][0].tolist()
+    assert sample["pi05_observation_images"].shape == expected["pixel_values"][0].shape
+    assert torch.allclose(sample["pi05_observation_images"], expected["pixel_values"][0], atol=1e-6)
+    assert sample["pi05_observation_image_mask"].tolist() == expected["pixel_attention_mask"][0].tolist()
 
 
 # ─── Refusals ────────────────────────────────────────────────────────────────
@@ -786,15 +786,15 @@ def test_each_step_sends_a_batch_of_frames_with_the_pi05_flow_loss_and_openpis_r
         # The request: the pi05_flow loss with the dataset's 7 action dimensions, and the batch keys.
         assert step["processing"] == {"loss_fn": "pi05_flow", "config": {"action_dim": 7}}
         assert type(step["processing"]["config"]["action_dim"]) is int
-        assert step["kwargs"]["actions"].shape == (8, 50, 32)
-        assert step["kwargs"]["observation_images"].dtype == torch.bfloat16
+        assert step["kwargs"]["pi05_actions"].shape == (8, 50, 32)
+        assert step["kwargs"]["pi05_observation_images"].dtype == torch.bfloat16
         assert set(step["kwargs"]) == set(pi05.BATCH_KEYS)
     # The first 10 frames cover the 10-frame dataset once before any repeats.
-    first_pass = torch.cat([step["kwargs"]["actions"][:, 0, 0] for step in calls["steps"]])[:10]
+    first_pass = torch.cat([step["kwargs"]["pi05_actions"][:, 0, 0] for step in calls["steps"]])[:10]
     assert len(set(first_pass.tolist())) == 10
     step, metrics = calls["logged"][0]
     assert step == 0 and metrics["train_loss"] == 0.5 and metrics["grad_norm"] == 1.0
-    assert metrics["action_steps"] == float((~calls["steps"][0]["kwargs"]["action_is_pad"]).sum())
+    assert metrics["action_steps"] == float((~calls["steps"][0]["kwargs"]["pi05_action_is_pad"]).sum())
 
 
 def test_the_run_settings_reach_the_batches(monkeypatch, tmp_path):
@@ -809,11 +809,11 @@ def test_the_run_settings_reach_the_batches(monkeypatch, tmp_path):
     )
     kwargs = calls["steps"][0]["kwargs"]
 
-    assert kwargs["action_is_pad"][:, 2:].all()
-    assert kwargs["observation_images"].dtype == torch.float32
+    assert kwargs["pi05_action_is_pad"][:, 2:].all()
+    assert kwargs["pi05_observation_images"].dtype == torch.float32
     # A trailing empty name is an empty third slot; the transformers route fills it with zeros, LeRobot's with -1.
-    assert kwargs["observation_image_mask"][:, 2].logical_not().all()
-    assert torch.all(kwargs["observation_images"][:, 2] == 0.0)
+    assert kwargs["pi05_observation_image_mask"][:, 2].logical_not().all()
+    assert torch.all(kwargs["pi05_observation_images"][:, 2] == 0.0)
 
 
 def test_an_ema_decay_is_refused_before_any_job_starts(monkeypatch, tmp_path):
@@ -872,7 +872,7 @@ def test_a_resumed_run_starts_at_start_step_with_that_steps_rate_and_frames(monk
     assert [step for step, _ in resumed["logged"]] == [2, 3]
     assert [step["lr"] for step in resumed["steps"]] == pytest.approx([step["lr"] for step in full["steps"][2:]])
     for done, again in zip(full["steps"][2:], resumed["steps"], strict=True):
-        assert torch.equal(done["kwargs"]["actions"], again["kwargs"]["actions"])
+        assert torch.equal(done["kwargs"]["pi05_actions"], again["kwargs"]["pi05_actions"])
 
 
 def test_a_job_at_another_step_than_start_step_stops_the_run(monkeypatch, tmp_path):
@@ -961,8 +961,8 @@ def test_build_batch_puts_each_camera_in_its_slot(dataset, rows):
     batch = rows.build_batch(_frame_dict(dataset, 3, slots=("unused", CAMERAS[1], CAMERAS[0])), "tokenizer-dir")
     expected = _batcher(dataset, cameras=(None, CAMERAS[1], CAMERAS[0]), image_dtype="bfloat16").sample(3)
 
-    assert batch["observation_image_mask"].tolist() == [[False, True, True]]
-    assert torch.equal(batch["observation_images"][0], expected["observation_images"])
+    assert batch["pi05_observation_image_mask"].tolist() == [[False, True, True]]
+    assert torch.equal(batch["pi05_observation_images"][0], expected["pi05_observation_images"])
 
 
 @pytest.mark.parametrize(

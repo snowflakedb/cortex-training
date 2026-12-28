@@ -206,7 +206,7 @@ def train(config: Config) -> dict[str, Any]:
                 step, peak_lr=peak_lr, warmup_steps=config.warmup_steps, decay_steps=config.decay_steps, decay_lr=decay_lr
             )
             kwargs = batcher.batch(order[step * batch_size : (step + 1) * batch_size].tolist())
-            loss_weight_sum = float((~kwargs["action_is_pad"]).sum())
+            loss_weight_sum = float((~kwargs["pi05_action_is_pad"]).sum())
             fwd_bwd, step_result = forward_backward_step(
                 client,
                 job_id,
