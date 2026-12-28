@@ -1431,6 +1431,9 @@ Rules:
   use the nested form `[[1, 2, 3], [4, 5]]`.
 - `sampling_params` may be one object or a list of objects/null values aligned
   with `prompts`.
+- `sampling_params` doesn't take `logit_bias`: a generate that sets it fails
+  when it runs instead of being refused up front. Model deployments' chat
+  completions take it ([section 14.8](#148-calling-a-deployment)).
 - `routing_key` may be one string or an aligned list of strings/null values.
 - `strict` controls strict routing-key affinity.
 
@@ -1621,6 +1624,13 @@ Typical polled result:
 The backend can add fields such as log probabilities or action masks. For a
 request submitted by the same `CortexTrainingClient` instance, `poll_request()`
 converts tensor values under `results` back to Python lists.
+
+`text` is decoded without special tokens, so markers the tokenizer treats as
+special, such as a thinking model's `</think>`, aren't in it. To keep them
+(for example, to split a thought from its answer), decode `token_ids` with the
+model's tokenizer instead; the
+[inference example](../../recipes/inference/README.md#generate) does this
+with `keep_special_tokens=true`.
 
 The CLI prints the `text` field from each result by default. Use
 [`ct generate --raw`](cli.md#run-a-generate-smoke-test) to include the full
