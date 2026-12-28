@@ -1431,8 +1431,7 @@ Rules:
   use the nested form `[[1, 2, 3], [4, 5]]`.
 - `sampling_params` may be one object or a list of objects/null values aligned
   with `prompts`.
-- `sampling_params` doesn't take `logit_bias`: a generate that sets it fails
-  when it runs instead of being refused up front. Model deployments' chat
+- `logit_bias` in `sampling_params` isn't supported. Model deployments' chat
   completions take it ([section 14.8](#148-calling-a-deployment)).
 - `routing_key` may be one string or an aligned list of strings/null values.
 - `strict` controls strict routing-key affinity.

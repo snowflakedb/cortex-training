@@ -68,7 +68,7 @@ These come from the generate API, not from the server:
 | Limit | What to do |
 |---|---|
 | At most 64 image and video chunks in one prompt, by default (413 `unsupported_prompt_shape`) | Keep at most 64 screenshots in the agent's history. The server refuses more with 400 before it calls generate; `--max-images` changes its cap to match your service |
-| No `logit_bias` in generate's `sampling_params`: such a request fails | Bans are emulated, as above |
+| `logit_bias` in generate's `sampling_params` isn't supported | Bans are emulated, as above |
 | No streaming: `generate-stream` refuses chunked prompts | `stream: true` is refused with 400 |
 | No asset pointers: images travel as bytes in every request | Send compact screenshots (JPEG or small PNGs); every turn uploads the whole history |
 | Images need media turned on in the service, and a job created while it was on | See [chunked prompts](../../docs/reference/rest-api.md#chunked-modelinput-prompts) |
