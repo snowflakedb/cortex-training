@@ -1,0 +1,11 @@
+id: cua-chat-server
+title: Computer-use chat server over generate
+status: experimental
+task: inference
+methods:
+  - generate
+datasets: []
+precision:
+  - bfloat16
+provenance: null
+last_validated: null

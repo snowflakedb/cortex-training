@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 
@@ -39,8 +40,22 @@ def render_user_prompt(renderer: Any, prompt: str) -> list[int]:
     return render_chat(renderer, [{"role": "user", "content": prompt}])
 
 
-def completion_text(result: Any) -> str:
-    """Extract generated text from a Cortex Training generate item."""
+def completion_text(result: Any, tokenizer: Any | None = None, *, stop_token_ids: Sequence[int] = ()) -> str:
+    """Extract generated text from a Cortex Training generate item.
+
+    By default this is the result's ``text``, which is decoded without special
+    tokens, so a reasoning model's end-of-thinking marker (``</think>``) is not
+    in it. With ``tokenizer`` (the model's Hugging Face tokenizer), a result
+    that has ``token_ids`` is decoded from them with special tokens kept,
+    after dropping trailing ids in ``stop_token_ids``; one without ids falls
+    back to ``text``.
+    """
+    if tokenizer is not None and isinstance(result, dict) and result.get("token_ids"):
+        ids = [int(token) for token in result["token_ids"]]
+        stops = {int(token) for token in stop_token_ids}
+        while ids and ids[-1] in stops:
+            ids.pop()
+        return tokenizer.decode(ids, skip_special_tokens=False)
     if not isinstance(result, dict):
         return str(result or "")
     for key in ("text", "completion", "generated_text", "output_text"):
@@ -48,3 +63,19 @@ def completion_text(result: Any) -> str:
         if isinstance(value, str) and value:
             return value
     return str(result.get("text") or "")
+
+
+def split_reasoning(text: str, end_marker: str = "</think>") -> tuple[str | None, str]:
+    """Return ``(reasoning, answer)`` split at the first ``end_marker``.
+
+    ``reasoning`` is ``None`` when the marker is absent (thinking off, or a
+    thought cut off by ``max_tokens``), and then ``answer`` is all of ``text``.
+    An empty thought gives ``""``. A leading ``<think>`` is dropped from the
+    reasoning, and whitespace around the answer is kept as generated.
+    """
+    reasoning, sep, answer = text.partition(end_marker)
+    if not sep:
+        return None, text
+    if reasoning.lstrip().startswith("<think>"):
+        reasoning = reasoning.lstrip()[len("<think>"):]
+    return reasoning, answer
