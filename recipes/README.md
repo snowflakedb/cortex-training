@@ -16,6 +16,7 @@ type on the command line instead of writing a job file.
 | [On-policy distillation](distillation/README.md) | Multi-turn tool-use distillation from a frozen teacher | Wiki-search trivia |
 | [Inference endpoint](inference/README.md) | Serve, generate, evaluate open weights or a checkpoint | MATH-500, GSM8K, identity |
 | [Model deployment streaming](model_deployment/README.md) | OpenAI-compatible model deployment, streamed chat | Open weights, checkpoints, imported weights |
+| [Computer-use chat server](cua_qwen4/README.md) | OpenAI-compatible chat over generate, with screenshots, for computer-use agents | Qwen4-35B-A3B on a sampling job |
 | [DFlash2 draft](dflash2/README.md) | Speculative-decoding draft training, then serving with the target | Target-written chats (UltraChat prompts) |
 | [SkyRL GRPO](skyrl/gsm8k_grpo/README.md) | SkyRL trainer on CPU driver + Cortex training/sampling sub-jobs | GSM8K |
 | [TRL GRPO](trl/gsm8k_grpo/README.md) | TRL trainer on CPU driver + Cortex training/sampling sub-jobs | GSM8K |
@@ -35,6 +36,7 @@ recipes/
 ├── inference/               # serve.py, generate.py, evaluate.py, overrides.json
 ├── dflash2/                 # generate_data.py, train.py, evaluate.py, overrides.json, drafts/<model>.json
 ├── model_deployment/        # deploy.py, streaming.py, configs/
+├── cua_qwen4/               # server.py: OpenAI chat with images over generate
 ├── api_quickstart/          # raw REST API request bodies
 ├── skyrl/                   # SkyRL GRPO recipe
 ├── trl/                     # TRL GSM8K GRPO recipe
