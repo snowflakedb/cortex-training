@@ -84,6 +84,10 @@ RAW_SPECIAL_TOKENS = ("<|im_start|>", "<|im_end|>", "<|vision_start|>", "<|visio
 STOP_TEXTS = ("<|im_end|>", "<|endoftext|>")
 # Generate's default cap on image and video chunks in one prompt (REST API section 6.6).
 DEFAULT_MAX_IMAGES = 64
+# Largest request body read, in bytes: 64 large screenshots as base64 fit.
+DEFAULT_MAX_BODY_BYTES = 512 * 2**20
+# Seconds a socket read or write waits before the connection is dropped.
+DEFAULT_SOCKET_TIMEOUT = 60.0
 # Resamples after a banned token before the reply is cut there.
 MAX_REJECTIONS = 8
 
@@ -429,10 +433,38 @@ class ChatServer:
         }
 
 
-def make_handler(server: ChatServer, key: str | None) -> type[BaseHTTPRequestHandler]:
-    """The HTTP handler class for ``server``; with ``key``, callers send ``Authorization: Bearer <key>``."""
+def make_handler(
+    server: ChatServer,
+    key: str | None,
+    *,
+    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+    timeout: float = DEFAULT_SOCKET_TIMEOUT,
+) -> type[BaseHTTPRequestHandler]:
+    """The HTTP handler class for ``server``; with ``key``, callers send ``Authorization: Bearer <key>``.
+
+    A body longer than ``max_body_bytes`` is refused with 413 before it is read,
+    a missing, negative or non-integer ``Content-Length`` with 411. A body that
+    stalls for ``timeout`` seconds gets 408, and any other socket read or write
+    that stalls that long drops the connection.
+    """
 
     class Handler(BaseHTTPRequestHandler):
+        def _body_length(self) -> int | None:
+            """The request's ``Content-Length``, or ``None`` after refusing the request."""
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                length = -1
+            if length < 0:
+                self.close_connection = True
+                self._send(411, {"error": {"message": "a non-negative integer Content-Length is required"}})
+                return None
+            if length > max_body_bytes:
+                self.close_connection = True
+                self._send(413, {"error": {"message": f"the body is {length} bytes; at most {max_body_bytes} are read"}})
+                return None
+            return length
+
         def _send(self, code: int, payload: Mapping[str, Any]) -> None:
             data = json.dumps(payload).encode()
             self.send_response(code)
@@ -475,10 +507,17 @@ def make_handler(server: ChatServer, key: str | None) -> type[BaseHTTPRequestHan
                 return
             if self.path.rstrip("/") != "/v1/chat/completions":
                 return self._send(404, {"error": {"message": "not found"}})
+            length = self._body_length()
+            if length is None:
+                return
             try:
-                length = int(self.headers.get("Content-Length", 0))
+                raw = self.rfile.read(length)
+            except TimeoutError:
+                self.close_connection = True
+                return self._send(408, {"error": {"message": f"the body did not arrive within {timeout:g} seconds"}})
+            try:
                 try:
-                    body = json.loads(self.rfile.read(length))
+                    body = json.loads(raw)
                 except json.JSONDecodeError as exc:
                     raise BadRequest(f"the body is not JSON: {exc}") from exc
                 self._send(200, server.complete(body))
@@ -488,6 +527,7 @@ def make_handler(server: ChatServer, key: str | None) -> type[BaseHTTPRequestHan
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - BaseHTTPRequestHandler's name
             logger.info("%s %s", self.address_string(), format % args)
 
+    Handler.timeout = timeout  # StreamRequestHandler sets it on each connection's socket
     return Handler
 
 
@@ -503,6 +543,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--concurrency", type=int, default=1, help="generates in flight at once")
     parser.add_argument("--max-images", type=int, default=DEFAULT_MAX_IMAGES, help="images per prompt before a 400")
     parser.add_argument("--enable-thinking", action="store_true", help="chat mode: render with thinking on")
+    parser.add_argument(
+        "--max-body-mb", type=int, default=DEFAULT_MAX_BODY_BYTES // 2**20, help="largest request body, in MiB, before a 413"
+    )
+    parser.add_argument(
+        "--socket-timeout", type=float, default=DEFAULT_SOCKET_TIMEOUT, help="seconds a stalled connection is kept"
+    )
     parser.add_argument("--key-file", help="file holding a key that callers send as a bearer token")
     return parser
 
@@ -527,7 +573,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     server.check_raw_tokens()
     logger.info("job %s running: %s", args.job_id, server.running())
-    httpd = ThreadingHTTPServer((args.host, args.port), make_handler(server, key))
+    handler = make_handler(server, key, max_body_bytes=args.max_body_mb * 2**20, timeout=args.socket_timeout)
+    httpd = ThreadingHTTPServer((args.host, args.port), handler)
     logger.info("serving http://%s:%d/v1", args.host, args.port)
     httpd.serve_forever()
 

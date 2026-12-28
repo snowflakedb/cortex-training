@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -369,10 +370,10 @@ def http(caplog):
     caplog.set_level(logging.INFO, logger=cua.__name__)
     servers = []
 
-    def start(replies, key=None, status="RUNNING"):
+    def start(replies, key=None, status="RUNNING", **handler):
         server, _ = make(replies)
         server.client.status = status
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), cua.make_handler(server, key))
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), cua.make_handler(server, key, **handler))
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         servers.append(httpd)
         return f"http://127.0.0.1:{httpd.server_address[1]}"
@@ -446,3 +447,29 @@ def test_the_real_qwen4_processor_builds_a_raw_prompt_when_it_is_cached():
     assert prompt.chunks[0].tokens[0] == processor.tokenizer.encode("<|im_start|>", add_special_tokens=False)[0]
     _, mode, n_images = server.model_input([{"role": "user", "content": [data_url(PNG), {"type": "text", "text": "Where?"}]}])
     assert mode == "chat" and n_images == 1
+
+
+def _raw_post(url, head):
+    """The status line of the answer to a hand-written POST head (no body sent)."""
+    host, port = url.removeprefix("http://").split(":")
+    with socket.create_connection((host, int(port)), timeout=10) as conn:
+        conn.sendall(head.encode())
+        return conn.makefile("rb").readline().decode()
+
+
+def test_http_body_length_is_checked_before_reading(http):
+    url = http([], max_body_bytes=100)
+
+    big = {"messages": raw_messages(), "pad": "x" * 200}
+    assert call(url, "/v1/chat/completions", big)[0] == 413
+    for length in ("-1", "ten", None):
+        header = "" if length is None else f"Content-Length: {length}\r\n"
+        line = _raw_post(url, f"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n{header}\r\n")
+        assert " 411 " in line
+
+
+def test_http_a_stalled_body_times_out(http):
+    url = http([], timeout=0.2)
+
+    line = _raw_post(url, "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: 50\r\n\r\n{")
+    assert " 408 " in line

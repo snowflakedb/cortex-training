@@ -109,6 +109,10 @@ It uses the connection profile `cortex-training login` saved; pass
 `--connection NAME` for another, or `--config FILE` for a legacy JSON
 connection file. It binds `127.0.0.1:18080` by default (`--host`, `--port`).
 With `--key-file FILE`, callers must send `Authorization: Bearer <key>`.
+A request body over 512 MiB is refused with 413 before it is read
+(`--max-body-mb`), a request without a valid `Content-Length` gets 411, and a
+connection that stalls for 60 seconds is closed, with 408 when it stalls
+in the body (`--socket-timeout`).
 `--concurrency` (1) caps generates in flight at once: keep 1 when you measure
 turn latency, raise it for throughput. Point the agent at
 `http://127.0.0.1:18080/v1` with the job id as the model name.
