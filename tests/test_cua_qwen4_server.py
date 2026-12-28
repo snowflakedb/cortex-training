@@ -287,6 +287,27 @@ def test_without_a_ban_the_banned_token_is_left_alone():
     assert cua.banned_ids({"logit_bias": {"7": -100, "9": -1e9}}) == {7, 9}
 
 
+def test_the_reply_is_cut_at_the_first_stop_string():
+    server, _ = make([ids("t</think>click()END junk STOP more<|im_end|>")])
+    out = server.complete({"messages": raw_messages(), "stop": ["STOP", "END"]})
+
+    assert out["choices"][0]["message"]["content"] == "click()" and out["choices"][0]["finish_reason"] == "stop"
+    assert cua.cut_at_stop("abc", ["", "z"]) == ("abc", False)
+
+
+def test_a_stop_string_across_a_resample_boundary_cuts_the_reply():
+    out, calls = ban([ids("xa<tool_call>"), (ids("bzz"), "length")], stop="ab")
+
+    assert len(calls) == 2 and out["choices"][0]["message"]["content"] == "x"
+    assert out["choices"][0]["finish_reason"] == "stop"
+
+
+def test_resampling_ends_once_the_kept_ids_hold_a_stop_string():
+    out, calls = ban([ids("xa<tool_call>"), ids("b<tool_call>"), ids("never")], stop=["ab"])
+
+    assert len(calls) == 2 and out["choices"][0]["message"]["content"] == "x"
+
+
 # HTTP -------------------------------------------------------------------------
 
 

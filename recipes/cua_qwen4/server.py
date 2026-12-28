@@ -166,6 +166,17 @@ def sampling_params(body: Mapping[str, Any]) -> dict:
     return params
 
 
+def cut_at_stop(text: str, stops: Sequence[str]) -> tuple[str, bool]:
+    """``text`` up to the first of the ``stops`` strings in it, and whether one was found.
+
+    Generate stops at a stop string, but the reply is decoded from its
+    ``token_ids``, which can still hold the stop string, and a stop string that
+    spans a resample boundary is never seen by generate at all.
+    """
+    hits = [index for index in (text.find(stop) for stop in stops if isinstance(stop, str) and stop) if index >= 0]
+    return (text[: min(hits)], True) if hits else (text, False)
+
+
 def continued(prompt: ModelInput, ids: Sequence[int]) -> ModelInput:
     """``prompt`` with ``ids`` after it: appended to a final text chunk, or as a text chunk of their own."""
     chunks = list(prompt.chunks)
@@ -331,7 +342,8 @@ class ChatServer:
         differ when a banned id falls inside the nucleus: the kept set then has
         one token fewer. At temperature 0 the next-best token cannot be had
         this way, so the reply is cut at ``k``; it is also cut after
-        ``MAX_REJECTIONS`` resamples. ``info`` records the ban, the resample
+        ``MAX_REJECTIONS`` resamples. Resampling also ends once the kept ids
+        hold a ``stop`` string. ``info`` records the ban, the resample
         count and any cut.
         """
         result = self._generate(prompt, params)
@@ -339,6 +351,7 @@ class ChatServer:
             return result, {}
         info: dict[str, Any] = {"ban": sorted(ban)}
         temperature = float(params.get("temperature", 1.0))
+        stops = params.get("stop") or ()
         kept: list[int] = []
         rejections = 0
         left = int(params["max_tokens"])
@@ -353,6 +366,8 @@ class ChatServer:
                 break
             kept += got[:k]
             left -= k
+            if stops and cut_at_stop(self.decode(kept), stops)[1]:
+                break  # a stop string now spans the kept ids; the reply is cut there
             if temperature == 0 or rejections >= MAX_REJECTIONS or left <= 0:
                 info["cut"] = (
                     "temperature 0" if temperature == 0 else "max_tokens" if left <= 0 else f"{MAX_REJECTIONS} rejections"
@@ -382,6 +397,9 @@ class ChatServer:
         elapsed_ms = (time.monotonic() - start) * 1e3
         ids = result.get("token_ids")
         text = self.decode(ids) if ids else str(result.get("text") or "")
+        text, stopped = cut_at_stop(text, params.get("stop") or ())
+        if stopped:
+            result = dict(result, finish_reason="stop")
         reasoning, answer = split_reasoning(text)
         prompt_ids = result.get("prompt_token_ids")
         return {

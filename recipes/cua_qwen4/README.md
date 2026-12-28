@@ -29,7 +29,8 @@ URLs can use it.
   tokens kept, because a result's `text` is decoded without them and loses
   `</think>`. `message.content` is the answer and `message.reasoning_content`
   the thought (`null` when there is no `</think>`, for example when thinking is
-  off or `max_tokens` cut the thought).
+  off or `max_tokens` cut the thought). The decoded text is cut at the first
+  `stop` string, including one that spans a resample (see below).
 - **Token bans by rejection sampling.** Generate takes no `logit_bias`. A
   `logit_bias` entry of -100 or below (OpenAI's ban) is emulated: when a
   banned token is sampled at position `k`, the server keeps the first `k`
