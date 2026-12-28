@@ -70,6 +70,7 @@ import requests
 from cortex_training.model_input import EncodedTextChunk
 from cortex_training.model_input import ImageChunk
 from cortex_training.model_input import ModelInput
+from cortex_training.wire import WireError
 from recipes.inference.prompts import split_reasoning
 
 logger = logging.getLogger(__name__)
@@ -178,15 +179,24 @@ def continued(prompt: ModelInput, ids: Sequence[int]) -> ModelInput:
 
 
 def error_status(exc: BaseException) -> int:
-    """400 for a request that cannot succeed as sent, 502 for everything else.
+    """400 for a request that cannot succeed as sent, 503 when rate limited, 502 for everything else.
 
     A client error the service answered (HTTP 4xx) and a request the client
     refused before sending (``ValueError``) are 400, so an agent does not retry
-    them. Failures of the service or the generation are 502.
+    them. A 429 that outlasts the client's own retries is 503, so the agent
+    backs off and tries again. A transport failure or a malformed service reply
+    (``requests.RequestException`` or ``WireError``, both checked before the
+    ``ValueError`` they can subclass) and failures of the generation are 502.
     """
+    if isinstance(exc, BadRequest):
+        return 400
     if isinstance(exc, requests.exceptions.HTTPError):
         status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status == 429:
+            return 503
         return 400 if isinstance(status, int) and 400 <= status < 500 else 502
+    if isinstance(exc, (requests.exceptions.RequestException, WireError)):
+        return 502
     if isinstance(exc, ValueError):
         return 400
     return 502

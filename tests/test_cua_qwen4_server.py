@@ -17,6 +17,7 @@ import requests
 from cortex_training.model_input import EncodedTextChunk
 from cortex_training.model_input import ImageChunk
 from cortex_training.model_input import ModelInput
+from cortex_training.wire import WireError
 from recipes.cua_qwen4 import server as cua
 
 TOOL_CALL, THINK_END, IM_END = 248058, 248069, 248046
@@ -303,6 +304,10 @@ def _http_error(status):
         (_http_error(413), 400),
         (_http_error(400), 400),
         (_http_error(503), 502),
+        (_http_error(429), 503),
+        (WireError("bad frame"), 502),
+        (requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0), 502),
+        (requests.exceptions.InvalidJSONError("bad body"), 502),
         (RuntimeError("Request ended with state 'failed'"), 502),
         (requests.exceptions.ConnectionError("down"), 502),
     ],

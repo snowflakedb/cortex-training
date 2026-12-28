@@ -48,7 +48,9 @@ URLs can use it.
 - **Errors an agent can act on.** A request that can't succeed as sent (a
   service answer of HTTP 4xx, such as 413 for too many images, or a request the
   client refused before sending) returns 400, so the agent doesn't retry it.
-  Service and generation failures return 502. Every error response carries an
+  A rate limit (HTTP 429) that outlasts the client's own retries returns 503,
+  so the agent backs off. Service and generation failures, including a
+  malformed service reply, return 502. Every error response carries an
   `error.id`, and the server logs a timestamped traceback under that id.
 - `GET /v1/models` returns the job id as the one model; `GET /health` returns
   200 while the job is running and 503 otherwise.
