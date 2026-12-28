@@ -257,14 +257,14 @@ def test_the_reply_is_cut_after_the_rejection_cap():
 
     assert len(calls) == cua.MAX_REJECTIONS + 1 and out["generate"]["cut"] == f"{cua.MAX_REJECTIONS} rejections"
     assert out["choices"][0]["message"]["content"] == "a" * (cua.MAX_REJECTIONS + 1)
-    assert out["choices"][0]["finish_reason"] == "content_filter"
+    assert out["choices"][0]["finish_reason"] == "stop"
 
 
 def test_temperature_zero_cuts_at_the_banned_id():
     out, calls = ban([ids("xy<tool_call>zz")], temperature=0)
 
     assert len(calls) == 1 and out["generate"]["cut"] == "temperature 0"
-    assert out["choices"][0]["message"]["content"] == "xy" and out["choices"][0]["finish_reason"] == "content_filter"
+    assert out["choices"][0]["message"]["content"] == "xy" and out["choices"][0]["finish_reason"] == "stop"
 
 
 def test_max_tokens_used_up_ends_with_length():

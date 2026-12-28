@@ -43,7 +43,9 @@ URLs can use it.
     token falls inside the nucleus.
   - At temperature 0 the reply is cut at `k`, since the next-best token can't
     be had this way. It is also cut after 8 resamples. A cut reply ends with
-    `finish_reason: "content_filter"`, or `"length"` when `max_tokens` ran out.
+    `finish_reason: "stop"`, or `"length"` when `max_tokens` ran out, and
+    `generate.cut` says why it was cut. (`"content_filter"` would make some
+    OpenAI clients raise or drop the reply, and the partial answer is valid.)
   - A generate result with text but no `token_ids` can't be checked for a
     banned token, so the request fails with 502.
   - `usage.prompt_tokens` counts the prompt once, not the kept tokens that

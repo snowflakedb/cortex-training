@@ -348,8 +348,8 @@ class ChatServer:
         several more tokens into the nucleus. At temperature 0 the next-best
         token cannot be had this way, so the reply is cut at ``k``; it is also
         cut after ``MAX_REJECTIONS`` resamples. A cut reply ends with
-        ``finish_reason`` ``"content_filter"`` (``"length"`` when ``max_tokens``
-        ran out), OpenAI's value for output a filter withheld. A result with
+        ``finish_reason`` ``"stop"`` (``"length"`` when ``max_tokens`` ran out),
+        and ``generate.cut`` says why it was cut. A result with
         text but no ``token_ids`` cannot be checked and raises ``RuntimeError``.
         The result keeps the first generate's prompt token count, since later
         prompts hold the kept ids too. Resampling also ends once the kept ids
@@ -382,7 +382,7 @@ class ChatServer:
                 info["cut"] = (
                     "temperature 0" if temperature == 0 else "max_tokens" if left <= 0 else f"{MAX_REJECTIONS} rejections"
                 )
-                result = dict(result, finish_reason="length" if left <= 0 else "content_filter")
+                result = dict(result, finish_reason="length" if left <= 0 else "stop")
                 logger.info("ban: cut (%s) after %d tokens", info["cut"], len(kept))
                 break
             rejections += 1
