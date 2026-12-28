@@ -32,6 +32,7 @@ EXAMPLE_FOLDERS = (
     "rl_quickstart/geometry_grpo",
     "inference",
     "model_deployment",
+    "cua_qwen4",
     "distillation",
     "dflash2",
     "skyrl/gsm8k_grpo",
