@@ -29,6 +29,7 @@ from recipes.utils import stop_params_for
 from recipes.inference.endpoint import generate_results
 from recipes.inference.endpoint import inference_endpoint_body
 from recipes.inference.prompts import completion_text
+from recipes.inference.prompts import split_reasoning
 from recipes.inference.prompts import render_user_prompt
 
 logger = logging.getLogger(__name__)
@@ -95,6 +96,10 @@ class Config:
     max_tokens: int = 512
     temperature: float = 0.6
     top_p: float = 1.0
+    # True: decode each completion from its token ids with special tokens kept (the
+    # result's text drops them, </think> included) and record the thought before
+    # </think> as ``reasoning``. False (default): the result's text, as before.
+    keep_special_tokens: bool = False
 
 
 def main(config: Config):
@@ -114,7 +119,7 @@ def main(config: Config):
         (sub.get("model_name") for sub in body.get("sub_job_configs") or () if sub.get("job_type") == "sampling"),
         None,
     )
-    _, renderer, renderer_name = build_renderer(
+    tokenizer, renderer, renderer_name = build_renderer(
         model_name,
         renderer_name=config.renderer_name,
         enable_thinking=config.enable_thinking,
@@ -155,8 +160,15 @@ def main(config: Config):
         )
         records = []
         for row, result in zip(prompt_rows, results):
-            text = completion_text(result)
-            records.append({**row, "completion": text})
+            if config.keep_special_tokens:
+                text = completion_text(
+                    result, tokenizer, stop_token_ids=sampling_params.get("stop_token_ids", ())
+                )
+                reasoning, answer = split_reasoning(text)
+                records.append({**row, "completion": answer, "reasoning": reasoning})
+            else:
+                text = completion_text(result)
+                records.append({**row, "completion": text})
             logger.info("Prompt: %s", row["prompt"])
             logger.info(
                 "Renderer: %s (enable_thinking=%s)",

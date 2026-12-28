@@ -54,7 +54,15 @@ python -m recipes.inference.generate \
 ```
 
 Other options: `prompts_file=`, `out=` (a JSONL file), `max_tokens=` (512),
-`temperature=` (0.6), and `enable_thinking=`.
+`temperature=` (0.6), `enable_thinking=`, and `keep_special_tokens=`.
+
+A generate result's `text` is decoded without special tokens, so a thinking
+model's `</think>` is not in it and the thought can't be told from the answer.
+With `keep_special_tokens=true`, each completion is decoded from its
+`token_ids` with special tokens kept, the thought before `</think>` is
+recorded as `reasoning` (`null` when there is none), and `completion` holds
+only the answer. `completion_text()` and `split_reasoning()` in
+[`prompts.py`](prompts.py) do the same for your own code.
 
 ## Evaluate
 
