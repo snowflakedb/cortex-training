@@ -42,7 +42,12 @@ URLs can use it.
     the nucleus is cut, while this cuts first, so the two differ when a banned
     token falls inside the nucleus.
   - At temperature 0 the reply is cut at `k`, since the next-best token can't
-    be had this way. It is also cut after 8 resamples.
+    be had this way. It is also cut after 8 resamples. A cut reply ends with
+    `finish_reason: "content_filter"`, or `"length"` when `max_tokens` ran out.
+  - A generate result with text but no `token_ids` can't be checked for a
+    banned token, so the request fails with 502.
+  - `usage.prompt_tokens` counts the prompt once, not the kept tokens that
+    each resample sends again.
   - Any other bias is refused with 400 rather than dropped.
 
   The reply's `generate` field reports the ban, the resample count and any cut.

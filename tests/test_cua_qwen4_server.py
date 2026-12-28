@@ -256,13 +256,14 @@ def test_the_reply_is_cut_after_the_rejection_cap():
 
     assert len(calls) == cua.MAX_REJECTIONS + 1 and out["generate"]["cut"] == f"{cua.MAX_REJECTIONS} rejections"
     assert out["choices"][0]["message"]["content"] == "a" * (cua.MAX_REJECTIONS + 1)
+    assert out["choices"][0]["finish_reason"] == "content_filter"
 
 
 def test_temperature_zero_cuts_at_the_banned_id():
     out, calls = ban([ids("xy<tool_call>zz")], temperature=0)
 
     assert len(calls) == 1 and out["generate"]["cut"] == "temperature 0"
-    assert out["choices"][0]["message"]["content"] == "xy"
+    assert out["choices"][0]["message"]["content"] == "xy" and out["choices"][0]["finish_reason"] == "content_filter"
 
 
 def test_max_tokens_used_up_ends_with_length():
@@ -306,6 +307,32 @@ def test_resampling_ends_once_the_kept_ids_hold_a_stop_string():
     out, calls = ban([ids("xa<tool_call>"), ids("b<tool_call>"), ids("never")], stop=["ab"])
 
     assert len(calls) == 2 and out["choices"][0]["message"]["content"] == "x"
+
+
+def test_usage_counts_the_prompt_once_after_a_resample():
+    server, _ = make([])
+    replies = [ids("ab<tool_call>"), ids("c<|im_end|>")]
+
+    def generate(prompt, params):
+        n_prompt = sum(len(c.tokens) for c in prompt.chunks if isinstance(c, EncodedTextChunk))
+        return {"token_ids": replies.pop(0), "finish_reason": "stop", "prompt_token_ids": list(range(n_prompt))}
+
+    server._generate = generate
+    plain = server.complete({"messages": raw_messages(), "logit_bias": None})
+    replies[:] = [ids("ab<tool_call>"), ids("c<|im_end|>")]
+    banned = server.complete({"messages": raw_messages(), **BAN})
+
+    assert banned["generate"]["rejections"] == 1
+    assert banned["usage"]["prompt_tokens"] == plain["usage"]["prompt_tokens"]
+
+
+def test_text_without_token_ids_cannot_be_checked_for_a_ban():
+    server, _ = make([])
+    server._generate = lambda prompt, params: {"text": "<tool_call>", "finish_reason": "stop"}
+
+    with pytest.raises(RuntimeError, match="token ban"):
+        server.complete({"messages": raw_messages(), **BAN})
+    assert cua.error_status(RuntimeError()) == 502
 
 
 # HTTP -------------------------------------------------------------------------

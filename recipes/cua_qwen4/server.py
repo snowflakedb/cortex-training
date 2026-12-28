@@ -339,16 +339,23 @@ class ChatServer:
         banned, which is the masked distribution: exact for plain temperature
         sampling. With ``top_p`` or ``top_k`` it is approximate. A logit mask is
         applied before the nucleus is cut, while this cuts first, so the two
-        differ when a banned id falls inside the nucleus: the kept set then has
-        one token fewer. At temperature 0 the next-best token cannot be had
-        this way, so the reply is cut at ``k``; it is also cut after
-        ``MAX_REJECTIONS`` resamples. Resampling also ends once the kept ids
+        differ when a banned id falls inside the nucleus. With ``top_k`` the
+        kept set then has one token fewer; with ``top_p`` masking first can let
+        several more tokens into the nucleus. At temperature 0 the next-best
+        token cannot be had this way, so the reply is cut at ``k``; it is also
+        cut after ``MAX_REJECTIONS`` resamples. A cut reply ends with
+        ``finish_reason`` ``"content_filter"`` (``"length"`` when ``max_tokens``
+        ran out), OpenAI's value for output a filter withheld. A result with
+        text but no ``token_ids`` cannot be checked and raises ``RuntimeError``.
+        The result keeps the first generate's prompt token count, since later
+        prompts hold the kept ids too. Resampling also ends once the kept ids
         hold a ``stop`` string. ``info`` records the ban, the resample
         count and any cut.
         """
         result = self._generate(prompt, params)
         if not ban:
             return result, {}
+        prompt_counts = {key: result[key] for key in ("prompt_token_ids", "prompt_tokens") if key in result}
         info: dict[str, Any] = {"ban": sorted(ban)}
         temperature = float(params.get("temperature", 1.0))
         stops = params.get("stop") or ()
@@ -358,8 +365,7 @@ class ChatServer:
         while True:
             got = [int(t) for t in result.get("token_ids") or []]
             if not got and result.get("text"):
-                info["unchecked"] = True  # text without ids: the ban cannot be checked
-                return result, info
+                raise RuntimeError("generate returned text without token_ids, so the token ban cannot be checked")
             k = next((i for i, t in enumerate(got) if t in ban), None)
             if k is None:
                 kept += got
@@ -372,14 +378,15 @@ class ChatServer:
                 info["cut"] = (
                     "temperature 0" if temperature == 0 else "max_tokens" if left <= 0 else f"{MAX_REJECTIONS} rejections"
                 )
-                result = dict(result, finish_reason="length" if left <= 0 else "stop")
+                result = dict(result, finish_reason="length" if left <= 0 else "content_filter")
                 logger.info("ban: cut (%s) after %d tokens", info["cut"], len(kept))
                 break
             rejections += 1
             logger.info("ban: rejection %d at token %d", rejections, len(kept))
             result = self._generate(continued(prompt, kept), dict(params, max_tokens=left))
         info["rejections"] = rejections
-        return dict(result, token_ids=kept, text=None), info
+        result = {key: value for key, value in result.items() if key not in ("prompt_token_ids", "prompt_tokens")}
+        return dict(result, token_ids=kept, text=None, **prompt_counts), info
 
     def complete(self, body: Mapping[str, Any]) -> dict:
         """The OpenAI chat-completion reply for ``body``."""
