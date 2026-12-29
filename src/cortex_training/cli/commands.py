@@ -1846,15 +1846,11 @@ def _job_experiment_name(client, job_id: str, stderr: TextIO) -> str | None:
 
 # The statuses the per-schema route can filter on by itself, reading only the jobs
 # in that status where unfiltered it reads every job in the schema, in the order a
-# job moves through them. Each maps to the status to ask for: the route's PENDING
-# includes PLACING. Other statuses gain nothing from the route's filter, and it
-# mishandles groups, comma lists and done.
-_SERVER_LIST_STATUSES = {
-    "pending": "pending",
-    "placing": "pending",
-    "initializing": "initializing",
-    "running": "running",
-}
+# job moves through them. Each is asked for by name: the route's pending may also
+# return placing jobs, which the CLI filters out, but need not. Other statuses
+# gain nothing from the route's filter, and it mishandles groups, comma lists and
+# done.
+_SERVER_LIST_STATUSES = ("pending", "placing", "initializing", "running")
 
 
 def _schema_jobs(client, args: argparse.Namespace) -> list:
@@ -1862,16 +1858,15 @@ def _schema_jobs(client, args: argparse.Namespace) -> list:
     filter: when every status it keeps is active, the jobs the route returns for
     each (one request per status), else every job."""
     statuses = None if args.status is None else _list_statuses(args.status)
-    if not statuses or not statuses <= _SERVER_LIST_STATUSES.keys():
+    if not statuses or not statuses <= set(_SERVER_LIST_STATUSES):
         return client.list_jobs()
-    wanted = {_SERVER_LIST_STATUSES[word] for word in statuses}
     by_id: dict = {}
     unnamed = []
     # Asked in a job's own order, so one that moves on between requests is in a
     # later answer; a job in two answers keeps the later, so its newer status is
     # the one filtered.
-    for status in dict.fromkeys(_SERVER_LIST_STATUSES.values()):
-        if status not in wanted:
+    for status in _SERVER_LIST_STATUSES:
+        if status not in statuses:
             continue
         for job in client.list_jobs(status=status):
             job_id = job.get("job_id")
@@ -1886,7 +1881,7 @@ def _cmd_list(args: argparse.Namespace, client, stdout: TextIO) -> int:
     if args.all:
         # The server filters on --status. Its status is checked here too, before
         # --limit counts the rows, in case an answer is wider than the CLI's
-        # meaning: a pending that takes in placing, as the schema route's does.
+        # meaning: a pending that takes in placing, as some servers' does.
         rows = client.iter_jobs(
             status=None if args.status is None else ",".join(
                 _ACCOUNT_LIST_STATUSES.get(word, word) for word in args.status.split(",")

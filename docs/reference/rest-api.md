@@ -731,12 +731,12 @@ The client forwards the status string without validating an enum.
 filtered on an active one (`pending`, `placing`, `initializing`, `running`) from
 the jobs in that status alone. On one that doesn't, and for the other statuses,
 a filtered request reads every job in the schema as an unfiltered one does, and
-returns only the matching rows. Its `pending` includes `placing` jobs. `active`
-and comma lists match nothing, and `done` misses every job that has settled: ask
-for `failed`, `cancelled` or `terminated` one at a time instead.
-`cortex-training list --status` sends one such request per active status it
-names, asking for `pending` for `placing`, and filters the rows itself; for any
-other status it requests every job.
+returns only the matching rows. Its `pending` can also return `placing` jobs, so
+ask for `placing` by name and check each row's status. `active` and comma lists
+match nothing, and `done` misses every job that has settled: ask for `failed`,
+`cancelled` or `terminated` one at a time instead. `cortex-training list
+--status` sends one such request per active status it names and filters the
+rows itself; for any other status it requests every job.
 
 #### Across the account - `GET /api/v2/{endpoint}`
 

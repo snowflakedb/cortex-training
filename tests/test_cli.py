@@ -904,17 +904,21 @@ def _list_ids(argv, *, jobs=None, account_jobs=()):
     ("status", "expected", "requests"),
     [
         # Every status active: the route filters, one request each. Its PENDING
-        # includes PLACING, which the CLI's pending does not, so its rows are filtered too.
+        # may include PLACING, which the CLI's pending does not, so its rows are filtered too.
         ("pending", {"pending"}, ["pending"]),
-        ("placing", {"placing"}, ["pending"]),
+        ("placing", {"placing"}, ["placing"]),
         ("running", {"running"}, ["running"]),
         ("running,initializing", {"running", "initializing"}, ["initializing", "running"]),
         (
             "pending,placing,initializing,running",
             {"pending", "placing", "initializing", "running"},
-            ["pending", "initializing", "running"],
+            ["pending", "placing", "initializing", "running"],
         ),
-        ("active", {"pending", "placing", "initializing", "running"}, ["pending", "initializing", "running"]),
+        (
+            "active",
+            {"pending", "placing", "initializing", "running"},
+            ["pending", "placing", "initializing", "running"],
+        ),
         # Any other status: every job in the schema, filtered here.
         ("failed", {"failed"}, [None]),
         (" Running , FAILED ", {"running", "failed"}, [None]),
@@ -989,10 +993,15 @@ class _MovingJobClient(FakeClient):
     [
         # Pending at the first request, initializing from the second on: asked in a
         # job's own order, a later request still finds it.
-        ("active", ["pending", "initializing"], ["pending", "initializing", "running"], "INITIALIZING"),
-        # Pending at the first request, running at the second: the later copy is
+        (
+            "active",
+            ["pending", "initializing"],
+            ["pending", "placing", "initializing", "running"],
+            "INITIALIZING",
+        ),
+        # Placing at the first request, running at the second: the later copy is
         # the one filtered, so the job is kept as running.
-        ("placing,running", ["pending", "running"], ["pending", "running"], "RUNNING"),
+        ("placing,running", ["placing", "running"], ["placing", "running"], "RUNNING"),
     ],
 )
 def test_list_of_active_statuses_follows_a_job_that_moves_between_requests(status, states, requests, printed):
@@ -1281,7 +1290,7 @@ def test_list_all_sends_every_filter_to_the_server():
 
 
 def test_list_all_prints_only_the_statuses_asked_for_from_a_wider_answer():
-    # A server whose pending takes in placing, as the schema route's does.
+    # A server whose pending takes in placing.
     rows = [
         {"job_id": "placing", "status": "PLACING", "created_at": "2026-10-01T02:00:00Z"},
         {"job_id": "pending", "status": "PENDING", "created_at": "2026-10-01T01:00:00Z"},
