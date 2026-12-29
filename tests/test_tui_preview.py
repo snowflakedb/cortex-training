@@ -327,8 +327,10 @@ def test_callout_for_a_job_that_never_got_gpus_points_away_from_logs():
 
 
 def test_callout_for_a_waiting_job_says_why_or_what_the_state_means():
-    callout = v.health_callout(_job("PENDING", reason="quota_filled", reason_details="needs 16 GPUs"))
-    assert (callout.tone, callout.reason, callout.details) == ("waiting", "quota_filled", "needs 16 GPUs")
+    callout = v.health_callout(_job("PENDING", reason="awaiting_fleet_capacity",
+                                    reason_details="waiting for capacity to free up"))
+    assert (callout.tone, callout.reason, callout.details) == (
+        "waiting", "awaiting_fleet_capacity", "waiting for capacity to free up")
     assert v.health_callout(_job("PLACING")).details == v.WAITING_TEXT["placing"]
     assert v.health_callout(_job("INITIALIZING")).tone == "starting"
 
@@ -375,7 +377,8 @@ def _rows(app, selector: str) -> list:
 
 
 def test_preview_shows_cards_with_the_id_facts_lifecycle_and_callout():
-    job = _job("PENDING", reason="quota_filled", reason_details="needs 16 GPUs", hardware="H200",
+    job = _job("PENDING", reason="awaiting_fleet_capacity",
+               reason_details="waiting for capacity to free up", hardware="H200",
                sub_jobs=[{"sub_job_id": "JOB_ID:training:0", "job_type": "training", "status": "PENDING",
                           "model_name": "org/model", "training_config": {"n_gpus": 16}}])
     client = MagicMock()
@@ -400,7 +403,7 @@ def test_preview_shows_cards_with_the_id_facts_lifecycle_and_callout():
             # Every tab's key, in the job screen's order.
             assert hero[-1].rstrip().split("   ") == ["l Logs", "g Resources", "m Training metrics", "c Checkpoints"]
             health = app.screen.query_one("#health", Static)
-            assert "quota_filled" in "".join(_rows(app, "#health")) and "waiting" in str(health.border_title)
+            assert "awaiting_fleet_capacity" in "".join(_rows(app, "#health")) and "waiting" in str(health.border_title)
             assert "opens its Logs" in str(app.screen.query_one("#subjobs-card").border_subtitle)
             app.workers.cancel_all()
             await pilot.pause(0.1)

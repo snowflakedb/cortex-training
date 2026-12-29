@@ -345,15 +345,15 @@ def test_pending_reason_is_not_reported_as_failure():
     metadata = client_module._model_deployment_metadata(
         {
             **marked_job(status="JOB_STATE_PENDING"),
-            "reason": "quota_filled",
-            "reason_details": "needs 8 GPUs; 64 currently active",
+            "reason": "awaiting_fleet_capacity",
+            "reason_details": "waiting for capacity to free up",
         },
         DEPLOYMENT_ID,
     )
 
     assert metadata["status"] == "PENDING"
-    assert metadata["status_reason"] == "quota_filled"
-    assert metadata["status_details"] == "needs 8 GPUs; 64 currently active"
+    assert metadata["status_reason"] == "awaiting_fleet_capacity"
+    assert metadata["status_details"] == "waiting for capacity to free up"
     assert "failure" not in metadata
 
 
@@ -2280,15 +2280,15 @@ def test_describe_keeps_other_status_reasons():
 
 def test_describe_includes_status_details():
     job = marked_job(status="JOB_STATE_PENDING")
-    job["reason"] = "quota_filled"
-    job["reason_details"] = "needs 8 GPUs; 64 currently active"
+    job["reason"] = "awaiting_fleet_capacity"
+    job["reason_details"] = "waiting for capacity to free up"
     instance = client()
     instance._get_model_deployment_job = MagicMock(return_value=job)
 
     described = instance.describe_model_deployment(DEPLOYMENT_ID)
 
-    assert described["status_reason"] == "quota_filled"
-    assert described["status_details"] == "needs 8 GPUs; 64 currently active"
+    assert described["status_reason"] == "awaiting_fleet_capacity"
+    assert described["status_details"] == "waiting for capacity to free up"
 
 
 @pytest.mark.parametrize(

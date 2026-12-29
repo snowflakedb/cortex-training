@@ -273,7 +273,7 @@ def test_cached_pages_follow_keeps_polling_past_eof(tmp_path):
 # ─── cached_pages: a job that has yet to be placed ───────────────────────
 
 # The two answers tail-logs gives with a 409, which only the message tells apart.
-_PENDING = "Cortex training operation failed: session JOB_ID is pending placement: quota_filled"
+_PENDING = "Cortex training operation failed: session JOB_ID is pending placement: awaiting_fleet_capacity"
 _CANCELLED = "Cortex training operation failed: session JOB_ID has been cancelled: cancelled_by_client"
 
 
