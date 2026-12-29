@@ -827,8 +827,8 @@ def health_callout(job: dict) -> Optional[Callout]:
     if word in ("succeeded", "completed", "done"):
         return Callout("ended", word, "Completed", reason, details)
     if word in WAITING_TEXT:
-        # The service says why a job waits (e.g. quota_filled) and, often, how far
-        # off it is; without that, what the state means.
+        # The service says why a job waits (e.g. awaiting_fleet_capacity) and,
+        # often, a sentence about it; without that, what the state means.
         title = "Starting up" if word == "initializing" else "Placing on GPUs" if word == "placing" \
             else "Why it's waiting"
         return Callout("starting" if word == "initializing" else "waiting", word, title, reason,
@@ -847,7 +847,7 @@ def health_callout(job: dict) -> Optional[Callout]:
 def reason_text(job: dict) -> str:
     """``reason`` and ``reason_details`` on one printable line, ``""`` when neither.
 
-    For example ``quota_filled — needs 8 GPUs; 64 currently active``.
+    For example ``awaiting_fleet_capacity — waiting for capacity to free up``.
     """
     parts = [collapse(job.get(key) or "") for key in ("reason", "reason_details")]
     return " — ".join(p for p in parts if p)

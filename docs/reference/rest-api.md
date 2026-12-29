@@ -4287,8 +4287,8 @@ as `sub_job_failed`, and `reason_details`, a readable sentence that explains it.
 For `FAILED` and `TERMINATED`, these are shown as `failure: {code, message}`
 (`code` is `reason`, `message` is `reason_details`), and `wait` includes both
 in its error. In any other status, they are shown as `status_reason` and
-`status_details` (e.g. `quota_filled` and `needs 8 GPUs; 64 currently
-active`), except that the server's `cancelled_by_client` is not repeated for
+`status_details` (e.g. `awaiting_fleet_capacity` and `waiting for capacity to
+free up`), except that the server's `cancelled_by_client` is not repeated for
 `DROPPING`/`DROPPED`, where the status already says it; its `reason_details`
 is omitted with it. Backing job and sub-job IDs in `reason_details` are
 replaced by the deployment ID. `base_url` is shown only while the deployment
