@@ -82,7 +82,8 @@ prompts with its own tokenizer.
   state, and a 50-step action chunk with a flow-matching loss (`pi05_flow`), so no chat renderer applies and
   the conversational examples don't run it. Use the
   [pi0.5 LIBERO recipe](../../recipes/sft_quickstart/pi05_libero/README.md),
-  which builds those batches; the batch is in
+  which builds those batches, or the
+  [pi0.5 FineART recipe](../../recipes/sft_quickstart/pi05_fineart/README.md) for a bimanual robot; the batch is in
   [section 8.7 of the REST API reference](rest-api.md#87-pi05-policy-training).
   Training only, on eight H200s with the `pi05`
   model provider and SDPA attention; there is no inference file, because

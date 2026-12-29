@@ -1,0 +1,15 @@
+id: pi05-fineart
+title: pi0.5 FineART vision-language-action fine-tuning
+status: experimental
+task: sft
+methods:
+  - full-parameter
+  - lora
+datasets:
+  - lerobot/FineART
+precision:
+  - bfloat16
+provenance:
+  project: Physical-Intelligence/openpi
+  recipe: src/openpi/training/config.py (pi05_aloha_pen_uncap)
+last_validated: null
