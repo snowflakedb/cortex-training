@@ -18,6 +18,7 @@ RL_OVERRIDES = EXAMPLES / "rl_quickstart" / "overrides.json"
 SFT_OVERRIDES = EXAMPLES / "sft_quickstart" / "overrides.json"
 DARE_OVERRIDES = EXAMPLES / "sft_quickstart" / "dare" / "overrides.json"
 CAPTAIN_OVERRIDES = EXAMPLES / "sft_quickstart" / "captain" / "overrides.json"
+PI05_LIBERO_OVERRIDES = EXAMPLES / "sft_quickstart" / "pi05_libero" / "overrides.json"
 GEOMETRY_OVERRIDES = EXAMPLES / "rl_quickstart" / "geometry_grpo" / "overrides.json"
 
 # Each runnable recipe and the folder that holds its entry point, task,
@@ -28,6 +29,7 @@ EXAMPLE_FOLDERS = (
     "dpo_quickstart",
     "sft_quickstart/dare",
     "sft_quickstart/captain",
+    "sft_quickstart/pi05_libero",
     "rl_quickstart/math_grpo",
     "rl_quickstart/geometry_grpo",
     "inference",
@@ -447,8 +449,8 @@ def test_overrides_json_sits_between_the_catalog_and_the_command_line(tmp_path):
 
 
 def test_every_example_ships_an_overrides_file_with_a_comment():
-    # Every example ships an overrides.json carrying a human "_comment"; SFT and
-    # inference are comment-only (no real overrides), RL, distillation, DARE and
+    # Every example ships an overrides.json carrying a human "_comment"; SFT,
+    # inference and pi0.5 LIBERO are comment-only (no real overrides), RL, distillation, DARE and
     # CaPtain also carry their real settings.
     sft = SFT_OVERRIDES
     inference = EXAMPLES / "inference" / "overrides.json"
@@ -461,11 +463,12 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
         distillation_overrides,
         DARE_OVERRIDES,
         CAPTAIN_OVERRIDES,
+        PI05_LIBERO_OVERRIDES,
         GEOMETRY_OVERRIDES,
         dflash2_overrides,
     }
 
-    for path in (sft, inference):
+    for path in (sft, inference, PI05_LIBERO_OVERRIDES):
         data = json.loads(path.read_text())
         assert set(data) == {"_comment"} and isinstance(data["_comment"], str) and data["_comment"]
 
@@ -1196,6 +1199,7 @@ def test_deepseek_v4_trainer_and_vllm_module_names_are_the_same_adapter():
         "recipes/sft_quickstart/custom_loss/train.py",
         "recipes/rl_quickstart/math_grpo/train.py",
         "recipes/distillation/on_policy/train.py",
+        "recipes/sft_quickstart/pi05_libero/train.py",
     ],
 )
 def test_task_modules_are_entrypoints(relative_path):

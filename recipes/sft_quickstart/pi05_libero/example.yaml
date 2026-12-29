@@ -1,0 +1,16 @@
+id: pi05-libero
+title: pi0.5 LIBERO vision-language-action fine-tuning
+status: experimental
+task: sft
+methods:
+  - full-parameter
+  - lora
+datasets:
+  - HuggingFaceVLA/libero
+  - lerobot/libero
+precision:
+  - bfloat16
+provenance:
+  project: Physical-Intelligence/openpi
+  recipe: src/openpi/training/config.py (pi05_libero)
+last_validated: null
