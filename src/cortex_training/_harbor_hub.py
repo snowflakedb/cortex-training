@@ -74,20 +74,32 @@ def _backend(args: argparse.Namespace, stderr: TextIO) -> Any:
     )
 
 
-def _smallest_context(model: str, lora: bool, max_seq_len: int | None) -> str:
-    """The catalog context to train in: ``standard``, unless ``max_seq_len`` needs ``long``."""
-    if max_seq_len is None:
-        return "standard"
-    longest = 0
-    for context in CATALOG_CONTEXTS:
-        try:
-            job = make_config(model, context, lora=lora, rl=True)
-        except _CatalogJobUnavailable:
+def _base_job(config: Any) -> tuple[bool, dict[str, Any]]:
+    """The catalog's RL job for the model, hardware and context of ``config``, and whether it trains a LoRA adapter."""
+    given = config.model_fields_set
+    adapters = [config.lora_rank > 0]
+    if adapters == [True] and not given & {"lora_rank", "lora_target_modules"}:
+        adapters.append(False)  # The catalog trains some models only on their full weights.
+    for lora in adapters:
+        jobs = []
+        for context in CATALOG_CONTEXTS:  # From the shortest.
+            try:
+                jobs.append(make_config(config.model_name, context, hardware=config.hardware, lora=lora, rl=True))
+            except _CatalogJobUnavailable:
+                continue
+            except FileNotFoundError as exc:
+                raise ValueError(f"model_name: {exc}") from None
+        if not jobs:
             continue
-        longest = _settings(job, "training")["max_seq_len"]
-        if max_seq_len <= longest:
-            return context
-    raise ValueError(f"max_seq_len: the model catalog trains {model} on up to {longest} tokens, not {max_seq_len}")
+        needed = config.max_seq_len if "max_seq_len" in given else 0
+        for job in jobs:
+            if _settings(job, "training")["max_seq_len"] >= needed:
+                return lora, job
+        longest = _settings(jobs[-1], "training")["max_seq_len"]
+        raise ValueError(f"max_seq_len: the model catalog trains {config.model_name} on up to {longest} tokens")
+    how = ("with a LoRA adapter" if adapters[0] else "on its full weights") if len(adapters) == 1 else "at all"
+    where = f" on {config.hardware}" if config.hardware else ""
+    raise ValueError(f"model_name: the model catalog has no job that trains {config.model_name} {how}{where}")
 
 
 def _settings(job: dict[str, Any], job_type: str) -> dict[str, Any]:
@@ -102,25 +114,8 @@ def catalog_job(config: Any) -> tuple[Any, dict[str, Any]]:
     length, adapter, and how the model is split across GPUs. Settings in the
     file change only their own part of the job.
     """
-    model, given = config.model_name, config.model_fields_set
-    lora = config.lora_rank > 0
-    try:
-        job = make_config(model, _smallest_context(model, lora, None), lora=lora, rl=True)
-    except _CatalogJobUnavailable:
-        if not lora or given & {"lora_rank", "lora_target_modules"}:
-            raise ValueError(
-                f"the model catalog has no RL job that trains {model} "
-                f"{'with a LoRA adapter' if lora else 'on its full weights'}"
-            ) from None
-        lora = False  # Only its full weights can be trained.
-    except FileNotFoundError as exc:
-        raise ValueError(f"model_name: {exc}") from None
-    try:
-        context = _smallest_context(model, lora, config.max_seq_len if "max_seq_len" in given else None)
-        job = make_config(model, context, lora=lora, rl=True)
-    except _CatalogJobUnavailable:
-        raise ValueError(f"model_name: the model catalog has no RL job for {model}; Cortex only serves it") from None
-
+    given = config.model_fields_set
+    lora, job = _base_job(config)
     training, sampling = _settings(job, "training"), _settings(job, "sampling")
     if "max_seq_len" in given:
         training["max_seq_len"] = sampling["max_seq_len"] = config.max_seq_len
@@ -129,12 +124,14 @@ def catalog_job(config: Any) -> tuple[Any, dict[str, Any]]:
     if "sampling_gpus" in given:
         width = (sampling.get("vllm_config") or {}).get("tensor_parallel_size") or 1
         if config.sampling_gpus % width:
-            raise ValueError(f"sampling_gpus: {model} samples on {width} GPUs at a time; use a multiple of {width}")
+            raise ValueError(f"sampling_gpus: this model samples on {width} GPUs at a time; use a multiple of {width}")
         sampling["n_gpus"] = config.sampling_gpus
     adapter = training.get("peft_config") or {}
     if lora:
         if "lora_rank" in given:
-            adapter.update(r=config.lora_rank, lora_alpha=config.lora_rank)
+            # At the catalog's scale, which is alpha over rank.
+            alpha = adapter.get("lora_alpha", adapter["r"]) * config.lora_rank / adapter["r"]
+            adapter.update(r=config.lora_rank, lora_alpha=int(alpha) if alpha.is_integer() else alpha)
         if "lora_target_modules" in given:
             adapter["target_modules"] = config.lora[1]
         sampling["peft_config"] = adapter
@@ -149,6 +146,7 @@ def catalog_job(config: Any) -> tuple[Any, dict[str, Any]]:
     targets = adapter.get("target_modules", config.lora_target_modules)
     filled = dict(
         config.model_dump(),
+        hardware=job["hardware"].lower(),
         max_seq_len=training["max_seq_len"],
         training_gpus=training["n_gpus"],
         sampling_gpus=sampling["n_gpus"],

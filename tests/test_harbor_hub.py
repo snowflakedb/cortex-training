@@ -50,6 +50,7 @@ class _Config(pydantic.BaseModel):
     """The settings of Arctic Platform's ``HubTrainingConfig`` that decide the Cortex job."""
 
     model_name: str = "Qwen/Qwen3.5-4B"
+    hardware: str | None = None
     training_gpus: int = 2
     sampling_gpus: int = 4
     max_seq_len: int = 32768
@@ -61,8 +62,8 @@ class _Config(pydantic.BaseModel):
 
     @property
     def lora(self):
-        targets = self.lora_target_modules
-        return self.lora_rank, targets if targets == "all-linear" else targets.split(",")
+        targets = self.lora_target_modules  # Module names, or one pattern.
+        return self.lora_rank, targets.split(",") if targets.replace(",", "").isidentifier() else targets
 
 
 class _Backend:
@@ -170,13 +171,27 @@ def test_settings_in_the_file_change_only_their_part_of_the_job():
     assert training["max_seq_len"] == sampling["max_seq_len"] == config.max_seq_len == 40_000
 
 
+def test_a_run_can_choose_its_gpu_type():
+    config, job = catalog_job(_Config(model_name="Qwen/Qwen3.6-35B-A3B", hardware="b300"))
+    assert (config.hardware, job["hardware"]) == ("b300", "B300")
+
+
+def test_the_settings_a_run_records_make_the_same_job():
+    # A resumed run reads them back, so nothing may depend on which ones were given at first.
+    for model in TRAINABLE:
+        config, job = catalog_job(_Config(model_name=model))
+        assert catalog_job(_Config(**config.model_dump())) == (config, job)
+
+
 @pytest.mark.parametrize(
     "fields, problem",
     [
-        (dict(model_name="openai/gpt-oss-120b"), "Cortex only serves it"),
+        (dict(model_name="openai/gpt-oss-120b"), "no job that trains openai/gpt-oss-120b at all"),
         (dict(model_name="Qwen/nope"), "Qwen/nope"),
         (dict(model_name="Qwen/Qwen3-8B", max_seq_len=100_000), "up to 32768 tokens"),
-        (dict(model_name="Qwen/Qwen4-35B-A3B", lora_rank=32), "no RL job that trains .* with a LoRA adapter"),
+        (dict(model_name="Qwen/Qwen4-35B-A3B", lora_rank=32), "no job that trains .* with a LoRA adapter"),
+        (dict(model_name="google/gemma-4-31B-it", hardware="b300"), "no job that trains .* on b300"),
+        (dict(hardware="a100"), "hardware must be one of"),
         (dict(model_name="Qwen/Qwen3.8-27B", training_gpus=2), "split over 8 GPUs"),
         # Contexts past the standard one split the model over more GPUs.
         (dict(training_gpus=2, max_seq_len=100_000), "split over 8 GPUs"),
