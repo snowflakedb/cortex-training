@@ -727,16 +727,16 @@ REST response:
 `CortexTrainingClient.list_jobs()` returns only the `jobs` list, not the outer object.
 The client forwards the status string without validating an enum.
 
-`status` takes one status. A service that supports it answers a request
-filtered on an active one (`pending`, `placing`, `initializing`, `running`) from
-the jobs in that status alone. On one that doesn't, and for the other statuses,
-a filtered request reads every job in the schema as an unfiltered one does, and
-returns only the matching rows. Its `pending` can also return `placing` jobs, so
-ask for `placing` by name and check each row's status. `active` and comma lists
-match nothing, and `done` misses every job that has settled: ask for `failed`,
-`cancelled` or `terminated` one at a time instead. `cortex-training list
---status` sends one such request per active status it names and filters the
-rows itself; for any other status it requests every job.
+`status` is a comma-separated, case-insensitive list of `pending`, `placing`,
+`initializing`, `running`, `failed`, `cancelled`, `terminated`, and the groups
+`active` (`pending` through `running`), `terminal` (`failed`, `cancelled`,
+`terminated`) and `done` (`cancelled`, `terminated`, and the `done` that older
+jobs show). It matches the status each job shows, so `pending` does not include
+`placing`, and a job whose status can't be read (`unknown`) never matches. Any
+other value returns 400. A filter of only active statuses reads just the jobs in
+them; any other filter reads every job in the schema and returns the matching
+rows. `cortex-training list --status` sends one request per active status it
+names, or requests every job for any other status, and filters the rows itself.
 
 #### Across the account - `GET /api/v2/{endpoint}`
 
