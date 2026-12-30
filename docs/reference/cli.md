@@ -597,7 +597,8 @@ the model on the rewards. The loop is Arctic Platform's, which the
 `harbor-hub` extra installs. The [Harbor Hub recipe](../../recipes/harbor_hub/README.md)
 has the results and every setting.
 
-- `--harbor-hub-dataset` is `org/name`, optionally `@version`.
+- `--harbor-hub-dataset` is `org/name`, optionally `@version`, or several
+  separated by commas.
 - `--config` is a JSON file of training settings, such as `model_name`,
   `learning_rate`, `num_eval_tasks`, and `start_from`; `{}` keeps every
   default. An unknown or invalid setting is refused by name. After `train`,
@@ -607,6 +608,9 @@ has the results and every setting.
   agent and the secrets tasks need, the Cortex connection, and a `start_from`
   checkpoint, then prints the plan and every setting as JSON. It requests no
   GPUs.
+- `--resume` continues the run in `--run-dir` from its last checkpoint, with the
+  optimizer state, or starts it if it has none. The settings must be the run's,
+  except those that don't affect the steps behind it, such as `max_steps`.
 - `--detach` runs the same checks, then trains in a background process and
   prints its `run_dir` and `pid`. Without it, `train` runs in the foreground
   and prints a summary when it ends.
@@ -623,6 +627,9 @@ stops a run and cancels its Hub and Cortex jobs.
 run's `status`, `step`, `cortex_job`, `checkpoints`, each step's metrics, each
 held-out evaluation's `pass_at_1` with its `standard_error` and `change` from
 the first, and why rollouts failed, and the same as a table on stderr.
+`--compare OTHER_RUN_DIR` adds `comparison`: how much more the run's latest
+evaluation solves than the other run's, on the tasks both were graded on, with
+its standard error.
 
 ### Manage Existing Jobs
 

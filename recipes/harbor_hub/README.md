@@ -23,8 +23,7 @@ cortex-training train-report ~/harbor-hub-runs/RUN
 invalid setting by name; checks that Hub accepts your key, organization, agent,
 and every task; names any secret a task needs that Hub doesn't have, with the
 command that adds it; and checks the Cortex connection. `--detach` checks the
-same things, then trains in the background with 2 training and 4 sampling GPUs
-and prints the run directory. `train-report` shows the run's progress and its
+same things, then trains in the background and prints the run directory. `train-report` shows the run's progress and its
 held-out pass rate with standard errors. `ct` is the same command as
 `cortex-training`.
 
@@ -50,32 +49,54 @@ values a run will use.
 
 | Setting | Default | |
 | :--- | :--- | :--- |
-| `num_eval_tasks` / `eval_dataset` | `0` / none | Tasks held out of the dataset for evaluation, or another dataset to evaluate on |
+| `num_eval_tasks` / `eval_dataset` | `0` / none | Tasks of each dataset held out for evaluation, or another dataset to evaluate on |
 | `exclude_tasks` | `[]` | Tasks left out of training and evaluation, by `org/name` or `name` |
-| `model_name` | `Qwen/Qwen3.5-4B` | |
+| `screened_by` | none | A run directory: train only on the tasks its last evaluation solved sometimes, but not always |
+| `model_name` | `Qwen/Qwen3.5-4B` | Any model the [catalog](../../model-catalog/README.md) trains, or with `max_steps` 0, serves |
+| `imitate` | none | A run directory: train on its solved rollouts before RL |
 | `start_from` | none | A run directory (its last checkpoint) or `{"job": ..., "checkpoint": ...}`; the optimizer starts fresh |
-| `lora_rank` / `lora_target_modules` | `32` / `all-linear` | `0` trains the full weights |
-| `learning_rate` | `5e-5` | |
+| `lora_rank` / `lora_target_modules` | catalog | `0` trains the full weights, as do models the catalog has no adapter for |
+| `learning_rate` | `5e-5` | For full weights, the catalog's |
 | `groups_per_batch` × `group_size` | `8` × `8` | Rollouts per step |
 | `max_steps` | `50` | `0` only evaluates |
-| `harbor_agent` / `max_turns` | `pi` / `10` | The agent must call the OpenAI Chat Completions API |
+| `harbor_agent` / `max_turns` | `pi` / `10` | The Hub agent and its turn limit, for agents that have one |
 | `harbor_organization` | your workspace | Hub organization the rollouts bill to |
 | `agent_timeout_multiplier` | `2.0` | Scales each task's agent timeout |
 | `enable_thinking` | `false` | |
-| `max_tokens` / `max_seq_len` | `4096` / `32768` | Tokens per model call / per rollout |
-| `training_gpus` / `sampling_gpus` | `2` / `4` | |
+| `max_tokens` / `max_seq_len` | `4096` / catalog | Tokens per model call / per rollout |
+| `hardware` | `h200` | GPU type, such as `b300`; `--check` says which are free |
+| `training_gpus` / `sampling_gpus` | catalog | |
 | `idle_timeout_minutes` | `120` | How long Cortex keeps the job without a call, such as while Hub queues rollouts |
 | `eval_every` / `eval_group_size` | `5` / `2` | The held-out tasks don't depend on `seed` |
-| `save_every` | `10` | The last step always saves |
+| `save_every` | `5` | The last step always saves |
 | `seed` | `0` | Order of the training tasks |
 | `wandb_project` / `wandb_name` | none | |
 | `max_concurrent_rollouts` | `64` | Hub's relay refuses calls beyond about 130 |
 
+The Cortex job comes from the [model catalog](../../model-catalog/README.md):
+GPUs, how the model is split across them, context length, and adapter. Settings
+in the file change only their part of it.
+
+## Resume
+
+To continue a run that stopped, repeat its command with `--resume` and its
+`--run-dir`. It loads the last checkpoint with its optimizer state and goes on
+with the next step. Raise `max_steps` to train a finished run for longer.
+
+## Screen, then train
+
+`"max_steps": 0` only evaluates, and uses no training GPUs. Evaluate the base
+model on most of the dataset, or on a sample of several
+(`--harbor-hub-dataset org/a,org/b`), then train on the tasks it solves some of
+the time by setting `"screened_by"` to that run's directory. `"imitate"` starts
+training from another run's solved rollouts, such as a stronger model's.
+`train-report RUN --compare OTHER` compares two runs task by task.
+
 ## Chain stages
 
 Each saved checkpoint is a line of `checkpoints.jsonl` in the run directory.
-Set `"start_from"` to a run directory to continue from its last checkpoint, for
-example after a base-model screen or a run cut short. `--check` confirms the
+Set `"start_from"` to a run directory to start a new run, with other settings or
+another dataset, from its last checkpoint and a fresh optimizer. `--check` confirms the
 checkpoint exists and was trained with the same `model_name`, `lora_rank`, and
 `lora_target_modules`.
 

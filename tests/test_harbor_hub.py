@@ -172,7 +172,7 @@ def test_settings_in_the_file_change_only_their_part_of_the_job():
     assert training["max_seq_len"] == sampling["max_seq_len"] == config.max_seq_len == 40_000
 
 
-@pytest.mark.parametrize("model", ["Qwen/Qwen3.5-4B", "openai/gpt-oss-120b"])
+@pytest.mark.parametrize("model", ["Qwen/Qwen3.5-4B", "openai/gpt-oss-120b", "deepseek-ai/DeepSeek-V4.1-Flash-1017"])
 def test_a_run_that_only_evaluates_asks_for_no_training_gpus(model):
     config, job = catalog_job(_Config(model_name=model, max_steps=0))
     (sampling,) = job["sub_job_configs"]

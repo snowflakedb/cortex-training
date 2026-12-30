@@ -79,7 +79,10 @@ cortex-training train --harbor-hub-dataset ORG/NAME --config base.json --run-dir
 cortex-training train-report ~/harbor-hub-runs/NAME-base
 ```
 
-About 15 minutes, a third of it waiting for Cortex to place the job.
+About 15 minutes, a third of it waiting for Cortex to place the job. It uses no
+training GPUs. With 300 or more tasks, screen more of them, with
+`"eval_group_size": 4`, and set `"screened_by"` to this run's directory when
+training: only tasks solved sometimes, but not always, teach the model.
 
 | Base pass@1 | Meaning | Next |
 | :--- | :--- | :--- |
@@ -99,9 +102,11 @@ Start from the defaults, which are validated on `Qwen/Qwen3.5-4B` with LoRA:
 cortex-training train --harbor-hub-dataset ORG/NAME --config config.json --comment "USER harbor hub NAME what-is-tested" --detach
 ```
 
-It prints `run_dir` and `pid`. To continue from a finished run (an earlier
-stage, or a run cut short), set `"start_from"` to its run directory; the check
-confirms the checkpoint fits `model_name` and the LoRA settings.
+It prints `run_dir` and `pid`. If the check says the job will wait for GPUs and
+names a free type, set `"hardware"` to it. To continue a run that stopped,
+repeat its command with `--resume --run-dir RUN_DIR`. To start a new stage from
+a finished run, set `"start_from"` to its run directory; the check confirms the
+checkpoint fits `model_name` and the LoRA settings.
 
 ### 5. Follow
 
@@ -117,7 +122,8 @@ on stderr. The first step takes 5 to 10 minutes including placement. Healthy:
 falling to 0. Act on:
 
 - `status` is `exited` before the last step: read the end of `run.log` in the
-  run directory. The run cancels its Cortex job when it exits.
+  run directory. The run cancels its Cortex job when it exits. Once the cause
+  is fixed, `--resume` continues it.
 - `train/solved` falls to 0 with rollouts at `max_turns`: the policy
   collapsed. Stop the run and lower `learning_rate`.
 - `every group's rewards were equal` in `run.log` on most steps: the tasks
@@ -128,9 +134,9 @@ falling to 0. Act on:
 
 Tell the user the dataset, model and `changed_settings`; pass@1 at each eval
 with its `standard_error`, and the `change` from the first eval with its
-`change_standard_error`. **A change under twice its standard error is noise.**
-Compare within a run: base pass@1 on the same tasks has differed by 0.1
-between runs. pass@1 rising with `pass_at_k` flat means the model got
+`change_standard_error`, which is measured task by task. **A change under twice its standard error is noise.**
+Compare within a run, or two runs with `train-report RUN --compare OTHER`: base
+pass@1 on the same tasks has differed by 0.1 between runs. pass@1 rising with `pass_at_k` flat means the model got
 consistent on tasks it could already solve. Give the last checkpoint and the
 run directory, so a later run can `"start_from"` it.
 
@@ -147,5 +153,3 @@ run.
 - `"enable_thinking": false` halves rollout time on short tasks.
 - A step waits for its slowest rollout; `groups_per_batch` × `group_size` up
   to `max_concurrent_rollouts` (64) runs in one wave.
-- The agent must call the OpenAI Chat Completions API: `pi` does,
-  `claude-code` doesn't.

@@ -78,7 +78,8 @@ def _base_job(config: Any) -> dict[str, Any]:
     """The catalog's job for the model, hardware and context of ``config``."""
     given = config.model_fields_set
     if _only_evaluates(config):
-        kinds = [dict(inference=True)]
+        # Some models' sampling jobs are only filed as the ones that serve an adapter, which this run won't have.
+        kinds = [dict(inference=True), dict(inference=True, lora=True)]
     else:
         kinds = [dict(rl=True, lora=config.lora_rank > 0)]
         if config.lora_rank > 0 and not given & {"lora_rank", "lora_target_modules"}:
@@ -143,9 +144,12 @@ def catalog_job(config: Any) -> tuple[Any, dict[str, Any]]:
         hardware=job["hardware"].lower(),
         max_seq_len=sampling["max_seq_len"],
         training_gpus=0,
+        lora_rank=0,
         sampling_gpus=sampling["n_gpus"],
     )
-    if training:
+    if not training:
+        sampling.pop("peft_config", None)
+    else:
         filled |= _fit_training(config, training, sampling)
     return type(config).model_validate(config.model_dump() | filled), job
 
