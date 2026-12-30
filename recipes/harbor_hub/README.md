@@ -64,6 +64,7 @@ values a run will use.
 | `enable_thinking` | `false` | |
 | `max_tokens` / `max_seq_len` | `4096` / `32768` | Tokens per model call / per rollout |
 | `training_gpus` / `sampling_gpus` | `2` / `4` | |
+| `idle_timeout_minutes` | `120` | How long Cortex keeps the job without a call, such as while Hub queues rollouts |
 | `eval_every` / `eval_group_size` | `5` / `2` | The held-out tasks don't depend on `seed` |
 | `save_every` | `10` | The last step always saves |
 | `seed` | `0` | Order of the training tasks |
@@ -89,7 +90,7 @@ results with their standard errors. The agent only edits the config file.
 Ctrl-C, `kill PID`, or the end of training cancels the run's Hub and Cortex
 jobs. A run killed with `kill -9` can't; cancel its job with
 `cortex-training cancel JOB_ID`, using the job `train-report` names, or Cortex
-reclaims it after 30 idle minutes.
+reclaims it after `idle_timeout_minutes` (120) without a call.
 
 The loop and how rollouts are trained are documented in Arctic Platform's
 [Harbor Hub recipe](https://github.com/Snowflake-AI-Research/Arctic-Platform/tree/main/recipes/rl/harbor_hub).
