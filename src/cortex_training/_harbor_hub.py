@@ -27,12 +27,16 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 from typing import TextIO
 
+from cortex_training._job_config import CATALOG_CONTEXTS
+from cortex_training._job_config import _CatalogJobUnavailable
+from cortex_training._job_config import make_config
 from cortex_training.connection import pat_credentials
 
 _INSTALL = 'pip install "cortex-training[harbor-hub]"'
@@ -70,6 +74,103 @@ def _backend(args: argparse.Namespace, stderr: TextIO) -> Any:
     )
 
 
+def _smallest_context(model: str, lora: bool, max_seq_len: int | None) -> str:
+    """The catalog context to train in: ``standard``, unless ``max_seq_len`` needs ``long``."""
+    if max_seq_len is None:
+        return "standard"
+    longest = 0
+    for context in CATALOG_CONTEXTS:
+        try:
+            job = make_config(model, context, lora=lora, rl=True)
+        except _CatalogJobUnavailable:
+            continue
+        longest = _settings(job, "training")["max_seq_len"]
+        if max_seq_len <= longest:
+            return context
+    raise ValueError(f"max_seq_len: the model catalog trains {model} on up to {longest} tokens, not {max_seq_len}")
+
+
+def _settings(job: dict[str, Any], job_type: str) -> dict[str, Any]:
+    (sub_job,) = (sub for sub in job["sub_job_configs"] if sub["job_type"] == job_type)
+    return sub_job["training_config" if job_type == "training" else "inference_config"]
+
+
+def catalog_job(config: Any) -> tuple[Any, dict[str, Any]]:
+    """The Cortex job for a run's settings, from the model catalog, and the settings with the job's values filled in.
+
+    The catalog decides everything the config file leaves out: GPUs, context
+    length, adapter, and how the model is split across GPUs. Settings in the
+    file change only their own part of the job.
+    """
+    model, given = config.model_name, config.model_fields_set
+    lora = config.lora_rank > 0
+    try:
+        job = make_config(model, _smallest_context(model, lora, None), lora=lora, rl=True)
+    except _CatalogJobUnavailable:
+        if not lora or given & {"lora_rank", "lora_target_modules"}:
+            raise ValueError(
+                f"the model catalog has no RL job that trains {model} "
+                f"{'with a LoRA adapter' if lora else 'on its full weights'}"
+            ) from None
+        lora = False  # Only its full weights can be trained.
+    except FileNotFoundError as exc:
+        raise ValueError(f"model_name: {exc}") from None
+    try:
+        context = _smallest_context(model, lora, config.max_seq_len if "max_seq_len" in given else None)
+        job = make_config(model, context, lora=lora, rl=True)
+    except _CatalogJobUnavailable:
+        raise ValueError(f"model_name: the model catalog has no RL job for {model}; Cortex only serves it") from None
+
+    training, sampling = _settings(job, "training"), _settings(job, "sampling")
+    if "max_seq_len" in given:
+        training["max_seq_len"] = sampling["max_seq_len"] = config.max_seq_len
+    if "training_gpus" in given:
+        _set_training_gpus(training, config.training_gpus)
+    if "sampling_gpus" in given:
+        width = (sampling.get("vllm_config") or {}).get("tensor_parallel_size") or 1
+        if config.sampling_gpus % width:
+            raise ValueError(f"sampling_gpus: {model} samples on {width} GPUs at a time; use a multiple of {width}")
+        sampling["n_gpus"] = config.sampling_gpus
+    adapter = training.get("peft_config") or {}
+    if lora:
+        if "lora_rank" in given:
+            adapter.update(r=config.lora_rank, lora_alpha=config.lora_rank)
+        if "lora_target_modules" in given:
+            adapter["target_modules"] = config.lora[1]
+        sampling["peft_config"] = adapter
+    if "seed" in given:
+        for sub_job in job["sub_job_configs"]:
+            sub_job["seed"] = config.seed
+    # The rate the adapters were tuned at is the config's default. Full weights need the catalog's, far smaller, one.
+    if lora or "learning_rate" in given:
+        learning_rate = config.learning_rate
+    else:
+        learning_rate = training["optimizer"]["lr"]
+
+    targets = adapter.get("target_modules", config.lora_target_modules)
+    filled = dict(
+        config.model_dump(),
+        max_seq_len=training["max_seq_len"],
+        training_gpus=training["n_gpus"],
+        sampling_gpus=sampling["n_gpus"],
+        lora_rank=adapter.get("r", 0),
+        lora_target_modules=targets if isinstance(targets, str) else ",".join(targets),
+        learning_rate=learning_rate,
+    )
+    return type(config).model_validate(filled), job
+
+
+def _set_training_gpus(training: dict[str, Any], gpus: int) -> None:
+    """Train on ``gpus`` GPUs, splitting the model and loading each data-parallel rank as the catalog does."""
+    split = math.lcm(training.get("sp_size") or 1, training.get("ep_size") or 1)
+    if gpus % split:
+        raise ValueError(f"training_gpus: this model is split over {split} GPUs; use a multiple of {split}")
+    training["train_batch_size"] = training["train_batch_size"] * gpus // training["n_gpus"]
+    training["n_gpus"] = gpus
+    if "train_batch_size" in (training.get("ds_config") or {}):
+        training["ds_config"]["train_batch_size"] = training["train_batch_size"]
+
+
 def _detach(args: argparse.Namespace, run_dir: Path) -> int:
     """Start this same command, without ``--detach``, in its own session; return its pid."""
     command = [sys.executable, "-m", "cortex_training"]
@@ -90,7 +191,7 @@ def _detach(args: argparse.Namespace, run_dir: Path) -> int:
 def train(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int:
     """Check, then run or start a run; print its summary as JSON."""
     training = _training()
-    config = training.load_config(args.train_config)
+    config, job = catalog_job(training.load_config(args.train_config))
     backend = _backend(args, stderr)
     progress = logging.StreamHandler(stderr)
     progress.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
@@ -99,14 +200,14 @@ def train(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int:
     platform_logger.setLevel(logging.INFO)
     try:
         if args.check or args.detach:
-            summary = training.run(args.harbor_hub_dataset, config, backend, check=True)
+            summary = training.run(args.harbor_hub_dataset, config, backend, check=True, job=job)
             if args.detach:
                 run_dir = (args.run_dir or training.default_run_dir(args.harbor_hub_dataset)).expanduser().resolve()
                 pid = _detach(args, run_dir)
                 stderr.write(f"Started in the background. Follow it with: cortex-training train-report {run_dir}\n")
                 summary = dict(summary, run_dir=str(run_dir), pid=pid, log=str(run_dir / "run.log"))
         else:
-            summary = training.run(args.harbor_hub_dataset, config, backend, args.run_dir)
+            summary = training.run(args.harbor_hub_dataset, config, backend, args.run_dir, job=job)
     except KeyboardInterrupt:
         stderr.write("interrupted; the run cancelled its Hub and Cortex jobs\n")
         return 130

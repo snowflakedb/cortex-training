@@ -9,8 +9,11 @@ import sys
 import types
 from pathlib import Path
 
+import pydantic
 import pytest
 
+from cortex_training._harbor_hub import catalog_job
+from cortex_training._job_config import CATALOG_DIR
 from cortex_training.cli import commands as cli
 
 PROFILES = """\
@@ -43,6 +46,25 @@ def home(monkeypatch, tmp_path):
     return snowflake
 
 
+class _Config(pydantic.BaseModel):
+    """The settings of Arctic Platform's ``HubTrainingConfig`` that decide the Cortex job."""
+
+    model_name: str = "Qwen/Qwen3.5-4B"
+    training_gpus: int = 2
+    sampling_gpus: int = 4
+    max_seq_len: int = 32768
+    lora_rank: int = 32
+    lora_target_modules: str = "all-linear"
+    learning_rate: float = 5e-5
+    seed: int = 42
+    max_steps: int = 20
+
+    @property
+    def lora(self):
+        targets = self.lora_target_modules
+        return self.lora_rank, targets if targets == "all-linear" else targets.split(",")
+
+
 class _Backend:
     def __init__(self, **fields):
         self.fields = fields
@@ -53,12 +75,14 @@ def platform(monkeypatch):
     """Arctic Platform's Harbor Hub modules, recording what the commands hand them."""
     calls = []
 
-    def run(dataset, config, backend, run_dir=None, *, check=False):
-        calls.append(dict(dataset=dataset, config=config, backend=backend.fields, run_dir=run_dir, check=check))
+    def run(dataset, config, backend, run_dir=None, *, check=False, job=None):
+        calls.append(
+            dict(dataset=dataset, config=config, backend=backend.fields, run_dir=run_dir, check=check, job=job)
+        )
         return dict(dataset=dataset, train_tasks=3, eval_tasks=1)
 
     training = types.SimpleNamespace(
-        load_config=lambda path: json.loads(Path(path).read_text()),
+        load_config=lambda path: _Config(**json.loads(Path(path).read_text())),
         run=run,
         default_run_dir=lambda dataset: Path("/runs") / dataset.replace("/", "-"),
     )
@@ -95,12 +119,68 @@ def test_check_hands_the_profile_s_pat_connection_to_the_loop(home, platform, tm
     assert code == 0, err
     assert json.loads(out) == dict(dataset="org/tasks", train_tasks=3, eval_tasks=1)
     (call,) = platform
-    assert call["config"] == {"max_steps": 2} and call["check"] is True
+    assert call["config"].max_steps == 2 and call["check"] is True
+    assert {sub["job_type"] for sub in call["job"]["sub_job_configs"]} == {"training", "sampling"}
     assert call["backend"] == dict(
         host="my-acct.us-west-2.snowflakecomputing.com", pat="tok-123", database="TRAIN_DB", schema="RUNS",
         job_comment=None,
     )
     assert "tok-123" not in out + err
+
+
+TRAINABLE = [
+    json.loads(path.read_text())["model_id"]
+    for path in sorted(CATALOG_DIR.glob("*/model.json"))
+    if list(path.parent.glob("*/*-training-*.json"))
+]
+
+
+def _sub_jobs(job):
+    by_type = {sub["job_type"]: sub for sub in job["sub_job_configs"]}
+    return by_type["training"]["training_config"], by_type["sampling"]["inference_config"]
+
+
+def test_the_catalog_has_models_to_train():
+    assert len(TRAINABLE) >= 21
+
+
+@pytest.mark.parametrize("model", TRAINABLE)
+def test_every_trainable_catalog_model_gets_its_catalog_job(model):
+    config, job = catalog_job(_Config(model_name=model))
+    training, sampling = _sub_jobs(job)
+    assert job["hardware"] and {sub["model_name"] for sub in job["sub_job_configs"]} == {model}
+    # What the run reports and checks is what the job will do.
+    assert (config.training_gpus, config.sampling_gpus) == (training["n_gpus"], sampling["n_gpus"])
+    assert config.max_seq_len == training["max_seq_len"] <= sampling["max_seq_len"]
+    assert (config.lora_rank > 0) == bool(training.get("peft_config"))
+    if not config.lora_rank:
+        assert config.learning_rate == training["optimizer"]["lr"]
+
+
+def test_settings_in_the_file_change_only_their_part_of_the_job():
+    config, job = catalog_job(_Config(training_gpus=2, sampling_gpus=4, lora_rank=16, seed=7, max_seq_len=40_000))
+    training, sampling = _sub_jobs(job)
+    assert (training["n_gpus"], training["train_batch_size"], sampling["n_gpus"]) == (2, 2, 4)
+    assert training["peft_config"]["r"] == sampling["peft_config"]["r"] == config.lora_rank == 16
+    assert {sub["seed"] for sub in job["sub_job_configs"]} == {7}
+    assert training["max_seq_len"] == sampling["max_seq_len"] == config.max_seq_len == 40_000
+
+
+@pytest.mark.parametrize(
+    "fields, problem",
+    [
+        (dict(model_name="openai/gpt-oss-120b"), "Cortex only serves it"),
+        (dict(model_name="Qwen/nope"), "Qwen/nope"),
+        (dict(model_name="Qwen/Qwen3-8B", max_seq_len=100_000), "up to 32768 tokens"),
+        (dict(model_name="Qwen/Qwen4-35B-A3B", lora_rank=32), "no RL job that trains .* with a LoRA adapter"),
+        (dict(model_name="Qwen/Qwen3.8-27B", training_gpus=2), "split over 8 GPUs"),
+        # Contexts past the standard one split the model over more GPUs.
+        (dict(training_gpus=2, max_seq_len=100_000), "split over 8 GPUs"),
+    ],
+)
+def test_a_job_the_catalog_can_t_make_is_refused(fields, problem):
+    with pytest.raises(ValueError, match=problem):
+        catalog_job(_Config(**fields))
 
 
 def test_a_profile_without_a_pat_is_refused_before_anything_starts(home, platform, tmp_path):
