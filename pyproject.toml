@@ -47,6 +47,10 @@ dev = [
     "mypy>=0.990",
     "ruff==0.17.5",
 ]
+# `cortex-training train`: RL on a Harbor Hub dataset, with Arctic Platform's training loop.
+harbor-hub = [
+    "arctic-platform[harbor-hub]",
+]
 
 [tool.setuptools.package-data]
 # The agent skill ships with the package (see `cortex-training skills install`).

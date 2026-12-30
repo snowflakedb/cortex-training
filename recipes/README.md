@@ -21,6 +21,7 @@ type on the command line instead of writing a job file.
 | [TRL GRPO](trl/gsm8k_grpo/README.md) | TRL trainer on CPU driver + Cortex training/sampling sub-jobs | GSM8K |
 | [prime-rl GRPO](prime-rl/README.md) | prime-rl orchestrator on a CPU driver + Cortex training/sampling sub-jobs | i3_math (math), r2e-gym (SWE) |
 | [Tinker Cookbook](tinker/README.md) | Run `tinker-cookbook` recipes or `ServiceClient` on Cortex | GSM8K, MATH, etc. |
+| [Harbor Hub RL](harbor_hub/README.md) | `cortex-training train`: RL on a Harbor Hub dataset from one JSON file of settings | Any dataset on Harbor Hub (example: reasoning-gym) |
 | [Harbor RL](harbor/README.md) | Go from `harbor run` evals to RL on the same tasks, sandbox and verifier | Your Harbor tasks (example: SWE-smith code localization) |
 | [OpenHands RL](openhands/README.md) | Train an OpenHands agent with online GSPO | SWE-smith code localization |
 | [Bring your own agent](bring-your-own-agent.md) | Connect any custom agent harness and grader to Cortex RL | Custom agent tasks |
@@ -40,6 +41,7 @@ recipes/
 ├── trl/                     # TRL GSM8K GRPO recipe
 ├── prime-rl/                # prime-rl GRPO integration
 ├── tinker/                  # tinker-cookbook integration
+├── harbor_hub/              # cortex-training train on Harbor Hub datasets
 ├── harbor/                  # RL post-training on Harbor tasks, from harbor run evals
 ├── openhands/               # OpenHands agent RL post-training
 └── bring-your-own-agent.md  # custom agent harness RL guide

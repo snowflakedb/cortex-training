@@ -92,7 +92,7 @@ def test_install_copies_the_skill_and_records_the_version(monkeypatch, tmp_path)
     code, out, err = _run(["--compact", "skills", "install"], monkeypatch, tmp_path)
     target = tmp_path / "home" / ".claude" / "skills" / "cortex-training-setup"
     assert code == 0, err
-    assert sorted(p.name for p in target.iterdir()) == [".installed-version", "SKILL.md", "troubleshooting.md"]
+    assert sorted(p.name for p in target.iterdir()) == [".installed-version", "SKILL.md", "harbor-hub-training.md", "troubleshooting.md"]
     assert (target / ".installed-version").read_text() == f"{__version__}\n"
     assert (target / "SKILL.md").read_bytes() == (SKILLS / "cortex-training-setup" / "SKILL.md").read_bytes()
     assert f"Installed the cortex-training-setup agent skill (cortex-training {__version__}) in {target}." in err
