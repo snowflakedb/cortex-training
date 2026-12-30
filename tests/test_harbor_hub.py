@@ -59,6 +59,7 @@ class _Config(pydantic.BaseModel):
     learning_rate: float = 5e-5
     seed: int = 42
     max_steps: int = 20
+    start_from: str | None = None
 
     @property
     def lora(self):
@@ -171,6 +172,14 @@ def test_settings_in_the_file_change_only_their_part_of_the_job():
     assert training["max_seq_len"] == sampling["max_seq_len"] == config.max_seq_len == 40_000
 
 
+@pytest.mark.parametrize("model", ["Qwen/Qwen3.5-4B", "openai/gpt-oss-120b"])
+def test_a_run_that_only_evaluates_asks_for_no_training_gpus(model):
+    config, job = catalog_job(_Config(model_name=model, max_steps=0))
+    (sampling,) = job["sub_job_configs"]
+    assert sampling["job_type"] == "sampling" and "peft_config" not in sampling["inference_config"]
+    assert (config.training_gpus, config.sampling_gpus) == (0, sampling["inference_config"]["n_gpus"])
+
+
 def test_a_run_can_choose_its_gpu_type():
     config, job = catalog_job(_Config(model_name="Qwen/Qwen3.6-35B-A3B", hardware="b300"))
     assert (config.hardware, job["hardware"]) == ("b300", "B300")
@@ -186,7 +195,7 @@ def test_the_settings_a_run_records_make_the_same_job():
 @pytest.mark.parametrize(
     "fields, problem",
     [
-        (dict(model_name="openai/gpt-oss-120b"), "no job that trains openai/gpt-oss-120b at all"),
+        (dict(model_name="openai/gpt-oss-120b"), "no job that trains openai/gpt-oss-120b"),
         (dict(model_name="Qwen/nope"), "Qwen/nope"),
         (dict(model_name="Qwen/Qwen3-8B", max_seq_len=100_000), "up to 32768 tokens"),
         (dict(model_name="Qwen/Qwen4-35B-A3B", lora_rank=32), "no job that trains .* with a LoRA adapter"),
