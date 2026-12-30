@@ -219,6 +219,14 @@ def test_a_profile_without_a_pat_is_refused_before_anything_starts(home, platfor
     assert platform == []
 
 
+def test_connection_flags_a_run_would_not_use_are_refused(home, platform, tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    code, _, err = _main(["--database", "OTHER", "train", "--harbor-hub-dataset", "org/tasks", "--config", str(config)])
+    assert code == 1 and "not --database; pass --connection instead" in err
+    assert platform == []
+
+
 def test_detach_checks_then_starts_the_same_command_in_its_own_session(home, platform, tmp_path, monkeypatch):
     started = []
 

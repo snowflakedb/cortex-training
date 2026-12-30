@@ -58,10 +58,18 @@ def _report() -> Any:
     return report
 
 
+# The CLI's global flags that would change where a run connects.
+_CONNECTION_FLAGS = ("base_url", "host", "pat", "database", "schema", "endpoint", "no_verify_ssl")
+
+
 def _backend(args: argparse.Namespace, stderr: TextIO) -> Any:
     """The Cortex connection of the profile, which must sign in with a PAT: a run outlives a browser sign-in."""
     from arctic_platform.client import CortexConfig
 
+    ignored = [name for name in _CONNECTION_FLAGS if getattr(args, name, None)]
+    if ignored:
+        flags = ", ".join("--" + name.replace("_", "-") for name in ignored)
+        raise ValueError(f"train takes its connection from a profile, not {flags}; pass --connection instead")
     credentials = pat_credentials(args.connection, config=args.config)
     for note in credentials.notes:
         stderr.write(f"warning: {note}\n")
