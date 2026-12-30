@@ -138,9 +138,8 @@ def catalog_job(config: Any) -> tuple[Any, dict[str, Any]]:
         if "lora_target_modules" in given:
             adapter["target_modules"] = config.lora[1]
         sampling["peft_config"] = adapter
-    if "seed" in given:
-        for sub_job in job["sub_job_configs"]:
-            sub_job["seed"] = config.seed
+    for sub_job in job["sub_job_configs"]:
+        sub_job["seed"] = config.seed
     # The rate the adapters were tuned at is the config's default. Full weights need the catalog's, far smaller, one.
     if lora or "learning_rate" in given:
         learning_rate = config.learning_rate
@@ -180,6 +179,8 @@ def _detach(args: argparse.Namespace, run_dir: Path) -> int:
         command += ["--config", str(Path(args.config).resolve())]
     command += ["train", "--harbor-hub-dataset", args.harbor_hub_dataset, "--config", str(Path(args.train_config).resolve())]
     command += ["--run-dir", str(run_dir)]
+    if args.resume:
+        command += ["--resume"]
     if args.comment:
         command += ["--comment", args.comment]
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -200,14 +201,18 @@ def train(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int:
     platform_logger.setLevel(logging.INFO)
     try:
         if args.check or args.detach:
-            summary = training.run(args.harbor_hub_dataset, config, backend, check=True, job=job)
+            summary = training.run(
+                args.harbor_hub_dataset, config, backend, args.run_dir, check=True, resume=args.resume, job=job
+            )
             if args.detach:
                 run_dir = (args.run_dir or training.default_run_dir(args.harbor_hub_dataset)).expanduser().resolve()
                 pid = _detach(args, run_dir)
                 stderr.write(f"Started in the background. Follow it with: cortex-training train-report {run_dir}\n")
                 summary = dict(summary, run_dir=str(run_dir), pid=pid, log=str(run_dir / "run.log"))
         else:
-            summary = training.run(args.harbor_hub_dataset, config, backend, args.run_dir, job=job)
+            summary = training.run(
+                args.harbor_hub_dataset, config, backend, args.run_dir, resume=args.resume, job=job
+            )
     except KeyboardInterrupt:
         stderr.write("interrupted; the run cancelled its Hub and Cortex jobs\n")
         return 130
@@ -256,6 +261,11 @@ def add_parsers(subparsers: Any) -> None:
     )
     train_parser.add_argument(
         "--run-dir", type=Path, help="Where the run writes (default ~/harbor-hub-runs/<dataset>-<time>)."
+    )
+    train_parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Continue the run in --run-dir from its last checkpoint, or start it if it has none.",
     )
     train_parser.add_argument(
         "--comment", help="Comment on the Cortex job (default: harbor hub <dataset> <model>)."

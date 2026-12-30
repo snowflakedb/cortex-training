@@ -75,9 +75,12 @@ def platform(monkeypatch):
     """Arctic Platform's Harbor Hub modules, recording what the commands hand them."""
     calls = []
 
-    def run(dataset, config, backend, run_dir=None, *, check=False, job=None):
+    def run(dataset, config, backend, run_dir=None, *, check=False, resume=False, job=None):
         calls.append(
-            dict(dataset=dataset, config=config, backend=backend.fields, run_dir=run_dir, check=check, job=job)
+            dict(
+                dataset=dataset, config=config, backend=backend.fields, run_dir=run_dir, check=check, resume=resume,
+                job=job,
+            )
         )
         return dict(dataset=dataset, train_tasks=3, eval_tasks=1)
 
@@ -204,12 +207,13 @@ def test_detach_checks_then_starts_the_same_command_in_its_own_session(home, pla
     config.write_text("{}")
     run_dir = tmp_path / "run"
     argv = ["train", "--harbor-hub-dataset", "org/tasks", "--config", str(config), "--run-dir", str(run_dir)]
-    code, out, err = _main([*argv, "--comment", "me testing", "--detach"])
+    code, out, err = _main([*argv, "--comment", "me testing", "--resume", "--detach"])
     assert code == 0, err
     assert json.loads(out)["pid"] == 4321 and json.loads(out)["run_dir"] == str(run_dir)
-    assert platform[0]["check"] is True and platform[0]["backend"]["job_comment"] == "me testing"
+    assert platform[0]["check"] is platform[0]["resume"] is True
+    assert platform[0]["backend"]["job_comment"] == "me testing"
     ((command, kwargs),) = started
-    assert command[1:4] == ["-m", "cortex_training", "train"] and "--detach" not in command
+    assert command[1:4] == ["-m", "cortex_training", "train"] and "--detach" not in command and "--resume" in command
     assert command[command.index("--comment") + 1] == "me testing"
     assert kwargs["start_new_session"] is True and (run_dir / "output.log").exists()
     assert f"train-report {run_dir}" in err
