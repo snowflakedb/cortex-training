@@ -34,13 +34,14 @@ adapter, the `pi` agent with up to 4 turns, 6 tasks × 8 rollouts per step at
 learning rate 5e-5. `reasoning-gym/reasoning-gym-easy` holds 288 puzzles from
 96 families; 96 tasks are held out and attempted twice at each evaluation.
 
-| Held-out, 96 tasks × 2 | Base model | Step 5 | Step 10 | Step 15 | Step 20 |
+| Held-out, average of two runs | Base model | Step 5 | Step 10 | Step 15 | Step 20 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| Fully solved, pass@1 | 37% | 61% | 62% | 66% | **66%** |
-| Mean reward | 0.40 | 0.64 | 0.65 | 0.68 | 0.69 |
+| Fully solved, pass@1 | 43% | 64% | 63% | 68% | **69%** |
+| Mean reward | 0.45 | 0.67 | 0.66 | 0.70 | 0.72 |
 
-Each pass@1 has a standard error of about 3.5 points. A step took about three
-minutes, nearly all of it rollouts on Hub, and the run a little over two hours.
+The two runs went from 49% to 73% and from 37% to 66%. Each pass@1 of one run
+has a standard error of about 3.5 points. A step took about three minutes,
+nearly all of it rollouts on Hub, and a run about two hours.
 
 ## Settings
 
@@ -56,7 +57,7 @@ values a run will use.
 | `imitate` | none | A run directory: train on its solved rollouts before RL |
 | `start_from` | none | A run directory (its last checkpoint) or `{"job": ..., "checkpoint": ...}`; the optimizer starts fresh |
 | `lora_rank` / `lora_target_modules` | catalog | `0` trains the full weights, as do models the catalog has no adapter for |
-| `learning_rate` | `5e-5` | For full weights, the catalog's |
+| `learning_rate` | `5e-5` | `5e-6` for full weights |
 | `groups_per_batch` × `group_size` | `8` × `8` | Rollouts per step |
 | `max_steps` | `50` | `0` only evaluates |
 | `harbor_agent` / `max_turns` | `pi` / `10` | The Hub agent and its turn limit; agents without one, such as `codex`, run until they finish or time out |
@@ -64,7 +65,7 @@ values a run will use.
 | `agent_timeout_multiplier` | `2.0` | Scales each task's agent timeout |
 | `enable_thinking` | `false` | |
 | `max_tokens` / `max_seq_len` | `4096` / catalog | Tokens per model call / per rollout |
-| `hardware` | `h200` | GPU type, such as `b300`; `--check` says which are free |
+| `hardware` | `h200` | GPU type, such as `b300`; `--check` says which are free. A model can have an adapter in the catalog on one type and only full weights on another |
 | `training_gpus` / `sampling_gpus` | catalog | |
 | `idle_timeout_minutes` | `120` | How long Cortex keeps the job without a call, such as while Hub queues rollouts |
 | `eval_every` / `eval_group_size` | `5` / `2` | The held-out tasks don't depend on `seed` |

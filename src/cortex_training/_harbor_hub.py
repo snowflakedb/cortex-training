@@ -107,6 +107,11 @@ def _base_job(config: Any) -> dict[str, Any]:
     raise ValueError(f"model_name: the model catalog has no job that {verb} {config.model_name}{how}{where}")
 
 
+# The config's own default suits an adapter. The catalog's rates suit supervised training: at its 1e-4, two RL
+# steps on all of Qwen3.6-35B-A3B's weights took held-out solves from 88% to 0%, and at this rate from 75% to 81%.
+_FULL_WEIGHTS_LEARNING_RATE = 5e-6
+
+
 def _only_evaluates(config: Any) -> bool:
     """Whether the run needs no training job. Loading the checkpoint in ``start_from`` takes one."""
     return config.max_steps == 0 and config.start_from is None
@@ -161,8 +166,7 @@ def _fit_training(config: Any, training: dict[str, Any], sampling: dict[str, Any
         _set_training_gpus(training, config.training_gpus)
     adapter = training.get("peft_config")
     if not adapter:
-        # The config's default rate suits an adapter. Full weights need the catalog's, far smaller, one.
-        rate = config.learning_rate if "learning_rate" in given else training["optimizer"]["lr"]
+        rate = config.learning_rate if "learning_rate" in given else _FULL_WEIGHTS_LEARNING_RATE
         return dict(training_gpus=training["n_gpus"], max_seq_len=training["max_seq_len"], lora_rank=0, learning_rate=rate)
     if "lora_rank" in given:
         # At the catalog's scale, which is alpha over rank.

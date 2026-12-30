@@ -160,7 +160,7 @@ def test_every_trainable_catalog_model_gets_its_catalog_job(model):
     assert config.max_seq_len == training["max_seq_len"] <= sampling["max_seq_len"]
     assert (config.lora_rank > 0) == bool(training.get("peft_config"))
     if not config.lora_rank:
-        assert config.learning_rate == training["optimizer"]["lr"]
+        assert config.learning_rate == 5e-6
 
 
 def test_settings_in_the_file_change_only_their_part_of_the_job():

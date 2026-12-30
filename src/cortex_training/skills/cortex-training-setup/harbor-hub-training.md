@@ -86,7 +86,7 @@ training: only tasks solved sometimes, but not always, teach the model.
 
 | Base pass@1 | Meaning | Next |
 | :--- | :--- | :--- |
-| below ~0.1 | Nearly every group scores all 0; nothing to learn from | Larger `model_name`, more `max_turns`, a higher `agent_timeout_multiplier`, or an easier dataset |
+| below ~0.1 | Nearly every group scores all 0; nothing to learn from | Larger `model_name`, more `max_turns`, or an easier dataset |
 | ~0.1 to ~0.85 | Learnable | Train |
 | above ~0.85 | Nearly saturated | A harder dataset |
 
@@ -147,11 +147,13 @@ run directory, so a later run can `"start_from"` it.
 Measured on `Qwen/Qwen3.5-4B`, LoRA rank 32; check anything else on a short
 run.
 
-- `learning_rate` 5e-5 raised held-out pass@1 on reasoning-gym-easy from 0.37
-  to 0.61 in five steps and held 0.66 through step 20. On longer terminal
+- `learning_rate` 5e-5 raised held-out pass@1 on reasoning-gym-easy from 0.43
+  to 0.64 in five steps and 0.69 by step 20, averaged over two runs. On longer terminal
   tasks, 1e-5 to 4e-5 left reward flat, 1e-4 rose for ten steps then
-  collapsed, and 3.4e-4 fell within two steps. Full fine-tuning
-  (`"lora_rank": 0`) needs a much lower rate.
+  collapsed, and 3.4e-4 fell within two steps. Full weights need a much
+  lower rate: at 1e-4, two steps took `Qwen/Qwen3.6-35B-A3B` from solving 88%
+  of 16 held-out attempts to none; at 5e-6, the default for them, it held. `--check` prints
+  `lora_rank`; `0` means full weights.
 - `"enable_thinking": false` halves rollout time on short tasks.
 - A step waits for its slowest rollout; `groups_per_batch` × `group_size` up
   to `max_concurrent_rollouts` (64) runs in one wave.
