@@ -129,6 +129,8 @@ falling to 0. Act on:
 - `every group's rewards were equal` in `run.log` on most steps: the tasks
   are too easy or too hard for the model now.
 - `AgentTimeoutError` among the failures: raise `agent_timeout_multiplier`.
+- `NonZeroAgentExitCodeError` with `claude-code`: it ran out of turns, which
+  leaves the rollout ungraded. Raise `max_turns`.
 
 ### 6. Report
 

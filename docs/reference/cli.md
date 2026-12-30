@@ -584,7 +584,7 @@ to update it.
 pip install "cortex-training[harbor-hub]"
 export HARBOR_API_KEY=...                       # from https://hub.harborframework.com
 
-echo '{"num_eval_tasks": 96, "max_turns": 4, "groups_per_batch": 6, "max_steps": 20}' > config.json
+echo '{"num_eval_tasks": 96, "max_turns": 4, "groups_per_batch": 6, "max_steps": 20, "training_gpus": 2, "sampling_gpus": 4}' > config.json
 cortex-training train --harbor-hub-dataset reasoning-gym/reasoning-gym-easy --config config.json --check
 cortex-training train --harbor-hub-dataset reasoning-gym/reasoning-gym-easy --config config.json --detach
 cortex-training train-report ~/harbor-hub-runs/RUN

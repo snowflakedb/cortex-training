@@ -13,7 +13,7 @@ pip install "cortex-training[harbor-hub]"
 cortex-training login                  # a profile that signs in with a PAT
 export HARBOR_API_KEY=...              # https://hub.harborframework.com
 
-echo '{"num_eval_tasks": 96, "max_turns": 4, "groups_per_batch": 6, "max_steps": 20}' > config.json
+echo '{"num_eval_tasks": 96, "max_turns": 4, "groups_per_batch": 6, "max_steps": 20, "training_gpus": 2, "sampling_gpus": 4}' > config.json
 cortex-training train --harbor-hub-dataset reasoning-gym/reasoning-gym-easy --config config.json --check
 cortex-training train --harbor-hub-dataset reasoning-gym/reasoning-gym-easy --config config.json --detach
 cortex-training train-report ~/harbor-hub-runs/RUN
@@ -59,7 +59,7 @@ values a run will use.
 | `learning_rate` | `5e-5` | For full weights, the catalog's |
 | `groups_per_batch` × `group_size` | `8` × `8` | Rollouts per step |
 | `max_steps` | `50` | `0` only evaluates |
-| `harbor_agent` / `max_turns` | `pi` / `10` | The Hub agent and its turn limit, for agents that have one |
+| `harbor_agent` / `max_turns` | `pi` / `10` | The Hub agent and its turn limit; agents without one, such as `codex`, run until they finish or time out |
 | `harbor_organization` | your workspace | Hub organization the rollouts bill to |
 | `agent_timeout_multiplier` | `2.0` | Scales each task's agent timeout |
 | `enable_thinking` | `false` | |
