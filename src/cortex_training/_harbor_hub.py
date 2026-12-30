@@ -226,7 +226,10 @@ def train(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int:
 def train_report(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int:
     """Print a run's summary as JSON, and as a table on stderr."""
     report = _report()
-    summary = report.summarize(Path(args.run_dir).expanduser())
+    run_dir = Path(args.run_dir).expanduser()
+    summary = report.summarize(run_dir)
+    if args.compare:
+        summary["comparison"] = report.compare(run_dir, args.compare.expanduser())
     stderr.write(report.format_report(summary) + "\n")
     json.dump(summary, stdout, indent=None if getattr(args, "compact", False) else 2)
     stdout.write("\n")
@@ -245,7 +248,7 @@ def add_parsers(subparsers: Any) -> None:
             f"Needs HARBOR_API_KEY, a profile that signs in with a PAT, and {_INSTALL}."
         ),
     )
-    train_parser.add_argument("--harbor-hub-dataset", required=True, metavar="ORG/NAME[@VERSION]")
+    train_parser.add_argument("--harbor-hub-dataset", required=True, metavar="ORG/NAME[@VERSION][,...]")
     train_parser.add_argument(
         "--config", dest="train_config", required=True, metavar="FILE", help="JSON file of training settings."
     )
@@ -282,4 +285,10 @@ def add_parsers(subparsers: Any) -> None:
         ),
     )
     report_parser.add_argument("run_dir", metavar="RUN_DIR")
+    report_parser.add_argument(
+        "--compare",
+        type=Path,
+        metavar="OTHER_RUN_DIR",
+        help="Also compare the latest evaluation with another run's, on the tasks both were graded on.",
+    )
     report_parser.add_argument("--compact", action="store_true", default=argparse.SUPPRESS, help="Print compact JSON.")

@@ -91,6 +91,7 @@ def platform(monkeypatch):
     )
     report = types.SimpleNamespace(
         summarize=lambda run_dir: dict(run_dir=str(run_dir), step=2),
+        compare=lambda run_dir, other: dict(other=str(other)),
         format_report=lambda summary: f"Step {summary['step']}",
     )
     modules = {
@@ -232,3 +233,5 @@ def test_report_prints_json_and_a_table_without_a_connection(platform, tmp_path)
     assert code == 0, err
     assert json.loads(out) == dict(run_dir=str(tmp_path), step=2)
     assert err.strip() == "Step 2"
+    code, out, err = _main(["train-report", str(tmp_path), "--compare", "/runs/other"])
+    assert code == 0 and json.loads(out)["comparison"] == dict(other="/runs/other")
